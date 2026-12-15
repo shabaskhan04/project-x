@@ -117,7 +117,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 
 | # | Requirement | Status | Files | Tests |
 |---|---|---|---|---|
-| H1 | Morning brief (daily agenda, deadlines, GitHub changes, failed tasks, commitments, follow-ups, conflicts, evening summary, weekly review) | Partial | crates/jarvis-gateway/src/brief.rs | brief_opt_in_dedupes_and_pauses |
+| H1 | Morning brief (daily agenda, deadlines, GitHub changes, failed tasks, commitments, follow-ups, conflicts, evening summary, weekly review) | Done (host) | crates/jarvis-gateway/src/brief.rs (periods, conflicts, failed tasks, approvals, reminders, MCP reads) | brief_opt_in_dedupes_and_pauses, brief_evening_and_conflict_lines |
 | H2 | Opt-in, pause, quiet hours, deduplication | Done (host) | crates/jarvis-gateway/src/brief.rs | brief tests |
 
 ## Milestone I: A10 performance and Android reliability

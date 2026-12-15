@@ -516,3 +516,16 @@ New tests: `task_dependencies_priority_and_retry_backoff` (storage),
 `calendar_update_cancel_and_availability` (gateway).
 
 Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Proactive brief periods and conflict lines · 2026-12-15
+
+Implemented:
+- Brief payload accepts `period` (`morning`, `evening`, `weekly`) and labels
+  the result as Morning brief, Evening summary or Weekly review.
+- System lines now cover failed tasks, tasks waiting for approval, open fact
+  conflicts and pending reminders, all deduplicated and vault-checked.
+- Compatible with the previous payload without a `period` field.
+
+New test: `brief_evening_and_conflict_lines` (gateway).
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
