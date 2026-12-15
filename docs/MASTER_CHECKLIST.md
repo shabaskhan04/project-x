@@ -99,9 +99,9 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 
 | # | Requirement | Status | Files | Tests |
 |---|---|---|---|---|
-| G1 | Home page | Partial | dashboard/app/ | - |
-| G2 | Chat page (shared history, real gateway) | Partial | dashboard/app/ | - |
-| G3 | Memory page (timeline, search, corrections, provenance, deletion) | Partial | dashboard/app/ | - |
+| G1 | Home page | Done (host) | dashboard/app/dashboard.tsx (Home: live gateway status, heartbeat, report counts, direct/relay note) | dashboard npm run build |
+| G2 | Chat page (shared history, real gateway) | Done (host) | dashboard/app/dashboard.tsx (Chat direct mode via /api/direct /v1/chat and /v1/tasks history; relay fallback) | dashboard npm run build |
+| G3 | Memory page (timeline, search, corrections, provenance, deletion) | Done (host) | dashboard/app/dashboard.tsx (MemoryTools: correct, source lookup, delete fact; search; encrypted edit requests) | dashboard npm run build |
 | G4 | Tasks page (live progress, cancel, retry, resume, results) | Done (host) | dashboard/app/api/tasks/route.ts, dashboard/app/tasks/page.tsx | host build check |
 | G5 | Approvals page | Done (host) | dashboard/app/dashboard.tsx (Tasks filtered by waiting_approval) | dashboard build |
 | G6 | Calendar page | Done (host) | dashboard/app/dashboard.tsx (Tasks filtered by kind calendar) | dashboard build |
@@ -110,8 +110,8 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | G9 | Models page | Done (host) | dashboard/app/dashboard.tsx (Direct /v1/status) | dashboard build |
 | G10 | Device page | Done (host) | dashboard/app/dashboard.tsx (Direct /v1/nodes) | dashboard build |
 | G11 | Backups page | Done (host) | dashboard/app/dashboard.tsx (snapshots list + restore steps) | dashboard build |
-| G12 | Settings page | Partial | dashboard/app/dashboard.tsx (encrypted-report groups, edit requests) | dashboard build |
-| G13 | Direct mode + encrypted relay mode | Partial | dashboard/ | - |
+| G12 | Settings page | Done (host) | dashboard/app/dashboard.tsx (live gateway status plus encrypted-report groups and edit requests) | dashboard npm run build |
+| G13 | Direct mode + encrypted relay mode | Done (host) | dashboard/app/api/direct/route.ts (owner check, allowlist, chat and fact delete), dashboard/app/dashboard.tsx (direct chat/history; encrypted relay fallback) | dashboard npm run build; live Supabase/device not tested |
 
 ## Milestone H: Proactive personal assistant
 
@@ -170,8 +170,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
 
 ## Unblocked next actions
-1. Extend the dashboard: home, chat and memory pages, settings direct mode and relay mode (G1-G3, G12, G13).
-2. Add cancellation during execution (D6) and interruptible speech (E4). Also finish the partial C2 GitHub write paths and C9 server-initiated approvals.
-3. Complete the partial operations items: battery and thermal scheduling (I8), wake-capable notifications (I9), first-run onboarding (K6) and CI checks for all targets (K12, workflow added but not run in CI).
-4. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase) and the physical A10 device checklist. Do not claim A10 results from host or QEMU evidence.
-5. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` and `cargo test --workspace --locked --offline`.
+1. Add cancellation during execution (D6) and interruptible speech (E4). Also finish the partial C2 GitHub write paths and C9 server-initiated approvals.
+2. Complete the partial operations items: battery and thermal scheduling (I8), wake-capable notifications (I9), first-run onboarding (K6) and CI checks for all targets (K12, workflow added but not run in CI).
+3. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase) and the physical A10 device checklist. Do not claim A10 results from host or QEMU evidence.
+4. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` and `cd dashboard && npm run build`.

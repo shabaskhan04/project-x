@@ -71,6 +71,11 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
     pub fn set_route_complexity(&mut self, words: Option<usize>) {
         self.route_complexity = words.filter(|n| (1..=64).contains(n));
     }
+    /// Mirror the gateway cloud switch into the brain. The database cloud
+    /// control is the source of truth for the running gateway.
+    pub fn set_cloud(&mut self, on: bool) {
+        self.cloud = on;
+    }
     fn complex(&self, s: &str) -> bool {
         self.route_complexity
             .is_some_and(|n| s.split_whitespace().count() >= n)

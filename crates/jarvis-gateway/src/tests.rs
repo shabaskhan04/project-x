@@ -941,6 +941,28 @@ fn calendar_update_cancel_and_availability() {
 }
 
 #[test]
+fn gateway_complexity_routing_queues_only_complex_unknowns() {
+    let g = Gateway::open(":memory:", ":memory:", 30).unwrap();
+    let mut gate = g.lock().unwrap();
+    gate.db.set_cloud(true).unwrap();
+    gate.set_route_complexity(Some(2));
+    let reply = gate
+        .talk("what is the capital of France?", Channel::Api)
+        .unwrap();
+    assert!(reply.contains("queued"));
+    assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
+    let reply = gate.talk("hello there", Channel::Api).unwrap();
+    assert_eq!(reply, "Could you clarify?");
+    assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
+    gate.db.set_cloud(false).unwrap();
+    let reply = gate
+        .talk("what is the capital of France?", Channel::Api)
+        .unwrap();
+    assert_eq!(reply, "Could you clarify?");
+    assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
+}
+
+#[test]
 fn workflow_presets_and_approval_run() {
     let (_, read) = super::workflows::request("gmail_search", &json!({"query":"invoice"})).unwrap();
     assert!(!read);

@@ -175,6 +175,37 @@ fn breaker_and_cap() {
     assert!(!db.reserve_cloud(1, 2, 1, 1, 30).unwrap());
 }
 #[test]
+fn quota_cooldown_survives_restart() {
+    struct Restart(std::cell::RefCell<(i64, u128)>);
+    impl Clock for Restart {
+        fn unix_seconds(&self) -> Option<i64> {
+            Some(self.0.borrow().0)
+        }
+        fn elapsed_ms(&self) -> u128 {
+            self.0.borrow().1
+        }
+        fn sleep_ms(&self, n: u64) {
+            self.0.borrow_mut().1 += u128::from(n);
+        }
+    }
+    let db = Store::open(":memory:").unwrap();
+    db.set_cloud(true).unwrap();
+    db.queue_question("task", 1).unwrap();
+    db.record_provider_health("test", "quota", "rate limit", 1100, Some(1300), true)
+        .unwrap();
+    let (http, t) = server(vec![(200, answer("done"))]);
+    let mut w = worker(http);
+    let c = Restart(std::cell::RefCell::new((1100, 0)));
+    assert!(w.tick(&db, &c, &online()).unwrap().is_none());
+    assert_eq!(w.blocked_until, 200_000);
+    assert_eq!(db.listing(jarvis_storage::Listing::Jobs).unwrap().len(), 1);
+    c.0.borrow_mut().0 = 1301;
+    c.0.borrow_mut().1 = 200_001;
+    assert!(w.tick(&db, &c, &online()).unwrap().is_some());
+    t.join().unwrap();
+    assert_eq!(db.provider_health().unwrap().unwrap().state, "ok");
+}
+#[test]
 fn confinement() {
     let mut dir = Directory::default();
     for path in ["../db", "/etc/passwd", "link/target", "..", "a\\b"] {

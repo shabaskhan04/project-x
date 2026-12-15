@@ -170,6 +170,20 @@ impl<P: Provider> Worker<P> {
         m: &Monitor,
     ) -> Result<Option<i64>, jarvis_storage::Error> {
         let (enabled, approval) = db.cloud_control()?;
+        let now = c.unix_seconds().ok_or(jarvis_storage::Error::Invalid)?;
+        // A quota cooldown saved before a restart still applies.
+        if let Some(health) = db.provider_health()? {
+            if health.state == "quota" {
+                if let Some(until) = health.retry_at.filter(|until| *until > now) {
+                    let remaining = u128::try_from(until - now)
+                        .unwrap_or(0)
+                        .saturating_mul(1000);
+                    self.blocked_until = self
+                        .blocked_until
+                        .max(c.elapsed_ms().saturating_add(remaining));
+                }
+            }
+        }
         if !enabled
             || !m.is_online()
             || self.blocked_until > c.elapsed_ms()
@@ -178,7 +192,6 @@ impl<P: Provider> Worker<P> {
         {
             return Ok(None);
         }
-        let now = c.unix_seconds().ok_or(jarvis_storage::Error::Invalid)?;
         let Some(job) = db.claim_cloud(now, approval)? else {
             return Ok(None);
         };

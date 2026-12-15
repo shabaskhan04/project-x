@@ -684,3 +684,31 @@ Full checks: cargo fmt --all, clippy with -D warnings, and cargo test
 --workspace --locked --offline all pass (0 failures).
 
 Not verified on a live provider or the A10 device.
+
+## Routing in the gateway, quota cooldown restart and dashboard pages · 2026-12-15
+
+Fixed gaps from the last change:
+- JARVIS_ROUTE_COMPLEXITY now acts in the real gateway flow. Gateway talk reads
+  the cloud control row and policy, mirrors cloud state into the brain, and
+  passes online/synthesis into the brain context. When a threshold is set and
+  cloud is enabled, an unknown complex question is queued for cloud and the
+  reply says it is queued. Shorter or non-question inputs stay local.
+- A saved provider quota cooldown is reloaded after restart. The cloud worker
+  reads provider_health.retry_at and keeps blocked_until set until it expires.
+
+Dashboard item completed (host):
+- Home page shows live gateway status, heartbeat, report counts and the
+  direct/relay note.
+- Chat page uses the real gateway in direct mode, shows shared chat task
+  history, and falls back to the encrypted relay when direct mode is off.
+- Memory page adds correction, provenance lookup and fact deletion tools in
+  direct mode, plus encrypted edit requests and search.
+- Settings page shows live gateway status with encrypted settings groups.
+- Direct API allows GET /v1/tasks and owner-checked POST chat and fact delete.
+
+New tests: gateway_complexity_routing_queues_only_complex_unknowns,
+quota_cooldown_survives_restart.
+
+Checks: cargo fmt, clippy with -D warnings, cargo test --workspace (0 failures)
+and dashboard npm run build all pass. UI was not viewed in a browser. Live
+Supabase, gateway and device paths were not tested.

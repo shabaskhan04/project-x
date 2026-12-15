@@ -15,6 +15,7 @@ type Snapshot = { revision: number; ts: string; full_snapshot: boolean };
 type Report = Record<string, string[]>;
 type Api = (path: string, body?: unknown) => Promise<any>;
 const pages = [
+  "Home",
   "Status",
   "Tasks",
   "Chat",
@@ -219,7 +220,7 @@ function Room({
   secret: Uint8Array;
   token: string;
 }) {
-  const [page, go] = useState("Status");
+  const [page, go] = useState("Home");
   const [report, setReport] = useState<Report>({});
   const [stamp, date] = useState("");
   const [heartbeat, beat] = useState("");
@@ -338,6 +339,26 @@ function Room({
         <p>Waiting for an encrypted device report. Requests are disabled.</p>
       )}
       {offline && <output>Refresh failed. Displayed data may be stale.</output>}
+      {page === "Home" && (
+        <section>
+          <h2>Live gateway</h2>
+          <Direct token={token} path="/v1/status" />
+          <h2>Device report</h2>
+          <p>
+            Last heartbeat　{heartbeat || "Unknown"} · Report　
+            {stamp || "Waiting"}
+          </p>
+          {["Health", "Queues", "Errors"].map((group) => (
+            <p key={group}>
+              {group}: {(report[group] ?? []).length} entries
+            </p>
+          ))}
+          <p>
+            Direct mode reads live gateway data. Without a gateway URL, requests
+            use the encrypted relay to the phone.
+          </p>
+        </section>
+      )}
       {page === "Status" && (
         <section>
           Last heartbeat　{heartbeat || "Unknown"}
@@ -372,32 +393,23 @@ function Room({
         </>
       )}
       {page === "Chat" && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const form = e.currentTarget;
-            if (await send("ask", new FormData(form).get("question")))
-              form.reset();
-          }}
-        >
-          <label>
-            Question
-            <textarea required name="question" maxLength={2000} />
-          </label>
-          <p>Keep vault values and credentials out of requests.</p>
-          <button disabled={busy || !stamp}>Send</button>
-        </form>
+        <Chat token={token} relay={send} canRelay={!!stamp} busy={busy} />
       )}
       {page === "Memory" && (
-        <label>
-          Search memory
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => search(e.target.value)}
-          />
-        </label>
+        <>
+          <MemoryTools token={token} />
+          <Direct token={token} path="/v1/conflicts" />
+          <label>
+            Search memory
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+        </>
       )}
+      {page === "Settings" && <Direct token={token} path="/v1/status" />}
       {groups[page]?.map((group) => {
         const entries = report[group] ?? [];
         return (
@@ -738,6 +750,211 @@ function Direct({ token, path }: { token: string; path: string }) {
   return (
     <section>
       <pre>{data ? JSON.stringify(data, null, 2) : "Waiting for data"}</pre>
+      <output>{note}</output>
+    </section>
+  );
+}
+
+// Chat uses the live gateway in direct mode and the encrypted relay otherwise.
+function Chat({
+  token,
+  relay,
+  canRelay,
+  busy,
+}: {
+  token: string;
+  relay: (kind: string, payload: unknown) => Promise<boolean>;
+  canRelay: boolean;
+  busy: boolean;
+}) {
+  const [direct, setDirect] = useState<boolean | null>(null);
+  const [items, setItems] = useState<Task[]>([]);
+  const [note, tell] = useState("");
+  async function load() {
+    try {
+      const response = await fetch("/api/direct?path=/v1/tasks", {
+        headers: { Authorization: "Bearer " + token },
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      if (response.status === 503) {
+        setDirect(false);
+        return;
+      }
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      setItems(
+        (Array.isArray(data.items) ? data.items : []).filter(
+          (t: Task) => t.kind === "chat",
+        ),
+      );
+      setDirect(true);
+    } catch {
+      setDirect(false);
+    }
+  }
+  async function ask(text: string): Promise<boolean> {
+    tell("");
+    if (!direct) return relay("ask", text);
+    try {
+      const response = await fetch("/api/direct", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ path: "/v1/chat", text }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      tell(String(data.reply ?? "No reply"));
+      await load();
+      return true;
+    } catch {
+      tell("Request failed.");
+      return false;
+    }
+  }
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+  return (
+    <section>
+      <p>
+        {direct === true
+          ? "Direct mode: this page reads and writes the live gateway."
+          : direct === false
+            ? "Relay mode: messages are encrypted and queued for the phone."
+            : "Checking gateway..."}
+      </p>
+      {direct === true && (
+        <>
+          <h2>Shared chat history</h2>
+          {!items.length && "No chat messages yet"}
+          {items.slice(0, 20).map((t) => (
+            <article key={t.id}>
+              <strong>
+                #{t.id} · {t.status}
+              </strong>
+              <p>{t.title}</p>
+              {t.result && <span>{t.result}</span>}
+            </article>
+          ))}
+        </>
+      )}
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          const text = String(new FormData(form).get("question") ?? "");
+          if (text.trim() && (await ask(text))) form.reset();
+        }}
+      >
+        <label>
+          Question
+          <textarea required name="question" maxLength={2000} />
+        </label>
+        <p>Keep vault values and credentials out of requests.</p>
+        <button disabled={busy || (!direct && !canRelay)}>Send</button>
+      </form>
+      <output>{note}</output>
+    </section>
+  );
+}
+
+// Memory corrections, provenance lookup and fact deletion use direct mode.
+function MemoryTools({ token }: { token: string }) {
+  const [note, tell] = useState("");
+  const [busy, wait] = useState(false);
+  async function post(body: unknown, chat: boolean, ok: string) {
+    wait(true);
+    tell("");
+    try {
+      const response = await fetch("/api/direct", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      if (response.status === 503) {
+        tell("Direct mode is off. Use the encrypted edit request below.");
+        return;
+      }
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      tell(chat ? String(data.reply ?? ok) : ok);
+    } catch {
+      tell("Request failed.");
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <section>
+      <h2>Corrections, provenance and deletion</h2>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          const data = new FormData(form);
+          const key = String(data.get("key") ?? "").trim();
+          const value = String(data.get("value") ?? "").trim();
+          if (!key || !value) return;
+          await post({ path: "/v1/chat", text: `correct my ${key} to ${value}` }, true, "Correction sent.");
+          form.reset();
+        }}
+      >
+        <label>
+          Fact key
+          <input required name="key" maxLength={64} />
+        </label>
+        <label>
+          New value
+          <input required name="value" maxLength={80} />
+        </label>
+        <button disabled={busy}>Correct fact</button>
+      </form>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          const key = String(new FormData(form).get("key") ?? "").trim();
+          if (!key) return;
+          await post({ path: "/v1/chat", text: `where did you learn my ${key}?` }, true, "Source lookup sent.");
+          form.reset();
+        }}
+      >
+        <label>
+          Fact key for source lookup
+          <input required name="key" maxLength={64} />
+        </label>
+        <button disabled={busy}>Show source</button>
+      </form>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          const key = String(new FormData(form).get("key") ?? "").trim();
+          if (!key || !window.confirm("Delete the live fact for this key?")) return;
+          await post({ path: "/v1/facts/delete", key }, false, "Fact deleted.");
+          form.reset();
+        }}
+      >
+        <label>
+          Fact key to delete
+          <input required name="key" maxLength={64} />
+        </label>
+        <button disabled={busy}>Delete fact</button>
+      </form>
       <output>{note}</output>
     </section>
   );

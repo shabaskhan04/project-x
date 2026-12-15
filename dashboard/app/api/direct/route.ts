@@ -13,6 +13,7 @@ const GET_PATHS = new Set([
   "/v1/decisions",
   "/v1/conflicts",
   "/v1/integrations",
+  "/v1/tasks",
 ]);
 
 async function isOwner(token: string): Promise<boolean> {
@@ -43,7 +44,7 @@ function gateway(): { url: string; token: string } | null {
 
 async function call(
   path: string,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "DELETE",
   body?: unknown,
 ): Promise<Response> {
   const g = gateway();
@@ -99,11 +100,31 @@ export async function POST(request: Request) {
   if (!(await isOwner(bearer(request)))) {
     return Response.json({ error: "denied" }, { status: 401 });
   }
-  let body: { id?: unknown; action?: unknown };
+  let body: {
+    id?: unknown;
+    action?: unknown;
+    path?: unknown;
+    text?: unknown;
+    key?: unknown;
+  };
   try {
     body = await request.json();
   } catch {
     return Response.json({ error: "bad request" }, { status: 400 });
+  }
+  if (body.path === "/v1/chat") {
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    if (!text || text.length > 1000) {
+      return Response.json({ error: "bad request" }, { status: 400 });
+    }
+    return call("/v1/chat", "POST", { text });
+  }
+  if (body.path === "/v1/facts/delete") {
+    const key = body.key;
+    if (typeof key !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(key)) {
+      return Response.json({ error: "bad request" }, { status: 400 });
+    }
+    return call("/v1/facts/user/" + key, "DELETE");
   }
   const id = body.id;
   const action = body.action;
