@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
 pub struct Secret<T>(T);
 impl<T> Secret<T> {
     pub fn expose_mut(&mut self) -> &mut T {

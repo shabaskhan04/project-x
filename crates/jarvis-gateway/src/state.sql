@@ -10,3 +10,89 @@ create trigger if not exists trim_mcp after insert on mcp_audit begin delete fro
 create table if not exists brief_control(id integer primary key check(id=1), paused integer not null default 1);
 insert or ignore into brief_control(id,paused) values(1,1);
 create table if not exists brief_seen(key text primary key, seen_at integer not null);
+
+-- Automatic encrypted backup health. No credential or snapshot content is
+-- stored here; only the last attempt, success and a safe error label.
+create table if not exists sync_status(
+  id integer primary key check(id=1),
+  last_attempt integer not null default 0,
+  last_success integer not null default 0,
+  ok integer not null default 0,
+  error text,
+  attempts integer not null default 0
+);
+insert or ignore into sync_status(id) values(1);
+
+-- Bring-your-own-key model providers. Keys live only in provider_keys and are
+-- never returned by any route, log or dashboard response.
+create table if not exists providers(
+  id integer primary key autoincrement,
+  name text not null unique,
+  kind text not null,
+  endpoint text not null,
+  model text not null,
+  api text not null default 'openai',
+  enabled integer not null default 0,
+  cost text not null default 'unknown',
+  daily_tokens integer not null default 50000,
+  daily_micros integer not null default 2000000,
+  max_call_micros integer not null default 250000,
+  timeout_ms integer not null default 20000,
+  created_at integer not null default 0,
+  updated_at integer not null default 0
+);
+create table if not exists provider_keys(name text primary key, key blob not null);
+create table if not exists routing(
+  id integer primary key check(id=1),
+  mode text not null default 'automatic',
+  roles text not null default '{}'
+);
+insert or ignore into routing(id,mode,roles) values(1,'automatic','{}');
+
+-- Optional local llama.cpp-compatible model. One heavy process at a time.
+create table if not exists local_models(
+  name text primary key,
+  path text not null,
+  sha256 text,
+  endpoint text not null default 'http://127.0.0.1:8080/v1/chat/completions',
+  context integer not null default 2048,
+  threads integer not null default 2,
+  startup_ms integer not null default 15000,
+  generation_ms integer not null default 30000,
+  idle_seconds integer not null default 60,
+  required_mb integer not null default 0,
+  command text,
+  args text not null default '[]',
+  enabled integer not null default 0,
+  verified_at integer
+);
+create table if not exists embedding_config(
+  id integer primary key check(id=1),
+  provider text not null default 'disabled',
+  endpoint text not null default '',
+  model text not null default '',
+  dimensions integer not null default 0,
+  enabled integer not null default 0
+);
+insert or ignore into embedding_config(id) values(1);
+
+-- Shared Google account connections with isolated credentials per account.
+create table if not exists google_accounts(
+  id integer primary key autoincrement,
+  email text not null,
+  scopes text not null default '',
+  refresh_token blob,
+  access_token blob,
+  access_audience text,
+  access_expires integer not null default 0,
+  revoked integer not null default 0,
+  created_at integer not null default 0,
+  updated_at integer not null default 0
+);
+create table if not exists google_pending(
+  state text primary key,
+  verifier blob not null,
+  scopes text not null,
+  redirect_uri text not null,
+  created_at integer not null
+);

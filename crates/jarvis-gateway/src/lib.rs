@@ -1,8 +1,12 @@
+mod accounts;
 mod brief;
 mod cli;
 pub mod cloud;
 mod context;
+mod google;
 mod mcp;
+mod providers;
+mod secrets;
 mod telegram;
 #[cfg(test)]
 mod tests;
@@ -27,7 +31,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -81,6 +85,10 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/workers/heartbeat", "worker"),
     ("POST", "/v1/workers/lease", "worker"),
     ("POST", "/v1/workers/complete", "worker"),
+    ("POST", "/v1/workers/renew", "worker"),
+    ("POST", "/v1/workers/progress", "worker"),
+    ("POST", "/v1/workers/cancel", "worker"),
+    ("POST", "/v1/workers/release", "worker"),
     ("GET", "/v1/patches", "tasks"),
     ("POST", "/v1/patches/decide", "tasks"),
     ("GET", "/v1/decisions", "memory:read"),
@@ -94,9 +102,33 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/brief", "tasks"),
     ("POST", "/v1/admin/disable", "admin"),
     ("POST", "/v1/admin/sync", "admin"),
+    ("GET", "/v1/backup/status", "admin"),
     ("POST", "/v1/admin/backup", "admin"),
     ("POST", "/v1/admin/restore", "admin"),
     ("POST", "/v1/mcp", "mcp"),
+    ("GET", "/v1/providers", "admin"),
+    ("POST", "/v1/providers", "admin"),
+    ("DELETE", "/v1/providers", "admin"),
+    ("POST", "/v1/providers/test", "admin"),
+    ("POST", "/v1/providers/enable", "admin"),
+    ("GET", "/v1/routing", "status"),
+    ("POST", "/v1/routing", "admin"),
+    ("POST", "/v1/route", "status"),
+    ("GET", "/v1/embedding", "admin"),
+    ("PUT", "/v1/embedding", "admin"),
+    ("GET", "/v1/models", "admin"),
+    ("POST", "/v1/models", "admin"),
+    ("DELETE", "/v1/models", "admin"),
+    ("POST", "/v1/models/enable", "admin"),
+    ("POST", "/v1/models/test", "admin"),
+    ("GET", "/v1/google/accounts", "admin"),
+    ("POST", "/v1/google/authorize", "admin"),
+    ("POST", "/v1/google/complete", "admin"),
+    ("POST", "/v1/google/disconnect", "admin"),
+    ("POST", "/v1/google/call", "admin"),
+    ("GET", "/v1/settings", "status"),
+    ("GET", "/v1/indexing", "admin"),
+    ("POST", "/v1/indexing", "admin"),
 ];
 pub fn schema() -> String {
     let mut spec = json!({"openapi":"3.1.0","info":{"title":"Jarvis","version":"1"},"components":{"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}},"security":[{"token":[]}],"paths":{}});
@@ -122,6 +154,26 @@ pub fn schema() -> String {
                 (_, "/v1/chat" | "/v1/memory/add" | "/v1/voice/say") => &["text"],
                 ("POST", "/v1/tasks") => &["title"],
                 ("POST", "/v1/context/packet") => &["query", "provider"],
+                ("POST", "/v1/providers") => &["name", "kind", "model"],
+                ("DELETE", "/v1/providers" | "/v1/models") => &["name"],
+                ("POST", "/v1/providers/test") => &["name"],
+                ("POST", "/v1/providers/enable") => &["name", "enabled"],
+                ("POST", "/v1/routing") => &["mode"],
+                ("POST", "/v1/route") => &["role"],
+                ("POST", "/v1/models") => &["name", "path"],
+                ("POST", "/v1/models/enable" | "/v1/models/test") => &["name"],
+                ("POST", "/v1/google/authorize") => &["client_id", "redirect_uri", "scopes"],
+                ("POST", "/v1/google/complete") => &["code", "state", "client_id"],
+                ("POST", "/v1/google/disconnect") => &["id"],
+                ("POST", "/v1/google/call") => &["action", "account_id"],
+                (
+                    "POST",
+                    "/v1/workers/renew"
+                    | "/v1/workers/progress"
+                    | "/v1/workers/cancel"
+                    | "/v1/workers/release",
+                ) => &["name", "task_id"],
+                ("POST", "/v1/indexing") => &["action"],
                 ("POST", "/v1/brief") => &["action"],
                 ("POST", "/v1/tasks/{id}/checkpoint") => &["checkpoint"],
                 ("POST", "/v1/patches/decide") => &["id", "action"],
@@ -134,8 +186,7 @@ pub fn schema() -> String {
             if !fields.is_empty() {
                 let mut shape = json!({"type":"object","required":fields});
                 for f in fields {
-                    shape["properties"][*f] =
-                        json!({"type":match *f{"id"=>"integer","confirm"=>"boolean",_=>"string"}})
+                    shape["properties"][*f] = json!({"type":match *f{"id"|"duration_minutes"|"priority"|"max_retries"|"dimensions"=>"integer","confirm"|"enabled"=>"boolean",_=>"string"}})
                 }
                 if m == "POST" && p == "/v1/tasks" {
                     for (name, kind) in [
@@ -163,20 +214,6 @@ pub fn schema() -> String {
         .replace(",\"/v1/", ",\n\"/v1/")
 }
 
-struct Offline;
-impl jarvis_brain::Model for Offline {
-    fn complete(&mut self, _: &jarvis_brain::Prompt) -> Option<jarvis_brain::Completion> {
-        None
-    }
-}
-impl Embedder for Offline {
-    fn model(&self) -> &str {
-        "offline"
-    }
-    fn embed(&self, _: &str) -> jarvis_storage::Result<Vec<u8>> {
-        Err(jarvis_storage::Error::Unavailable)
-    }
-}
 fn now() -> Result<i64> {
     system().unix_seconds().ok_or(DOWN)
 }
@@ -208,13 +245,38 @@ struct CalendarSpec {
     action: String,
     event_id: Option<String>,
     when: Option<String>,
+    start: Option<String>,
     duration: i64,
+    time_zone: Option<String>,
+    date: Option<String>,
+    working_start: i64,
+    working_end: i64,
 }
 fn valid_event_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-@.".contains(&b))
+}
+fn safe_zone(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_/-".contains(&b))
+}
+/// Resolve a day expression (today/tomorrow/yesterday or YYYY-MM-DD) to a
+/// concrete local date before it is stored as an approved action argument.
+fn resolve_date(expr: &str, ts: i64) -> Result<String> {
+    let z = zone();
+    let now = jiff::Timestamp::from_second(ts).map_err(|_| BAD)?;
+    let today = now.to_zoned(z).date();
+    let date = match expr.trim().to_ascii_lowercase().as_str() {
+        "today" => today,
+        "tomorrow" => today.tomorrow().map_err(|_| BAD)?,
+        "yesterday" => today.yesterday().map_err(|_| BAD)?,
+        other => other.parse::<jiff::civil::Date>().map_err(|_| BAD)?,
+    };
+    Ok(date.to_string())
 }
 fn calendar_spec(payload: &str) -> Result<CalendarSpec> {
     if payload.len() > 1024 {
@@ -231,7 +293,10 @@ fn calendar_spec(payload: &str) -> Result<CalendarSpec> {
         })
         .ok_or(BAD)?;
     let action = v["action"].as_str().unwrap_or("create");
-    if !matches!(action, "create" | "update" | "cancel" | "availability") {
+    if !matches!(
+        action,
+        "create" | "update" | "cancel" | "availability" | "find_free"
+    ) {
         return Err(BAD);
     }
     let event_id = v["event_id"].as_str().map(String::from);
@@ -244,11 +309,38 @@ fn calendar_spec(payload: &str) -> Result<CalendarSpec> {
         }
         _ => None,
     };
-    if matches!(action, "create" | "update" | "availability") && when.is_none() {
+    let start = match v["start"].as_str() {
+        Some(s) if !s.is_empty() && s.len() <= 64 && s.parse::<jiff::Timestamp>().is_ok() => {
+            Some(s.to_string())
+        }
+        Some(_) => return Err(BAD),
+        None => None,
+    };
+    if matches!(action, "create" | "update" | "availability") && start.is_none() && when.is_none() {
         return Err(BAD);
     }
     let duration = v["duration"].as_i64().unwrap_or(30);
     if !(15..=480).contains(&duration) {
+        return Err(BAD);
+    }
+    let time_zone = match v["time_zone"].as_str() {
+        Some(s) if safe_zone(s) => Some(s.to_string()),
+        Some(_) => return Err(BAD),
+        None => None,
+    };
+    let date = match v["date"].as_str() {
+        Some(s) if s.parse::<jiff::civil::Date>().is_ok() => Some(s.to_string()),
+        _ => None,
+    };
+    let working_start = v["working_start"].as_i64().unwrap_or(9 * 60);
+    let working_end = v["working_end"].as_i64().unwrap_or(18 * 60);
+    if !(0..1440).contains(&working_start)
+        || !(0..1440).contains(&working_end)
+        || working_start >= working_end
+    {
+        return Err(BAD);
+    }
+    if action == "find_free" && date.is_none() {
         return Err(BAD);
     }
     Ok(CalendarSpec {
@@ -256,12 +348,32 @@ fn calendar_spec(payload: &str) -> Result<CalendarSpec> {
         action: action.into(),
         event_id,
         when,
+        start,
         duration,
+        time_zone,
+        date,
+        working_start,
+        working_end,
     })
 }
-fn calendar_request(id: i64, title: &str, spec: &CalendarSpec, ts: i64) -> Result<(Value, String)> {
+fn calendar_request(
+    id: i64,
+    title: &str,
+    spec: &CalendarSpec,
+    ts: i64,
+) -> Result<(Value, String, String, String)> {
     let key = format!("jarvis-task-{id}");
-    let start = if let Some(when) = &spec.when {
+    let start = if let Some(start) = &spec.start {
+        let seconds = start
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| BAD)?
+            .as_second();
+        if seconds < ts.saturating_sub(60) {
+            return Err(BAD);
+        }
+        start.clone()
+    } else if let Some(when) = &spec.when {
+        // Legacy payloads only. New tasks always store an absolute start.
         let plan = store(jarvis_storage::time::parse(when, &system(), &zone()))?;
         if plan.cron.is_some() || plan.due < ts {
             return Err(BAD);
@@ -283,10 +395,14 @@ fn calendar_request(id: i64, title: &str, spec: &CalendarSpec, ts: i64) -> Resul
             .map_err(|_| BAD)?
             .to_string()
     };
+    let tz = spec
+        .time_zone
+        .clone()
+        .unwrap_or_else(|| zone().iana_name().unwrap_or("UTC").to_string());
     let req = match spec.action.as_str() {
         "update" => json!({
             "server":spec.server,"tool":"update_event",
-            "arguments":{"id":spec.event_id,"title":title,"start":start,"end":end,"idempotency_key":key}
+            "arguments":{"id":spec.event_id,"title":title,"start":start,"end":end,"time_zone":tz.clone(),"idempotency_key":key}
         }),
         "cancel" => json!({
             "server":spec.server,"tool":"delete_event",
@@ -298,10 +414,10 @@ fn calendar_request(id: i64, title: &str, spec: &CalendarSpec, ts: i64) -> Resul
         }),
         _ => json!({
             "server":spec.server,"tool":"create_event",
-            "arguments":{"title":title,"start":start,"end":end,"idempotency_key":key}
+            "arguments":{"title":title,"start":start,"end":end,"time_zone":tz.clone(),"idempotency_key":key}
         }),
     };
-    Ok((req, start))
+    Ok((req, start, end, tz))
 }
 fn mcp_text(v: &Value) -> Result<String> {
     v["untrusted"]
@@ -316,6 +432,85 @@ fn mcp_text(v: &Value) -> Result<String> {
 /// Calendar work is a write with a possible external effect. A failed or
 /// ambiguous write becomes `unknown`, never a silent second event. The owner
 /// must check the calendar and explicitly resume the task to retry.
+/// Parse busy intervals (flat or Google-style start/end objects) and merge
+/// them, then return the first continuous free slot inside the window.
+fn find_free_slot(
+    text: &str,
+    window_start: i64,
+    window_end: i64,
+    duration: i64,
+    z: &jiff::tz::TimeZone,
+) -> Result<Option<i64>> {
+    let v: Value = serde_json::from_str(text).map_err(|_| DOWN)?;
+    let items = match &v {
+        Value::Array(a) => a.as_slice(),
+        Value::Object(_) => v["items"]
+            .as_array()
+            .or_else(|| v["events"].as_array())
+            .or_else(|| v["results"].as_array())
+            .ok_or(DOWN)?,
+        _ => return Err(DOWN),
+    };
+    if items.len() > 1000 {
+        return Err(LARGE);
+    }
+    let parse_time = |node: &Value| -> Option<i64> {
+        if let Some(s) = node.as_str() {
+            return s.parse::<jiff::Timestamp>().ok().map(|t| t.as_second());
+        }
+        if let Some(s) = node["dateTime"].as_str() {
+            return s.parse::<jiff::Timestamp>().ok().map(|t| t.as_second());
+        }
+        if let Some(d) = node["date"].as_str() {
+            let date = d.parse::<jiff::civil::Date>().ok()?;
+            return z
+                .to_ambiguous_timestamp(date.at(0, 0, 0, 0))
+                .earlier()
+                .ok()
+                .map(|t| t.as_second());
+        }
+        None
+    };
+    let mut busy: Vec<(i64, i64)> = Vec::new();
+    for item in items {
+        if item["status"].as_str() == Some("cancelled")
+            || item["transparency"].as_str() == Some("transparent")
+        {
+            continue;
+        }
+        let (Some(s), Some(e)) = (parse_time(&item["start"]), parse_time(&item["end"])) else {
+            continue;
+        };
+        if e <= window_start || s >= window_end || e <= s {
+            continue;
+        }
+        busy.push((s.max(window_start), e.min(window_end)));
+    }
+    busy.sort_unstable();
+    let need = duration.saturating_mul(60);
+    let mut cursor = window_start;
+    for (s, e) in busy {
+        if e <= cursor {
+            continue;
+        }
+        if s > cursor && s - cursor >= need {
+            return Ok(Some(cursor));
+        }
+        cursor = cursor.max(e);
+    }
+    if window_end - cursor >= need {
+        Ok(Some(cursor))
+    } else {
+        Ok(None)
+    }
+}
+fn clock(mins: i64) -> Result<(i8, i8)> {
+    if !(0..1440).contains(&mins) {
+        return Err(BAD);
+    }
+    Ok(((mins / 60) as i8, (mins % 60) as i8))
+}
+#[allow(clippy::too_many_arguments)]
 fn calendar_run(
     db: &mut Store,
     state: &Connection,
@@ -334,7 +529,96 @@ fn calendar_run(
         ))?;
         return Ok(());
     }
-    let (request, start) = calendar_request(task.id, &task.title, &spec, ts)?;
+    // Find a free slot inside working hours on a concrete date. The result is
+    // a separate, approval-bound create task with an absolute start and end.
+    if spec.action == "find_free" {
+        if task.status == "queued"
+            && !store(db.task_update(task.id, "running", None, Some("calendar read"), ts))?
+        {
+            return Err(CONFLICT);
+        }
+        let z = zone();
+        let date = spec
+            .date
+            .as_deref()
+            .ok_or(BAD)?
+            .parse::<jiff::civil::Date>()
+            .map_err(|_| BAD)?;
+        let local = |mins: i64| -> Result<i64> {
+            let (h, m) = clock(mins)?;
+            z.to_ambiguous_timestamp(date.at(h, m, 0, 0))
+                .earlier()
+                .map(|t| t.as_second())
+                .map_err(|_| BAD)
+        };
+        let w_start = local(spec.working_start)?;
+        let w_end = local(spec.working_end)?;
+        let request = json!({
+            "server":spec.server,"tool":"list_events",
+            "arguments":{
+                "time_min":jiff::Timestamp::from_second(w_start).map_err(|_| BAD)?.to_string(),
+                "time_max":jiff::Timestamp::from_second(w_end).map_err(|_| BAD)?.to_string()
+            }
+        });
+        let fallback = |db: &mut Store| -> Result<()> {
+            if !store(db.task_update(task.id, "failed", None, Some("calendar read failed"), ts))? {
+                Err(CONFLICT)
+            } else {
+                Ok(())
+            }
+        };
+        let Ok(value) = call(&request, db, state) else {
+            return fallback(db);
+        };
+        let Ok(text) = mcp_text(&value) else {
+            return fallback(db);
+        };
+        let Ok(slot) = find_free_slot(&text, w_start, w_end, spec.duration, &z) else {
+            return fallback(db);
+        };
+        let Some(slot) = slot else {
+            let result = format!(
+                "No free {}-minute slot on {}",
+                spec.duration,
+                spec.date.as_deref().unwrap_or("")
+            );
+            if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
+                return Err(CONFLICT);
+            }
+            return Ok(());
+        };
+        let start = jiff::Timestamp::from_second(slot)
+            .map_err(|_| BAD)?
+            .to_string();
+        let end = jiff::Timestamp::from_second(slot.saturating_add(spec.duration * 60))
+            .map_err(|_| BAD)?
+            .to_string();
+        let tz = spec
+            .time_zone
+            .clone()
+            .unwrap_or_else(|| z.iana_name().unwrap_or("UTC").to_string());
+        let payload = json!({
+            "server":spec.server,"action":"create","start":start,"duration":spec.duration,
+            "time_zone":tz,"parent_id":task.id
+        })
+        .to_string();
+        let child = store(db.task_create_payload(
+            "calendar",
+            &task.title,
+            &task.channel,
+            Some(&payload),
+            ts,
+        ))?;
+        if !store(db.task_update(child, "waiting_approval", None, Some("owner approval"), ts))? {
+            return Err(CONFLICT);
+        }
+        let result = format!("Free slot found: {start} to {end}. Approval task {child} created.");
+        if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
+            return Err(CONFLICT);
+        }
+        return Ok(());
+    }
+    let (request, start, end, tz) = calendar_request(task.id, &task.title, &spec, ts)?;
     let note = if spec.action == "availability" {
         "calendar read"
     } else {
@@ -428,6 +712,12 @@ fn calendar_run(
                 got["id"].as_str() == Some(event_id.as_str())
                     && got["title"].as_str() == Some(task.title.as_str())
                     && got["start"].as_str() == Some(start.as_str())
+                    && got["end"].as_str() == Some(end.as_str())
+                    && got
+                        .get("time_zone")
+                        .or_else(|| got.get("timeZone"))
+                        .and_then(|v| v.as_str())
+                        .is_none_or(|z| z == tz)
             })
     });
     if verified {
@@ -480,7 +770,8 @@ pub struct Gateway {
     state: Connection,
     device: jarvis_android::Control,
     platform: System,
-    brain: Brain<Offline, System, Offline>,
+    brain: Brain<providers::LocalModel, System, providers::GatewayEmbedder>,
+    runtime: providers::Runtime,
     delay: i64,
     executing: std::collections::HashSet<i64>,
 }
@@ -501,11 +792,23 @@ impl Gateway {
             .and_then(|v| v.parse().ok())
             .unwrap_or(500);
         let _ = db.task_prune(system().unix_seconds().unwrap_or(0), keep, max);
+        if state != ":memory:" {
+            system().private_file(state)?;
+        }
+        let state = sql(Connection::open(state))?;
+        sql(state.execute_batch(include_str!("state.sql")))?;
+        secrets::migrate(&state)?;
+        let runtime = providers::Runtime::default();
+        runtime.reload(&state)?;
         let mut brain = Brain::new(
             store(Store::open(path))?,
-            Offline,
+            providers::LocalModel {
+                runtime: runtime.clone(),
+            },
             system(),
-            Offline,
+            providers::GatewayEmbedder {
+                runtime: runtime.clone(),
+            },
             zone().iana_name().unwrap_or("UTC"),
         );
         let complexity = std::env::var("JARVIS_ROUTE_COMPLEXITY")
@@ -513,15 +816,11 @@ impl Gateway {
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|n| (1..=64).contains(n));
         brain.set_route_complexity(complexity);
-        if state != ":memory:" {
-            system().private_file(state)?;
-        }
-        let state = sql(Connection::open(state))?;
-        sql(state.execute_batch(include_str!("state.sql")))?;
         let mut gate = Self {
             db,
             state,
             brain,
+            runtime,
             device: Default::default(),
             platform: system(),
             delay,
@@ -581,6 +880,9 @@ impl Gateway {
         }
     }
     fn talk(&mut self, text: &str, channel: Channel) -> Result<String> {
+        self.talk_confirmed(text, channel, false)
+    }
+    fn talk_confirmed(&mut self, text: &str, channel: Channel, confirmed: bool) -> Result<String> {
         let (cloud, _) = store(self.db.cloud_control())?;
         let policy_ok = !matches!(std::env::var("JARVIS_CLOUD_POLICY").as_deref(), Ok("never"));
         let ready = cloud && policy_ok;
@@ -588,6 +890,7 @@ impl Gateway {
         let ctx = Context {
             config: Config {
                 channel,
+                confirmed,
                 ..Default::default()
             },
             online: ready,
@@ -737,6 +1040,87 @@ impl Gateway {
             &mut |request, db, state| crate::mcp::client::invoke(db, state, request, true, false),
         )
     }
+    /// One bounded background indexing pass for the active index. A missing
+    /// embedder or a model mismatch leaves the index unchanged.
+    fn index_tick(&mut self, ts: i64) -> Result<usize> {
+        let Some(active) = store(self.db.active_index())? else {
+            return Ok(0);
+        };
+        let embedder = providers::GatewayEmbedder {
+            runtime: self.runtime.clone(),
+        };
+        match self.db.index_step(active.id, &embedder, ts) {
+            Ok(n) => Ok(n),
+            Err(_) => Ok(0),
+        }
+    }
+    fn run_google(&mut self, task: &jarvis_storage::Task, ts: i64) -> Result<()> {
+        let payload: Value =
+            serde_json::from_str(task.payload.as_deref().ok_or(BAD)?).map_err(|_| BAD)?;
+        let action = payload["action"].as_str().ok_or(BAD)?;
+        let args = payload.get("args").cloned().unwrap_or_else(|| json!({}));
+        let write = google::is_write(action);
+        if write && !self.db.task_approved_exact(task) {
+            store(self.db.task_update(
+                task.id,
+                "failed",
+                None,
+                Some("approval arguments changed"),
+                ts,
+            ))?;
+            return Ok(());
+        }
+        if task.status != "running"
+            && !store(
+                self.db
+                    .task_update(task.id, "running", None, Some("google call"), ts),
+            )?
+        {
+            return Err(CONFLICT);
+        }
+        match google::call(&self.state, &payload, ts) {
+            Ok(v) => {
+                if write && !google::verified(action, &args, &v["data"]) {
+                    store(self.db.task_update(
+                        task.id,
+                        "unknown",
+                        None,
+                        Some("check Google before resuming"),
+                        ts,
+                    ))?;
+                    return Ok(());
+                }
+                let summary: String = v["data"].to_string().chars().take(900).collect();
+                let result = format!("Google {action}: {summary}");
+                if !store(
+                    self.db
+                        .task_update(task.id, "done", Some(&result), None, ts),
+                )? {
+                    return Err(CONFLICT);
+                }
+            }
+            Err(e) => {
+                if write && !matches!(e, DENY | BAD | MISS | LIMIT) {
+                    store(self.db.task_update(
+                        task.id,
+                        "unknown",
+                        None,
+                        Some("check Google before resuming"),
+                        ts,
+                    ))?;
+                } else {
+                    store(self.db.task_update(
+                        task.id,
+                        "failed",
+                        None,
+                        Some("check Google authorization"),
+                        ts,
+                    ))?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn run_brief(&mut self, task: &jarvis_storage::Task, ts: i64) -> Result<()> {
         brief::run(
             &mut self.db,
@@ -784,6 +1168,10 @@ impl Gateway {
                     self.run_workflow(&task, ts)?;
                     processed += 1;
                 }
+                "google" if task.status != "unknown" => {
+                    self.run_google(&task, ts)?;
+                    processed += 1;
+                }
                 _ => (),
             }
         }
@@ -799,8 +1187,20 @@ impl Gateway {
         kind: &str,
         ts: i64,
     ) -> Result<(i64, String)> {
+        self.task_talk_confirmed(text, channel, name, kind, ts, false)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn task_talk_confirmed(
+        &mut self,
+        text: &str,
+        channel: Channel,
+        name: &str,
+        kind: &str,
+        ts: i64,
+        confirmed: bool,
+    ) -> Result<(i64, String)> {
         let id = store(self.db.task_create(kind, text, name, ts))?;
-        match self.talk(text, channel) {
+        match self.talk_confirmed(text, channel, confirmed) {
             Ok(reply) => {
                 if !store(self.db.task_update(id, "done", Some(&reply), None, ts))? {
                     return Err(DOWN);
@@ -839,6 +1239,36 @@ fn worker_repo_allowed(repo: &str) -> bool {
 /// Exponential backoff in seconds: 60, 120, 240, 480, 960, 1920.
 fn retry_backoff(retries: i64) -> i64 {
     60 * (1i64 << retries.clamp(0, 5))
+}
+
+static SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn record_sync(ok: bool, error: Option<&str>, ts: i64) {
+    let Ok(state) = Connection::open("gateway.db") else {
+        return;
+    };
+    let _ = state.execute_batch(include_str!("state.sql"));
+    let _ = state.execute(
+        "update sync_status set last_attempt=?,last_success=case when ? then ? else last_success end,ok=?,error=?,attempts=attempts+1 where id=1",
+        params![ts, ok, ts, ok, error],
+    );
+}
+
+/// Run one encrypted backup sync in a background thread. Only one sync runs at
+/// a time; a second request is ignored. The result is recorded as health, never
+/// as snapshot content or a credential.
+fn start_sync(ts: i64) {
+    if SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("sync".into())
+        .spawn(move || {
+            let result = backup::run(&["sync".into(), "jarvis.db".into()]);
+            let error = result.err().map(|e| format!("{e:?}"));
+            record_sync(error.is_none(), error.as_deref(), ts);
+            SYNC_RUNNING.store(false, Ordering::SeqCst);
+        });
 }
 fn zone() -> jiff::tz::TimeZone {
     jarvis_storage::time::timezone(None, &system())
@@ -1100,16 +1530,25 @@ impl Gateway {
                 safe(title)?;
                 let (payload, approval) = if kind == "calendar" {
                     let action = v["action"].as_str().unwrap_or("create");
-                    if !matches!(action, "create" | "update" | "cancel" | "availability") {
+                    if !matches!(
+                        action,
+                        "create" | "update" | "cancel" | "availability" | "find_free"
+                    ) {
                         return Err(BAD);
                     }
                     let when = v["when"].as_str();
-                    if matches!(action, "create" | "update" | "availability")
+                    let start_input = v["start"]
+                        .as_str()
+                        .filter(|s| s.parse::<jiff::Timestamp>().is_ok());
+                    if matches!(action, "create" | "update" | "availability" | "find_free")
                         && when.filter(|s| !s.trim().is_empty()).is_none()
+                        && (action == "find_free" || start_input.is_none())
                     {
                         return Err(BAD);
                     }
-                    let duration = v["duration_minutes"].as_i64().unwrap_or(30);
+                    let duration = v["duration_minutes"]
+                        .as_i64()
+                        .unwrap_or(if action == "find_free" { 60 } else { 30 });
                     let server = v["server"].as_str().unwrap_or("calendar");
                     let event_id = v["event_id"].as_str();
                     if !(15..=480).contains(&duration)
@@ -1123,13 +1562,76 @@ impl Gateway {
                     {
                         return Err(BAD);
                     }
-                    let payload = json!({
-                        "server":server,"action":action,"event_id":event_id,
-                        "when":when,"duration":duration
-                    })
-                    .to_string();
-                    // Calendar writes always wait for the owner; availability is a read.
-                    (Some(payload), action != "availability")
+                    let tz = zone();
+                    let tz_name = tz.iana_name().unwrap_or("UTC").to_string();
+                    let payload = if action == "find_free" {
+                        let date = resolve_date(when.ok_or(BAD)?, ts)?;
+                        let working_start = v["working_start"].as_i64().unwrap_or(9 * 60);
+                        let working_end = v["working_end"].as_i64().unwrap_or(18 * 60);
+                        if !(0..1440).contains(&working_start)
+                            || !(0..1440).contains(&working_end)
+                            || working_start >= working_end
+                        {
+                            return Err(BAD);
+                        }
+                        json!({
+                            "server":server,"action":"find_free","date":date,
+                            "duration":duration,"time_zone":tz_name,
+                            "working_start":working_start,"working_end":working_end
+                        })
+                        .to_string()
+                    } else {
+                        // Resolve relative date expressions now so the approved
+                        // action always contains an absolute start.
+                        let start = match v["start"].as_str() {
+                            Some(s)
+                                if s.parse::<jiff::Timestamp>().is_ok()
+                                    && s.parse::<jiff::Timestamp>()
+                                        .map(|t| t.as_second())
+                                        .unwrap_or(0)
+                                        >= ts.saturating_sub(60) =>
+                            {
+                                s.to_string()
+                            }
+                            _ => {
+                                let plan = store(jarvis_storage::time::parse(
+                                    when.ok_or(BAD)?,
+                                    &system(),
+                                    &tz,
+                                ))?;
+                                if plan.cron.is_some() || plan.due < ts {
+                                    return Err(BAD);
+                                }
+                                jiff::Timestamp::from_second(plan.due)
+                                    .map_err(|_| BAD)?
+                                    .to_string()
+                            }
+                        };
+                        json!({
+                            "server":server,"action":action,"event_id":event_id,
+                            "start":start,"duration":duration,"time_zone":tz_name
+                        })
+                        .to_string()
+                    };
+                    // Calendar writes always wait for the owner; reads do not.
+                    (
+                        Some(payload),
+                        !matches!(action, "availability" | "find_free"),
+                    )
+                } else if kind == "google" {
+                    let action = v["action"]
+                        .as_str()
+                        .filter(|a| google::action_meta(a).is_some())
+                        .ok_or(BAD)?;
+                    let account_id = v["account_id"].as_i64().filter(|id| *id > 0).ok_or(BAD)?;
+                    let args = v.get("args").cloned().unwrap_or_else(|| json!({}));
+                    if !args.is_object() || args.to_string().len() > 16384 {
+                        return Err(BAD);
+                    }
+                    safe(&args.to_string())?;
+                    let payload =
+                        json!({"action":action,"account_id":account_id,"args":args}).to_string();
+                    (Some(payload), google::is_write(action))
                 } else if kind == "coding" {
                     let job = v.get("job").cloned().ok_or(BAD)?;
                     if !job.is_object() || job.to_string().len() > 4096 {
@@ -1204,13 +1706,312 @@ impl Gateway {
                 let processed = self.resume_tasks(ts)?;
                 Ok(json!({"processed":processed}))
             }
-            ("POST", "/v1/context/packet") => context::packet(
-                &self.db,
-                field(&v, "query")?,
-                field(&v, "provider")?,
-                Channel::Api,
-                ts,
-            ),
+            ("POST", "/v1/context/packet") => {
+                let embedder = providers::GatewayEmbedder {
+                    runtime: self.runtime.clone(),
+                };
+                context::packet(
+                    &self.db,
+                    field(&v, "query")?,
+                    field(&v, "provider")?,
+                    Channel::Api,
+                    ts,
+                    &embedder,
+                )
+            }
+            ("GET", "/v1/providers") => {
+                let (mode, roles) = providers::load_routing(&self.state)?;
+                Ok(json!({
+                    "items": providers::list_providers(&self.state)?,
+                    "routing": {"mode": mode, "roles": roles},
+                    "modes": providers::MODES,
+                    "roles": providers::ROLES,
+                    "embedding": providers::embedding_config(&self.state)?
+                }))
+            }
+            ("POST", "/v1/providers") => providers::upsert_provider(&self.state, &v, ts),
+            ("DELETE", "/v1/providers") => {
+                let name = field(&v, "name")?;
+                if providers::remove_provider(&self.state, name)? {
+                    Ok(done)
+                } else {
+                    Err(MISS)
+                }
+            }
+            ("POST", "/v1/providers/test") => {
+                let name = field(&v, "name")?;
+                let row = providers::find_provider(&self.state, name)?.ok_or(MISS)?;
+                let key = providers::provider_key(&self.state, name)?;
+                Ok(providers::probe_provider(
+                    &row.kind,
+                    &row.endpoint,
+                    key.as_ref(),
+                ))
+            }
+            ("POST", "/v1/providers/enable") => {
+                let name = field(&v, "name")?;
+                let enabled = v["enabled"] == true;
+                if providers::find_provider(&self.state, name)?.is_none() {
+                    return Err(MISS);
+                }
+                sql(self.state.execute(
+                    "update providers set enabled=?,updated_at=? where name=?",
+                    params![enabled, ts, name],
+                ))?;
+                self.runtime.reload(&self.state)?;
+                Ok(json!({"name":name,"enabled":enabled}))
+            }
+            ("POST", "/v1/routing") => {
+                let r = providers::set_routing(&self.state, &v)?;
+                self.runtime.reload(&self.state)?;
+                Ok(r)
+            }
+            ("GET", "/v1/routing") => {
+                let (mode, roles) = providers::load_routing(&self.state)?;
+                Ok(json!({
+                    "mode": mode,
+                    "roles": roles,
+                    "modes": providers::MODES,
+                    "roles_available": providers::ROLES,
+                    "resolved": providers::resolve(&self.state, "conversation", true, false)?
+                }))
+            }
+            ("POST", "/v1/route") => {
+                let role = field(&v, "role")?;
+                let online = v["online"].as_bool().unwrap_or(true);
+                let sensitive = v["sensitive"].as_bool().unwrap_or(false);
+                providers::resolve(&self.state, role, online, sensitive)
+            }
+            ("GET", "/v1/embedding") => providers::embedding_config(&self.state),
+            ("PUT", "/v1/embedding") => {
+                let result = providers::set_embedding(&self.state, &v, &|| {
+                    self.runtime.reload(&self.state)
+                })?;
+                // A backend change never deletes vectors. It marks indexes
+                // stale so the owner can rebuild or activate another one.
+                let _ = self.db.index_mark_stale(ts);
+                Ok(result)
+            }
+            ("GET", "/v1/models") => {
+                let (mode, roles) = providers::load_routing(&self.state)?;
+                let local = providers::list_local_models(&self.state)?;
+                let active = local
+                    .iter()
+                    .find(|m| m["enabled"] == true)
+                    .and_then(|m| m["name"].as_str())
+                    .map(String::from);
+                let chosen = providers::choose_target(
+                    &mode,
+                    "conversation",
+                    &roles,
+                    &providers::provider_rows(&self.state)?,
+                    &active.clone().into_iter().collect::<Vec<_>>(),
+                    true,
+                    false,
+                );
+                Ok(json!({
+                    "items": local,
+                    "active": active,
+                    "inference": if active.is_some() { "local" } else { "offline" },
+                    "route": chosen.map(|t| json!({"provider":t.provider,"model":t.model,"local":t.local}))
+                }))
+            }
+            ("POST", "/v1/models") => {
+                let r = providers::upsert_local_model(&self.state, &v, ts)?;
+                self.runtime.reload(&self.state)?;
+                Ok(r)
+            }
+            ("DELETE", "/v1/models") => {
+                let name = field(&v, "name")?;
+                if providers::remove_local_model(&self.state, name)? {
+                    self.runtime.reload(&self.state)?;
+                    Ok(done)
+                } else {
+                    Err(MISS)
+                }
+            }
+            ("POST", "/v1/models/enable") => {
+                let name = field(&v, "name")?;
+                let enabled = v["enabled"] == true;
+                if providers::set_local_enabled(&self.state, name, enabled)? {
+                    self.runtime.reload(&self.state)?;
+                    Ok(json!({"name":name,"enabled":enabled}))
+                } else {
+                    Err(MISS)
+                }
+            }
+            ("POST", "/v1/models/test") => {
+                let name = field(&v, "name")?;
+                providers::test_local_model(&self.state, name)
+            }
+            ("GET", "/v1/google/accounts") => {
+                Ok(json!({"items": accounts::list_accounts(&self.state)?}))
+            }
+            ("POST", "/v1/google/authorize") => self.google_authorize(&v, ts),
+            ("POST", "/v1/google/complete") => self.google_complete(&v, ts),
+            ("POST", "/v1/google/disconnect") => {
+                let id = v["id"].as_i64().ok_or(BAD)?;
+                if accounts::disconnect(&self.state, id, ts)? {
+                    Ok(done)
+                } else {
+                    Err(MISS)
+                }
+            }
+            ("GET", "/v1/settings") => {
+                let (cloud, _) = store(self.db.cloud_control())?;
+                let providers = providers::list_providers(&self.state)?.len();
+                let locals = providers::list_local_models(&self.state)?.len();
+                let accounts = accounts::list_accounts(&self.state)?.len();
+                let embedding = providers::embedding_config(&self.state)?;
+                let active = store(self.db.active_index())?;
+                Ok(json!({
+                    "telegram": std::env::var("JARVIS_BOT_TOKEN").is_ok_and(|v| !v.is_empty()),
+                    "voice": std::env::var("JARVIS_VOICE_ENGINE").is_ok_and(|v| !v.is_empty()),
+                    "cloud": cloud,
+                    "sync": std::env::var("SUPABASE_URL").is_ok_and(|v| !v.is_empty()),
+                    "lan": std::env::var("JARVIS_LAN").is_ok_and(|v| !v.is_empty()),
+                    "worker_repos": std::env::var("JARVIS_WORKER_REPOS").is_ok_and(|v| !v.is_empty()),
+                    "providers": providers,
+                    "local_models": locals,
+                    "google_accounts": accounts,
+                    "embedding": embedding,
+                    "active_index": active.map(|i| json!({"id":i.id,"model":i.model,"status":i.status,"indexed":i.indexed,"total":i.total})),
+                    "privacy": {"vault_cloud": false, "local_audio_default": true, "credentials_returned": false}
+                }))
+            }
+            ("GET", "/v1/backup/status") => {
+                let (last_attempt, last_success, ok, error, attempts): (i64, i64, bool, Option<String>, i64) =
+                    sql(self.state.query_row(
+                        "select last_attempt,last_success,ok,error,attempts from sync_status where id=1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    ))?;
+                let pending = jarvis_storage::sync::pending(&self.db).unwrap_or(0);
+                Ok(json!({
+                    "configured": std::env::var("SUPABASE_URL").is_ok_and(|v| !v.is_empty()),
+                    "last_attempt": last_attempt,
+                    "last_success": last_success,
+                    "ok": ok,
+                    "error": error,
+                    "attempts": attempts,
+                    "pending_ops": pending
+                }))
+            }
+            ("POST", "/v1/admin/sync") => {
+                start_sync(ts);
+                Ok(json!({"started":true}))
+            }
+            ("GET", "/v1/indexing") => {
+                let items: Vec<Value> = store(self.db.indexes())?
+                    .into_iter()
+                    .map(|i| {
+                        json!({"id":i.id,"provider":i.provider,"model":i.model,
+                               "revision":i.revision,"dimensions":i.dimensions,"quant":i.quant,
+                               "status":i.status,"total":i.total,"indexed":i.indexed,
+                               "last_error":i.last_error,"active":i.active,
+                               "created_at":i.created_at,"updated_at":i.updated_at})
+                    })
+                    .collect();
+                let (vectors, bytes) = store(self.db.index_storage())?;
+                Ok(json!({"items":items,"storage":{"vectors":vectors,"bytes":bytes}}))
+            }
+            ("POST", "/v1/indexing") => {
+                let action = field(&v, "action")?;
+                match action {
+                    "create" => {
+                        let provider = field(&v, "provider")?;
+                        let model = field(&v, "model")?;
+                        let revision = v["revision"].as_str().unwrap_or("1");
+                        let dimensions = v["dimensions"].as_i64().unwrap_or(0);
+                        let id = store(
+                            self.db
+                                .index_create(provider, model, revision, dimensions, ts),
+                        )?;
+                        Ok(json!({"id":id}))
+                    }
+                    "activate" => {
+                        let id = v["id"].as_i64().ok_or(BAD)?;
+                        if store(self.db.index_activate(id, ts))? {
+                            Ok(done)
+                        } else {
+                            Err(MISS)
+                        }
+                    }
+                    "rebuild" => {
+                        let id = v["id"].as_i64().ok_or(BAD)?;
+                        if store(self.db.index_rebuild(id, ts))? {
+                            Ok(done)
+                        } else {
+                            Err(MISS)
+                        }
+                    }
+                    "delete" => {
+                        let id = v["id"].as_i64().ok_or(BAD)?;
+                        if store(self.db.index_delete(id))? {
+                            Ok(done)
+                        } else {
+                            Err(MISS)
+                        }
+                    }
+                    "stale" => {
+                        let changed = store(self.db.index_mark_stale(ts))?;
+                        Ok(json!({"stale":changed}))
+                    }
+                    "step" => {
+                        let id = match v["id"].as_i64() {
+                            Some(id) => id,
+                            None => store(self.db.active_index())?.map(|i| i.id).ok_or(MISS)?,
+                        };
+                        let embedder = providers::GatewayEmbedder {
+                            runtime: self.runtime.clone(),
+                        };
+                        let written = store(self.db.index_step(id, &embedder, ts))?;
+                        Ok(json!({"written":written}))
+                    }
+                    _ => Err(BAD),
+                }
+            }
+            ("POST", "/v1/google/call") => {
+                let action = field(&v, "action")?;
+                if google::action_meta(action).is_none() {
+                    return Err(BAD);
+                }
+                let account_id = v["account_id"].as_i64().filter(|id| *id > 0).ok_or(BAD)?;
+                let args = v.get("args").cloned().unwrap_or_else(|| json!({}));
+                if !args.is_object() || args.to_string().len() > 16384 {
+                    return Err(BAD);
+                }
+                safe(&args.to_string())?;
+                if google::is_write(action) {
+                    let title = v["title"].as_str().unwrap_or(action);
+                    safe(title)?;
+                    let payload =
+                        json!({"action":action,"account_id":account_id,"args":args}).to_string();
+                    let id = store(self.db.task_create_payload(
+                        "google",
+                        title,
+                        "api",
+                        Some(&payload),
+                        ts,
+                    ))?;
+                    if !store(self.db.task_update(
+                        id,
+                        "waiting_approval",
+                        None,
+                        Some("owner approval"),
+                        ts,
+                    ))? {
+                        return Err(CONFLICT);
+                    }
+                    Ok(json!({"id":id,"status":"waiting_approval"}))
+                } else {
+                    google::call(
+                        &self.state,
+                        &json!({"action":action,"account_id":account_id,"args":args}),
+                        ts,
+                    )
+                }
+            }
             ("GET", "/v1/decisions") => {
                 let rows = store(self.db.decisions(100))?;
                 let items: Vec<Value> = rows
@@ -1331,9 +2132,47 @@ impl Gateway {
                 let seconds = v["lease_seconds"].as_i64().unwrap_or(60);
                 let task = store(self.db.worker_lease(name, ts, seconds))?;
                 Ok(match task {
-                    Some(t) => json!({"task":task_json(&t)}),
+                    Some(t) => {
+                        let info = store(self.db.worker_lease_info(t.id))?.unwrap_or_default();
+                        json!({"task":task_json(&t),"attempt_id":info.0,"fence":info.1,"expires_at":info.2})
+                    }
                     None => json!({"task":null}),
                 })
+            }
+            ("POST", "/v1/workers/renew") => {
+                let name = field(&v, "name")?;
+                let id = v["task_id"].as_i64().ok_or(BAD)?;
+                let seconds = v["lease_seconds"].as_i64().unwrap_or(60);
+                match store(self.db.worker_renew(name, id, seconds, ts))? {
+                    Some((attempt, fence, expires)) => {
+                        Ok(json!({"attempt_id":attempt,"fence":fence,"expires_at":expires}))
+                    }
+                    None => Err(CONFLICT),
+                }
+            }
+            ("POST", "/v1/workers/progress") => {
+                let name = field(&v, "name")?;
+                let id = v["task_id"].as_i64().ok_or(BAD)?;
+                let note = field(&v, "note")?;
+                if store(self.db.worker_progress(name, id, note, ts))? {
+                    Ok(done)
+                } else {
+                    Err(CONFLICT)
+                }
+            }
+            ("POST", "/v1/workers/cancel") => {
+                let name = field(&v, "name")?;
+                let id = v["task_id"].as_i64().ok_or(BAD)?;
+                Ok(json!({"cancel":store(self.db.worker_cancel_requested(name, id, ts))?}))
+            }
+            ("POST", "/v1/workers/release") => {
+                let name = field(&v, "name")?;
+                let id = v["task_id"].as_i64().ok_or(BAD)?;
+                if store(self.db.worker_release(name, id, ts))? {
+                    Ok(done)
+                } else {
+                    Err(CONFLICT)
+                }
             }
             ("POST", "/v1/workers/complete") => {
                 let name = field(&v, "name")?;
@@ -1350,7 +2189,13 @@ impl Gateway {
                 if let Some(p) = patch {
                     safe(p)?;
                 }
-                if store(self.db.worker_complete(name, id, status, result, patch, ts))? {
+                let attempt = v["attempt_id"].as_str();
+                let fence = v["fence"].as_i64();
+                if store(
+                    self.db.worker_complete_fenced(
+                        name, id, status, result, patch, ts, attempt, fence,
+                    ),
+                )? {
                     Ok(done)
                 } else {
                     Err(CONFLICT)
@@ -1484,8 +2329,14 @@ impl Gateway {
                 let provider_health = store(self.db.provider_health())?.map(|h| {
                     json!({"provider":h.provider,"state":h.state,"reason":h.reason,"updated_at":h.updated_at,"retry_at":h.retry_at,"quota_hits":h.quota_hits})
                 });
+                let (mode, _) = providers::load_routing(&self.state)?;
+                let models = if self.runtime.local().is_some() {
+                    "local"
+                } else {
+                    "offline"
+                };
                 Ok(
-                    json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"provider_health":provider_health,"status":"ready","pin_alert":alert,"models":"offline","zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk."}),
+                    json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"provider_health":provider_health,"status":"ready","pin_alert":alert,"models":models,"routing_mode":mode,"zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk."}),
                 )
             }
             ("GET", "/v1/jobs") => list(Listing::Jobs),
@@ -1531,7 +2382,10 @@ impl Gateway {
                     ..Default::default()
                 };
                 let mut hits = vec![];
-                match store(self.db.retrieve(input, &config, &Offline))? {
+                let embedder = providers::GatewayEmbedder {
+                    runtime: self.runtime.clone(),
+                };
+                match store(self.db.retrieve(input, &config, &embedder))? {
                     Answer::Chunks(rows) => {
                         for row in rows {
                             safe(&row.text)?;
@@ -1601,7 +2455,19 @@ impl Gateway {
                 }
                 Ok(done)
             }
-            ("GET", "/local/models") if local => Ok(json!({"active":[],"inference":"offline"})),
+            ("GET", "/local/models") if local => {
+                let local_models = providers::list_local_models(&self.state)?;
+                let active = local_models
+                    .iter()
+                    .filter(|m| m["enabled"] == true)
+                    .filter_map(|m| m["name"].as_str().map(String::from))
+                    .collect::<Vec<_>>();
+                Ok(json!({
+                    "items": local_models,
+                    "active": active,
+                    "inference": if self.runtime.local().is_some() { "local" } else { "offline" }
+                }))
+            }
             ("POST", "/v1/admin/disable") => {
                 store(self.db.set_cloud(false))?;
                 brief::set_paused(&self.state, true)?;

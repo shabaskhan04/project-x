@@ -45,9 +45,25 @@ fn encode(s: &str) -> String {
 
 /// Return a usable access token for an MCP server. With an `oauth` object in
 /// mcp.json, use the cached token or renew it with the refresh token from the
-/// named environment variable. Without `oauth`, use `auth_env` as before.
+/// named environment variable. When `oauth.google_account` names a shared
+/// Google account id, use that account manager token instead (separate token
+/// audiences are supported by an optional `oauth.scope` check). Without
+/// `oauth`, use `auth_env` as before.
 pub(crate) fn access_token(server: &str, cfg: &Value) -> Result<Secret<String>> {
     access_token_with(server, cfg, &|name| std::env::var(name).ok())
+}
+
+pub(crate) fn access_token_with_state(
+    server: &str,
+    cfg: &Value,
+    state: &Connection,
+) -> Result<Secret<String>> {
+    if let Some(account) = cfg["oauth"].get("google_account").and_then(|v| v.as_i64()) {
+        let scope = cfg["oauth"].get("scope").and_then(|v| v.as_str());
+        let ts = crate::now()?;
+        return crate::accounts::access_token(state, account, scope, ts);
+    }
+    access_token(server, cfg)
 }
 
 fn access_token_with(

@@ -19,6 +19,7 @@ jarvis-storage={path="../jarvis-storage"}
 axum={version="0.8",default-features=false,features=["http1","tokio","json","query"]}
 tokio={version="1",features=["rt","net","time","macros","io-util"]}
 argon2="0.5"
+chacha20poly1305="0.10"
 libc="0.2"
 getrandom="0.3"
 sha2="0.10"

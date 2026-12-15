@@ -32,6 +32,10 @@ impl Monitor {
     pub fn is_online(&self) -> bool {
         self.online
     }
+    pub(crate) fn set_online(&mut self, online: bool) {
+        self.online = online;
+        self.pending = false;
+    }
     pub fn poll(&mut self, net: &impl Reachability, urls: [&str; 2]) -> Option<Event> {
         let ok = net.check(urls[0]) | net.check(urls[1]);
         if ok != self.online && self.pending {

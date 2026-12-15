@@ -11,6 +11,7 @@ pub(crate) fn packet(
     provider: &str,
     channel: Channel,
     ts: i64,
+    embedder: &dyn Embedder,
 ) -> Result<Value> {
     if query.trim().is_empty()
         || query.len() > 1024
@@ -29,7 +30,7 @@ pub(crate) fn packet(
     };
     let mut facts = vec![];
     let mut records = vec![];
-    match store(db.retrieve(query, &config, &Offline))? {
+    match store(db.retrieve(query, &config, embedder))? {
         Answer::Fact(s) => {
             if store(db.contains_secret(&s))? {
                 return Err(DENY);
@@ -79,9 +80,18 @@ mod tests {
             .unwrap();
         gate.db.fact("user", "city", "Delhi", 1, 1.).unwrap();
         gate.db.chunk("client site is mobile first", 1).unwrap();
-        let fact = packet(&gate.db, "what is my city", "groq", Channel::Api, 1).unwrap();
+        let offline = jarvis_storage::retrieval::FakeEmbedder;
+        let fact = packet(
+            &gate.db,
+            "what is my city",
+            "groq",
+            Channel::Api,
+            1,
+            &offline,
+        )
+        .unwrap();
         assert_eq!(fact["approved"]["facts"][0]["text"], "user city: Delhi");
-        let hit = packet(&gate.db, "client site", "local", Channel::Api, 1).unwrap();
+        let hit = packet(&gate.db, "client site", "local", Channel::Api, 1, &offline).unwrap();
         assert_eq!(hit["approved"]["records"][0]["confirmed"], false);
         assert!(!hit.to_string().contains("CANARY"));
         assert_eq!(
@@ -90,13 +100,14 @@ mod tests {
                 "JARVIS_CANARY_SECRET_7f3a91",
                 "openai",
                 Channel::Api,
-                1
+                1,
+                &offline
             )
             .err(),
             Some(DENY)
         );
         assert_eq!(
-            packet(&gate.db, "city", "unknown", Channel::Api, 1).err(),
+            packet(&gate.db, "city", "unknown", Channel::Api, 1, &offline).err(),
             Some(BAD)
         );
     }

@@ -58,18 +58,12 @@ impl Session {
                 None => fixed("I don't have that."),
             };
         }
-        let ctx = Context {
-            config: Config {
-                channel: Channel::Speech,
-                confirmed: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        match store(g.brain.handle(command, ctx))? {
-            Reply::Text(s) => Ok(Answer::Text(s)),
-            _ => Err(DENY),
-        }
+        // Voice requests share the durable task pipeline with CLI, Telegram
+        // and HTTP. The confirmed flag only affects speech clarification.
+        let ts = g.platform.unix_seconds().ok_or(DOWN)?;
+        let (_, reply) =
+            g.task_talk_confirmed(command, Channel::Speech, "voice", "chat", ts, true)?;
+        Ok(Answer::Text(reply))
     }
 }
 pub(super) fn start(g: Shared) {
