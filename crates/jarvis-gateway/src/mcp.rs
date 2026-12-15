@@ -21,6 +21,33 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
 pub(super) fn error(id: Value, code: i32) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":match code{-32700=>"Parse error",-32600=>"Invalid Request",-32601=>"Method not found",_=>"Invalid params"}}})
 }
+/// Summary of configured external MCP servers. Never returns tokens or URLs
+/// with credentials; missing config reports an empty list.
+pub(super) fn integrations() -> Result<Value> {
+    let Ok(raw) = system().read("mcp.json") else {
+        return Ok(json!({"items":[]}));
+    };
+    let v: Value = serde_json::from_slice(&raw).map_err(|_| BAD)?;
+    let Some(map) = v.as_object() else {
+        return Err(BAD);
+    };
+    let mut items = vec![];
+    for (name, cfg) in map.iter().take(50) {
+        if name.len() > 100 {
+            continue;
+        }
+        let tools = cfg["tools"].as_object().map_or(0, |t| t.len());
+        items.push(json!({
+            "name":name,
+            "enabled":cfg["enabled"]==true,
+            "cloud":cfg["cloud"]==true,
+            "transport":if cfg.get("url").is_some() {"https"} else {"stdio"},
+            "tools":tools
+        }));
+    }
+    Ok(json!({"items":items}))
+}
+
 impl Gateway {
     pub(super) fn mcp(&mut self, data: &[u8], scopes: &str, local: bool, ts: i64) -> Result<Value> {
         let Ok(req) = serde_json::from_slice::<Value>(data) else {

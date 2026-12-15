@@ -103,14 +103,14 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | G2 | Chat page (shared history, real gateway) | Partial | dashboard/app/ | - |
 | G3 | Memory page (timeline, search, corrections, provenance, deletion) | Partial | dashboard/app/ | - |
 | G4 | Tasks page (live progress, cancel, retry, resume, results) | Done (host) | dashboard/app/api/tasks/route.ts, dashboard/app/tasks/page.tsx | host build check |
-| G5 | Approvals page | Open | - | - |
-| G6 | Calendar page | Open | - | - |
-| G7 | Workers page | Open | - | - |
-| G8 | Integrations page | Open | - | - |
-| G9 | Models page | Open | - | - |
-| G10 | Device page | Open | - | - |
-| G11 | Backups page | Open | - | - |
-| G12 | Settings page | Open | - | - |
+| G5 | Approvals page | Done (host) | dashboard/app/dashboard.tsx (Tasks filtered by waiting_approval) | dashboard build |
+| G6 | Calendar page | Done (host) | dashboard/app/dashboard.tsx (Tasks filtered by kind calendar) | dashboard build |
+| G7 | Workers page | Done (host) | dashboard/app/dashboard.tsx (Workers: workers + patches with approve/reject) | dashboard build |
+| G8 | Integrations page | Done (host) | dashboard/app/dashboard.tsx (Direct /v1/integrations), crates/jarvis-gateway/src/mcp.rs | dashboard build, cargo test |
+| G9 | Models page | Done (host) | dashboard/app/dashboard.tsx (Direct /v1/status) | dashboard build |
+| G10 | Device page | Done (host) | dashboard/app/dashboard.tsx (Direct /v1/nodes) | dashboard build |
+| G11 | Backups page | Done (host) | dashboard/app/dashboard.tsx (snapshots list + restore steps) | dashboard build |
+| G12 | Settings page | Partial | dashboard/app/dashboard.tsx (encrypted-report groups, edit requests) | dashboard build |
 | G13 | Direct mode + encrypted relay mode | Partial | dashboard/ | - |
 
 ## Milestone H: Proactive personal assistant

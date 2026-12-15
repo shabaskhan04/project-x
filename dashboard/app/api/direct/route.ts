@@ -1,0 +1,119 @@
+// Direct mode: read-only status views and patch decisions from the phone
+// gateway. The browser never sees the gateway token. The Supabase session
+// proves the caller is the owner, then this server route calls the gateway.
+export const dynamic = "force-dynamic";
+
+const LIMIT = 65536;
+const GET_PATHS = new Set([
+  "/v1/status",
+  "/v1/nodes",
+  "/v1/jobs",
+  "/v1/workers",
+  "/v1/patches",
+  "/v1/decisions",
+  "/v1/conflicts",
+  "/v1/integrations",
+]);
+
+async function isOwner(token: string): Promise<boolean> {
+  const url = process.env.SUPABASE_URL;
+  const anon = process.env.SUPABASE_ANON_KEY;
+  const owner = process.env.OWNER_ID;
+  if (!url || !anon || !owner || !token) return false;
+  try {
+    const response = await fetch(new URL("/auth/v1/user", url), {
+      headers: { apikey: anon, Authorization: "Bearer " + token },
+      signal: AbortSignal.timeout(10000),
+      cache: "no-store",
+    });
+    if (!response.ok) return false;
+    const user = await response.json();
+    return user?.id === owner;
+  } catch {
+    return false;
+  }
+}
+
+function gateway(): { url: string; token: string } | null {
+  const url = process.env.JARVIS_GATEWAY_URL;
+  const token = process.env.JARVIS_GATEWAY_TOKEN;
+  if (!url || !token) return null;
+  return { url: url.replace(/\/$/, ""), token };
+}
+
+async function call(
+  path: string,
+  method: "GET" | "POST",
+  body?: unknown,
+): Promise<Response> {
+  const g = gateway();
+  if (!g) {
+    return Response.json(
+      { error: "direct mode is off" },
+      { status: 503, headers: { "cache-control": "no-store" } },
+    );
+  }
+  try {
+    const response = await fetch(g.url + path, {
+      method,
+      headers: {
+        Authorization: "Bearer " + g.token,
+        "Content-Type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
+      cache: "no-store",
+    });
+    const text = (await response.text()).slice(0, LIMIT);
+    return new Response(text, {
+      status: response.status,
+      headers: {
+        "content-type": "application/json",
+        "cache-control": "no-store",
+      },
+    });
+  } catch {
+    return Response.json(
+      { error: "gateway unreachable" },
+      { status: 502, headers: { "cache-control": "no-store" } },
+    );
+  }
+}
+
+function bearer(request: Request): string {
+  return (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
+}
+
+export async function GET(request: Request) {
+  if (!(await isOwner(bearer(request)))) {
+    return Response.json({ error: "denied" }, { status: 401 });
+  }
+  const path = new URL(request.url).searchParams.get("path") ?? "";
+  if (!GET_PATHS.has(path)) {
+    return Response.json({ error: "bad request" }, { status: 400 });
+  }
+  return call(path, "GET");
+}
+
+export async function POST(request: Request) {
+  if (!(await isOwner(bearer(request)))) {
+    return Response.json({ error: "denied" }, { status: 401 });
+  }
+  let body: { id?: unknown; action?: unknown };
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ error: "bad request" }, { status: 400 });
+  }
+  const id = body.id;
+  const action = body.action;
+  if (
+    typeof id !== "number" ||
+    !Number.isSafeInteger(id) ||
+    id <= 0 ||
+    (action !== "approve" && action !== "reject")
+  ) {
+    return Response.json({ error: "bad request" }, { status: 400 });
+  }
+  return call("/v1/patches/decide", "POST", { id, action });
+}

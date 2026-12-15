@@ -24,6 +24,12 @@ const pages = [
   "Jobs / Agents",
   "Nodes",
   "Backups",
+  "Approvals",
+  "Calendar",
+  "Workers",
+  "Integrations",
+  "Models",
+  "Device",
   "Settings",
 ];
 const groups: Record<string, string[]> = {
@@ -339,6 +345,14 @@ function Room({
         </section>
       )}
       {page === "Tasks" && <Tasks token={token} />}
+      {page === "Approvals" && <Tasks token={token} status="waiting_approval" />}
+      {page === "Calendar" && <Tasks token={token} kind="calendar" />}
+      {page === "Workers" && <Workers token={token} />}
+      {page === "Integrations" && (
+        <Direct token={token} path="/v1/integrations" />
+      )}
+      {page === "Models" && <Direct token={token} path="/v1/status" />}
+      {page === "Device" && <Direct token={token} path="/v1/nodes" />}
       {page === "Vault" && <Vault device={device} />}
       {page === "Backups" && (
         <>
@@ -458,11 +472,22 @@ type Task = {
   next_action: string | null;
   approvals: number;
   updated_at: number;
+  priority?: number;
+  retries?: number;
+  checkpoint?: string | null;
 };
 
 // Direct mode reads the real task table from the phone gateway. The server
 // route checks the Supabase session and holds the gateway token.
-function Tasks({ token }: { token: string }) {
+function Tasks({
+  token,
+  status,
+  kind,
+}: {
+  token: string;
+  status?: string;
+  kind?: string;
+}) {
   const [items, setItems] = useState<Task[]>([]);
   const [note, tell] = useState("");
   const [busy, wait] = useState(false);
@@ -528,7 +553,11 @@ function Tasks({ token }: { token: string }) {
         the approval count. The result is the recorded reply.
       </p>
       {!items.length && "No tasks reported"}
-      {items.map((t) => (
+      {items
+        .filter(
+          (t) => (!status || t.status === status) && (!kind || t.kind === kind),
+        )
+        .map((t) => (
         <article key={t.id}>
           <strong>
             #{t.id} · {t.status}
@@ -549,7 +578,169 @@ function Tasks({ token }: { token: string }) {
             Resume
           </button>
         </article>
+        ))}
+      <output>{note}</output>
+    </section>
+  );
+}
+
+type Worker = {
+  id: number;
+  name: string;
+  status: string;
+  last_seen: number;
+  lease_task: number | null;
+};
+type Patch = {
+  id: number;
+  task_id: number;
+  status: string;
+  patch: string;
+  created_at: number;
+};
+
+// Direct mode reads workers and proposed patches from the phone gateway.
+function Workers({ token }: { token: string }) {
+  const [workers, setWorkers] = useState<Worker[]>([]);
+  const [patches, setPatches] = useState<Patch[]>([]);
+  const [note, tell] = useState("");
+  const [busy, wait] = useState(false);
+  async function load() {
+    try {
+      const [w, p] = await Promise.all([
+        fetch("/api/direct?path=/v1/workers", {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        }),
+        fetch("/api/direct?path=/v1/patches", {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        }),
+      ]);
+      if (w.status === 503 || p.status === 503) {
+        tell(
+          "Direct mode is off. Set JARVIS_GATEWAY_URL and JARVIS_GATEWAY_TOKEN on the server.",
+        );
+        return;
+      }
+      if (!w.ok || !p.ok) throw Error();
+      const wd = await w.json();
+      const pd = await p.json();
+      setWorkers(Array.isArray(wd.items) ? wd.items : []);
+      setPatches(Array.isArray(pd.items) ? pd.items : []);
+      tell("");
+    } catch {
+      tell("Gateway unreachable. Showing the last known state.");
+    }
+  }
+  async function decide(id: number, action: string) {
+    wait(true);
+    tell("");
+    try {
+      const response = await fetch("/api/direct", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id, action }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw Error();
+      tell("Decision recorded. Nothing is pushed or deployed.");
+      await load();
+    } catch {
+      tell("Request failed.");
+    } finally {
+      wait(false);
+    }
+  }
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+  return (
+    <section>
+      <h2>Workers</h2>
+      {!workers.length && "No workers registered"}
+      {workers.map((w) => (
+        <article key={w.id}>
+          <strong>{w.name}</strong> · {w.status}
+          <p>
+            Last seen {w.last_seen}
+            {w.lease_task != null && ` · task #${w.lease_task}`}
+          </p>
+        </article>
       ))}
+      <h2>Proposed patches</h2>
+      {!patches.length && "No proposed patches"}
+      {patches.map((p) => (
+        <article key={p.id}>
+          <strong>
+            Patch #{p.id} · task #{p.task_id} · {p.status}
+          </strong>
+          <pre>{p.patch.slice(0, 2000)}</pre>
+          {p.status === "pending" &&
+            (() => {
+              return (
+                <>
+                  <button disabled={busy} onClick={() => decide(p.id, "approve")}>
+                    Approve
+                  </button>
+                  <button disabled={busy} onClick={() => decide(p.id, "reject")}>
+                    Reject
+                  </button>
+                </>
+              );
+            })()}
+        </article>
+      ))}
+      <output>{note}</output>
+    </section>
+  );
+}
+
+// Direct mode read-only view for a single allowlisted gateway path.
+function Direct({ token, path }: { token: string; path: string }) {
+  const [data, setData] = useState<unknown>(null);
+  const [note, tell] = useState("");
+  useEffect(() => {
+    let stopped = false;
+    async function load() {
+      try {
+        const response = await fetch("/api/direct?path=" + path, {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        });
+        if (response.status === 503) {
+          tell(
+            "Direct mode is off. Set JARVIS_GATEWAY_URL and JARVIS_GATEWAY_TOKEN on the server.",
+          );
+          return;
+        }
+        if (!response.ok) throw Error();
+        if (!stopped) setData(await response.json());
+        if (!stopped) tell("");
+      } catch {
+        if (!stopped) tell("Gateway unreachable.");
+      }
+    }
+    load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [path, token]);
+  return (
+    <section>
+      <pre>{data ? JSON.stringify(data, null, 2) : "Waiting for data"}</pre>
       <output>{note}</output>
     </section>
   );

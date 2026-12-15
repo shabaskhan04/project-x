@@ -75,6 +75,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/tasks/{id}/resume", "tasks"),
     ("POST", "/v1/tasks/{id}/approve", "tasks"),
     ("GET", "/v1/workers", "status"),
+    ("GET", "/v1/integrations", "status"),
     ("POST", "/v1/workers/register", "worker"),
     ("POST", "/v1/workers/heartbeat", "worker"),
     ("POST", "/v1/workers/lease", "worker"),
@@ -1182,6 +1183,7 @@ impl Gateway {
                 let items: Vec<Value> = rows.iter().map(task_json).collect();
                 Ok(json!({"items":items}))
             }
+            ("GET", "/v1/integrations") => crate::mcp::integrations(),
             ("GET", "/v1/workers") => {
                 let rows = store(self.db.workers())?;
                 let items: Vec<Value> = rows

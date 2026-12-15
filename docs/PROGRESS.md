@@ -580,3 +580,23 @@ Implemented:
 New test: `approval_digest_binds_exact_arguments` (storage).
 
 Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Dashboard control-center pages and integrations view · 2026-12-15
+
+Implemented:
+- Gateway `GET /v1/integrations` (scope `status`) lists configured external MCP
+  servers: name, enabled, cloud flag, transport and tool count. It never returns
+  tokens or credential URLs. Missing `mcp.json` returns an empty list.
+- Dashboard `dashboard/app/api/direct/route.ts`: owner-checked proxy for an
+  allowlisted set of read-only gateway paths, plus patch approve/reject.
+- Dashboard pages: Approvals (tasks waiting approval), Calendar (calendar tasks),
+  Workers (worker list and proposed patches with Approve/Reject), Integrations,
+  Models, Device, and the existing Backups page.
+
+Checked: `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked
+--offline -- -D warnings`, `cargo test --workspace --locked --offline` all pass
+(0 failures). `cd dashboard && npm run build` passes; `/api/direct` and
+`/api/tasks` are dynamic routes.
+
+Not viewed: the pages were built but not opened in a browser. Direct mode needs
+a reachable gateway and a server token. No live service was called.
