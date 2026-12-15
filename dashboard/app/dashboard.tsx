@@ -685,19 +685,16 @@ function Workers({ token }: { token: string }) {
             Patch #{p.id} · task #{p.task_id} · {p.status}
           </strong>
           <pre>{p.patch.slice(0, 2000)}</pre>
-          {p.status === "pending" &&
-            (() => {
-              return (
-                <>
-                  <button disabled={busy} onClick={() => decide(p.id, "approve")}>
-                    Approve
-                  </button>
-                  <button disabled={busy} onClick={() => decide(p.id, "reject")}>
-                    Reject
-                  </button>
-                </>
-              );
-            })()}
+          {p.status === "pending" && (
+            <>
+              <button disabled={busy} onClick={() => decide(p.id, "approve")}>
+                Approve
+              </button>
+              <button disabled={busy} onClick={() => decide(p.id, "reject")}>
+                Reject
+              </button>
+            </>
+          )}
         </article>
       ))}
       <output>{note}</output>

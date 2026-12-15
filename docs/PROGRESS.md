@@ -600,3 +600,16 @@ Checked: `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked
 
 Not viewed: the pages were built but not opened in a browser. Direct mode needs
 a reachable gateway and a server token. No live service was called.
+
+## Review fixes · 2026-12-15
+
+- Coding repo allowlist now rejects `.` and `..` path segments, so a repo path
+  cannot escape an allowed prefix.
+- Calendar availability now turns MCP text errors into a task failure or unknown
+  state instead of returning an error and leaving the task running.
+- `task_configure` returns false for a missing task and rejects malformed
+  dependency lists. `POST /v1/tasks` validates priority, retries and
+  dependencies before it creates the task.
+- Simplified the dashboard patch buttons. Updated the checklist next actions.
+
+Host checks: cargo fmt, clippy, cargo test --workspace and dashboard build pass.

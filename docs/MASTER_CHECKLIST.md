@@ -170,9 +170,10 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
 
 ## Unblocked next actions
-1. Connect coding worker to gateway (Milestone F: auth, registration, leasing, failover, allowlists, patch review).
-2. Add dashboard pages for approvals/calendar/workers/integrations/models/device/backups/settings (Milestone G).
-3. Expand morning brief into full proactive assistant (Milestone H1: evenings, weekly review, conflicts, follow-ups).
-4. Add Gmail/Drive/Tasks/Notion MCP workflows and OAuth token renewal (Milestone C).
-5. Run scripts/check.sh and cargo test before each commit.
-6. Do not claim A10 results without physical device evidence.
+1. Add Gmail, Google Drive, Google Tasks and Notion MCP workflows, plus OAuth token renewal (Milestone C3-C6, C8).
+2. Finish the partial core items: personal memory provenance (A2), temporal understanding (A4), provider quota and health checks (B7), and routing by task complexity (B8).
+3. Extend the dashboard: home, chat and memory pages, settings direct mode and relay mode (G1-G3, G12, G13).
+4. Add cancellation during execution (D6) and interruptible speech (E4). Also finish the partial C2 GitHub write paths and C9 server-initiated approvals.
+5. Complete the partial operations items: battery and thermal scheduling (I8), wake-capable notifications (I9), emergency disable (J10), first-run onboarding (K6) and CI checks for all targets (K12).
+6. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase). Run the physical A10 device checklist. Do not claim A10 results from host or QEMU evidence.
+7. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` and `cargo test --workspace --locked --offline`.

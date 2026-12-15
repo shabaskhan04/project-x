@@ -342,16 +342,18 @@ fn calendar_run(
     // Availability is a read: return the bounded text and finish.
     if spec.action == "availability" {
         return match call(&request, db, state) {
-            Ok(v) => {
-                let text = mcp_text(&v)?;
-                let excerpt: String = text.chars().take(4096).collect();
-                let result = format!("Availability: {excerpt}");
-                if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
-                    Err(CONFLICT)
-                } else {
-                    Ok(())
+            Ok(v) => match mcp_text(&v) {
+                Ok(text) => {
+                    let excerpt: String = text.chars().take(4096).collect();
+                    let result = format!("Availability: {excerpt}");
+                    if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
+                        Err(CONFLICT)
+                    } else {
+                        Ok(())
+                    }
                 }
-            }
+                Err(e) => calendar_write_error(db, task.id, e, ts),
+            },
             Err(e) => calendar_write_error(db, task.id, e, ts),
         };
     }
@@ -714,7 +716,10 @@ impl Gateway {
 /// Fail closed: a coding job may only name a repository under an owner-listed
 /// path in JARVIS_WORKER_REPOS (comma separated absolute paths).
 fn worker_repo_allowed(repo: &str) -> bool {
-    if !repo.starts_with('/') || repo.contains('\0') {
+    if !repo.starts_with('/')
+        || repo.contains('\0')
+        || repo.split('/').any(|seg| seg == "." || seg == "..")
+    {
         return false;
     }
     let Ok(list) = std::env::var("JARVIS_WORKER_REPOS") else {
@@ -1042,14 +1047,26 @@ impl Gateway {
                 } else {
                     (None, v["approval"] == true)
                 };
+                let priority = v["priority"].as_i64();
+                let depends_on = v["depends_on"].as_str();
+                let max_retries = v["max_retries"].as_i64();
+                let valid_deps = depends_on.is_none_or(|d| {
+                    !d.trim().is_empty()
+                        && d.len() <= 256
+                        && d.split(',')
+                            .all(|p| p.trim().parse::<i64>().is_ok_and(|id| id > 0))
+                });
+                if priority.is_some_and(|p| !(0..=1000).contains(&p))
+                    || max_retries.is_some_and(|m| !(0..=10).contains(&m))
+                    || !valid_deps
+                {
+                    return Err(BAD);
+                }
                 let id =
                     store(
                         self.db
                             .task_create_payload(kind, title, "api", payload.as_deref(), ts),
                     )?;
-                let priority = v["priority"].as_i64();
-                let depends_on = v["depends_on"].as_str();
-                let max_retries = v["max_retries"].as_i64();
                 if priority.is_some() || depends_on.is_some() || max_retries.is_some() {
                     store(self.db.task_configure(
                         id,

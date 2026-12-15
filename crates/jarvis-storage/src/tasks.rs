@@ -265,13 +265,20 @@ impl Store {
         if id <= 0 {
             return Err(Error::Invalid);
         }
+        if self.task(id)?.is_none() {
+            return Ok(false);
+        }
         if let Some(p) = priority {
             if !(0..=1000).contains(&p) {
                 return Err(Error::Invalid);
             }
         }
         if let Some(Some(d)) = depends_on {
-            if d.len() > 256 {
+            if d.trim().is_empty()
+                || d.len() > 256
+                || d.split(',')
+                    .any(|p| p.trim().parse::<i64>().map_or(true, |v| v <= 0))
+            {
                 return Err(Error::Invalid);
             }
         }
