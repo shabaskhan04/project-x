@@ -41,6 +41,18 @@ fn text(s: &str) -> Result<&str> {
     Ok(s)
 }
 
+/// Runner payloads can hold longer text, such as a Gmail draft body.
+fn payload_text(s: &str) -> Result<&str> {
+    if s.trim().is_empty()
+        || s.len() > 8192
+        || s.chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(s)
+}
+
 /// A status change is allowed only on these edges. Anything else is refused so a
 /// late reply cannot reopen a finished task.
 fn edge(from: &str, to: &str) -> bool {
@@ -113,7 +125,7 @@ impl Store {
         text(title)?;
         text(channel)?;
         if let Some(p) = payload {
-            text(p)?;
+            payload_text(p)?;
         }
         if self.contains_secret(title)? || self.contains_secret(kind)? {
             return Err(Error::Invalid);

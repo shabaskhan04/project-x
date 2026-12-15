@@ -48,8 +48,16 @@ pub(crate) fn request(name: &str, args: &Value) -> Result<(Value, bool)> {
     }
     let mut exact = serde_json::Map::new();
     for f in fields {
-        let value = field(args, f)?;
-        if value.len() > 2000 {
+        let value = obj.get(*f).and_then(|x| x.as_str()).ok_or(BAD)?;
+        let max = if *f == "body" { 4000 } else { 1024 };
+        let text = if *f == "body" {
+            value
+                .chars()
+                .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+        } else {
+            !value.chars().any(char::is_control)
+        };
+        if value.trim().is_empty() || value.len() > max || !text {
             return Err(BAD);
         }
         exact.insert((*f).into(), json!(value));

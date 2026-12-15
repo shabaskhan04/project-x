@@ -637,3 +637,23 @@ Host checks: cargo fmt, clippy and cargo test --workspace all pass (0 failures).
 
 Not verified: live Gmail/Drive/Tasks/Notion servers, OAuth token renewal, and
 the new CI job have not run yet.
+
+## Longer workflow payloads and OAuth token renewal · 2026-12-15
+
+Implemented:
+- Workflow write payloads may now be up to 8192 bytes. A Gmail draft body may
+  be up to 4000 characters and may contain newlines. Task payloads in storage
+  accept up to 8192 bytes and allow newline, carriage return and tab. Tool call
+  arguments to MCP servers may be up to 8192 bytes.
+- MCP OAuth token renewal in `crates/jarvis-gateway/src/mcp/oauth.rs`. An
+  `oauth` object in `mcp.json` with `token_url`, `client_id`,
+  `refresh_token_env` and optional `client_secret_env` uses the refresh_token
+  grant over HTTPS. Tokens are cached in memory until shortly before expiry.
+  The owner still grants access and stores the refresh token in the named
+  environment variable.
+- Checklist updated. Added gateway test checks for a long Gmail draft and a
+  local HTTP fake for OAuth refresh and token cache.
+
+Host checks: cargo fmt, clippy and cargo test --workspace all pass (0 failures).
+
+Not verified: a real OAuth provider and real Gmail/Drive/Tasks/Notion servers.

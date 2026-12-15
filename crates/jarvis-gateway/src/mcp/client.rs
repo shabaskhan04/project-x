@@ -259,7 +259,7 @@ pub(crate) fn invoke(
     let cfg = &registry[server];
     safe(db, request)?;
     let args = &request["arguments"];
-    if !args.is_object() || args.to_string().len() > 4096 {
+    if !args.is_object() || args.to_string().len() > 8192 {
         return Err(BAD);
     }
     let label = if cfg["tools"].get(tool).is_some() || tool == "@list" {
@@ -278,10 +278,14 @@ pub(crate) fn invoke(
     let result = (|| {
         authorize(cfg, tool, true, confirmed, cloud_agent)?;
         safe(db, cfg)?;
-        let key = Secret::new(match cfg.get("auth_env") {
-            Some(_) => std::env::var(field(cfg, "auth_env")?).map_err(|_| DENY)?,
-            None => String::new(),
-        });
+        let key = if cfg.get("oauth").is_some() {
+            super::oauth::access_token(server, cfg)?
+        } else {
+            Secret::new(match cfg.get("auth_env") {
+                Some(_) => std::env::var(field(cfg, "auth_env")?).map_err(|_| DENY)?,
+                None => String::new(),
+            })
+        };
         if store(db.contains_secret(key.expose()))? {
             return Err(DENY);
         }

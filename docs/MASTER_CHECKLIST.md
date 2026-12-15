@@ -41,7 +41,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | C5 | Google Tasks create/manage | Done (host) | crates/jarvis-gateway/src/workflows.rs (tasks_list, tasks_create) | workflow_presets_and_approval_run |
 | C6 | Notion knowledge retrieval | Done (host) | crates/jarvis-gateway/src/workflows.rs (notion_search, notion_get) | workflow_presets_and_approval_run |
 | C7 | Other MCP servers discovery/permissions | Done (host) | crates/jarvis-gateway/src/mcp.rs, crates/jarvis-gateway/src/mcp/client.rs | mcp_protocol test |
-| C8 | OAuth authorization and token renewal | Open | - | - |
+| C8 | OAuth authorization and token renewal | Done (host) | crates/jarvis-gateway/src/mcp/oauth.rs (refresh_token grant from env, token cache, https only); mcp.json `oauth` object | oauth_refreshes_and_caches_token (local HTTP fake) |
 | C9 | Server-initiated approval handling | Partial | crates/jarvis-gateway/src/lib.rs (calendar_run) | - |
 | C10 | Per-app and per-tool permissions | Done (host) | crates/jarvis-gateway/src/mcp.rs | mcp_local_scope_and_audit |
 | C11 | Exact-argument approval binding | Done (host) | tasks.approval_digest, task_approve, task_approved_exact, gateway runners check the digest | approval_digest_binds_exact_arguments |
@@ -170,10 +170,9 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
 
 ## Unblocked next actions
-1. Add OAuth authorization and token renewal for MCP servers (C8).
-2. Finish the partial core items: personal memory provenance (A2), temporal understanding (A4), provider quota and health checks (B7), and routing by task complexity (B8).
-3. Extend the dashboard: home, chat and memory pages, settings direct mode and relay mode (G1-G3, G12, G13).
-4. Add cancellation during execution (D6) and interruptible speech (E4). Also finish the partial C2 GitHub write paths and C9 server-initiated approvals.
-5. Complete the partial operations items: battery and thermal scheduling (I8), wake-capable notifications (I9), first-run onboarding (K6) and CI checks for all targets (K12, workflow added but not run in CI).
-6. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase) and the physical A10 device checklist. Do not claim A10 results from host or QEMU evidence.
-7. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` and `cargo test --workspace --locked --offline`.
+1. Finish the partial core items: personal memory provenance (A2), temporal understanding (A4), provider quota and health checks (B7), and routing by task complexity (B8).
+2. Extend the dashboard: home, chat and memory pages, settings direct mode and relay mode (G1-G3, G12, G13).
+3. Add cancellation during execution (D6) and interruptible speech (E4). Also finish the partial C2 GitHub write paths and C9 server-initiated approvals.
+4. Complete the partial operations items: battery and thermal scheduling (I8), wake-capable notifications (I9), first-run onboarding (K6) and CI checks for all targets (K12, workflow added but not run in CI).
+5. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase) and the physical A10 device checklist. Do not claim A10 results from host or QEMU evidence.
+6. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` and `cargo test --workspace --locked --offline`.

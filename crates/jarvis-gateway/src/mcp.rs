@@ -1,4 +1,5 @@
 pub(crate) mod client;
+pub(crate) mod oauth;
 use super::*;
 const TOOLS: &[(&str, &str, &[&str])] = &[
     ("memory_search", "/v1/memory/search", &["q"]),

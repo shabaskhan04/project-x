@@ -1366,7 +1366,7 @@ impl Gateway {
                 let args = v.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let (request, write) = crate::workflows::request(name, &args)?;
                 let payload = json!({"name":name,"request":request}).to_string();
-                if payload.len() > 1024 {
+                if payload.len() > 8192 {
                     return Err(BAD);
                 }
                 safe(&payload)?;

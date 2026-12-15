@@ -950,6 +950,29 @@ fn workflow_presets_and_approval_run() {
     )
     .unwrap();
     assert!(write);
+    // A long Gmail draft body is accepted and its task payload fits storage.
+    let body = "Dear team,\n".repeat(200);
+    let (draft, write_draft) = super::workflows::request(
+        "gmail_draft",
+        &json!({"to":"a@b.c","subject":"Update","body":body}),
+    )
+    .unwrap();
+    assert!(write_draft);
+    let long_payload = json!({"name":"gmail_draft","request":draft}).to_string();
+    assert!(long_payload.len() > 1024);
+    let mut store_db = Store::open(":memory:").unwrap();
+    let long_id = store_db
+        .task_create_payload("workflow", "gmail_draft", "api", Some(&long_payload), 1)
+        .unwrap();
+    assert_eq!(
+        store_db.task(long_id).unwrap().unwrap().payload,
+        Some(long_payload)
+    );
+    assert!(super::workflows::request(
+        "gmail_draft",
+        &json!({"to":"a","subject":"b","body":"x\u{0007}y"})
+    )
+    .is_err());
     assert!(super::workflows::request("gmail_search", &json!({"query":"x","extra":"y"})).is_err());
     assert!(super::workflows::request("unknown", &json!({})).is_err());
     let mut s = Store::open(":memory:").unwrap();
