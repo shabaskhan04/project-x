@@ -7,6 +7,7 @@ mod telegram;
 #[cfg(test)]
 mod tests;
 mod voice;
+mod workflows;
 use axum::{
     body::to_bytes,
     extract::{Query, Request, State},
@@ -87,8 +88,11 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/v1/conflicts", "memory:read"),
     ("POST", "/v1/conflicts/resolve", "memory:write"),
     ("POST", "/v1/context/packet", "memory:read"),
+    ("GET", "/v1/workflows", "tasks"),
+    ("POST", "/v1/workflows", "tasks"),
     ("GET", "/v1/brief", "tasks"),
     ("POST", "/v1/brief", "tasks"),
+    ("POST", "/v1/admin/disable", "admin"),
     ("POST", "/v1/admin/sync", "admin"),
     ("POST", "/v1/admin/backup", "admin"),
     ("POST", "/v1/admin/restore", "admin"),
@@ -121,6 +125,7 @@ pub fn schema() -> String {
                 ("POST", "/v1/brief") => &["action"],
                 ("POST", "/v1/tasks/{id}/checkpoint") => &["checkpoint"],
                 ("POST", "/v1/patches/decide") => &["id", "action"],
+                ("POST", "/v1/workflows") => &["name"],
                 (_, "/v1/vault/get") => &["label", "pin", "confirm"],
                 (_, "/v1/vault/item") => &["label", "value"],
                 ("PUT", _) => &["value"],
@@ -649,6 +654,21 @@ impl Gateway {
             &mut |request, db, state| crate::mcp::client::invoke(db, state, request, true, false),
         )
     }
+    fn run_workflow(&mut self, task: &jarvis_storage::Task, ts: i64) -> Result<()> {
+        let payload: Value =
+            serde_json::from_str(task.payload.as_deref().ok_or(BAD)?).map_err(|_| BAD)?;
+        let name = payload["name"].as_str().ok_or(BAD)?;
+        let request = payload.get("request").cloned().ok_or(BAD)?;
+        workflows::run(
+            &mut self.db,
+            &self.state,
+            task,
+            name,
+            &request,
+            ts,
+            &mut |request, db, state| crate::mcp::client::invoke(db, state, request, true, false),
+        )
+    }
     fn run_brief(&mut self, task: &jarvis_storage::Task, ts: i64) -> Result<()> {
         brief::run(
             &mut self.db,
@@ -679,6 +699,10 @@ impl Gateway {
                 }
                 "brief" if task.status != "unknown" && !brief::paused(&self.state)? => {
                     self.run_brief(&task, ts)?;
+                    processed += 1;
+                }
+                "workflow" if task.status != "unknown" => {
+                    self.run_workflow(&task, ts)?;
                     processed += 1;
                 }
                 _ => (),
@@ -1336,6 +1360,42 @@ impl Gateway {
                     _ => Err(MISS),
                 }
             }
+            ("GET", "/v1/workflows") => Ok(json!({"items":crate::workflows::names()})),
+            ("POST", "/v1/workflows") => {
+                let name = field(&v, "name")?;
+                let args = v.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let (request, write) = crate::workflows::request(name, &args)?;
+                let payload = json!({"name":name,"request":request}).to_string();
+                if payload.len() > 1024 {
+                    return Err(BAD);
+                }
+                safe(&payload)?;
+                if write {
+                    let id = store(self.db.task_create_payload(
+                        "workflow",
+                        name,
+                        "api",
+                        Some(&payload),
+                        ts,
+                    ))?;
+                    if !store(self.db.task_update(
+                        id,
+                        "waiting_approval",
+                        None,
+                        Some("owner approval"),
+                        ts,
+                    ))? {
+                        return Err(CONFLICT);
+                    }
+                    Ok(
+                        json!({"id":id,"kind":"workflow","status":"waiting_approval","workflow":name}),
+                    )
+                } else {
+                    let result =
+                        crate::mcp::client::invoke(&self.db, &self.state, &request, false, false)?;
+                    Ok(json!({"workflow":name,"result":result}))
+                }
+            }
             ("GET", "/v1/status" | "/v1/doctor") => {
                 let alert: Option<i64> =
                     sql(self
@@ -1460,6 +1520,19 @@ impl Gateway {
                 Ok(done)
             }
             ("GET", "/local/models") if local => Ok(json!({"active":[],"inference":"offline"})),
+            ("POST", "/v1/admin/disable") => {
+                store(self.db.set_cloud(false))?;
+                brief::set_paused(&self.state, true)?;
+                let mut cancelled = 0;
+                for t in store(self.db.tasks(100))? {
+                    if matches!(t.status.as_str(), "queued" | "waiting_approval" | "running")
+                        && store(self.db.task_cancel(t.id, ts))?
+                    {
+                        cancelled += 1;
+                    }
+                }
+                Ok(json!({"ok":true,"cloud":"off","brief":"paused","tasks_cancelled":cancelled}))
+            }
             ("POST", "/v1/admin/restore") => {
                 if v["confirm"] != true {
                     return Err(DENY);

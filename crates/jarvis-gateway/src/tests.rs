@@ -939,3 +939,38 @@ fn calendar_update_cancel_and_availability() {
     assert_eq!(done.status, "done");
     assert!(done.result.as_deref().unwrap().starts_with("Availability:"));
 }
+
+#[test]
+fn workflow_presets_and_approval_run() {
+    let (_, read) = super::workflows::request("gmail_search", &json!({"query":"invoice"})).unwrap();
+    assert!(!read);
+    let (_, write) = super::workflows::request(
+        "gmail_draft",
+        &json!({"to":"a@b.c","subject":"Hi","body":"Hello"}),
+    )
+    .unwrap();
+    assert!(write);
+    assert!(super::workflows::request("gmail_search", &json!({"query":"x","extra":"y"})).is_err());
+    assert!(super::workflows::request("unknown", &json!({})).is_err());
+    let mut s = Store::open(":memory:").unwrap();
+    let ts = system().unix_seconds().unwrap();
+    let (req, _) = super::workflows::request("tasks_create", &json!({"title":"Buy milk"})).unwrap();
+    let payload = json!({"name":"tasks_create","request":req}).to_string();
+    let id = s
+        .task_create_payload("workflow", "tasks_create", "api", Some(&payload), ts)
+        .unwrap();
+    s.task_update(id, "waiting_approval", None, None, ts)
+        .unwrap();
+    s.task_approve(id, ts).unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let state = Connection::open_in_memory().unwrap();
+    let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        assert_eq!(req["server"], "tasks");
+        assert_eq!(req["tool"], "create_task");
+        Ok(json!({"untrusted":[{"type":"text","text":"created task 9"}]}))
+    };
+    super::workflows::run(&mut s, &state, &task, "tasks_create", &req, ts, &mut call).unwrap();
+    let done = s.task(id).unwrap().unwrap();
+    assert_eq!(done.status, "done");
+    assert!(done.result.unwrap().contains("created task 9"));
+}

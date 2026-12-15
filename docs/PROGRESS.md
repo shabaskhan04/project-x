@@ -613,3 +613,27 @@ a reachable gateway and a server token. No live service was called.
 - Simplified the dashboard patch buttons. Updated the checklist next actions.
 
 Host checks: cargo fmt, clippy, cargo test --workspace and dashboard build pass.
+
+## MCP app workflows, emergency disable and CI targets · 2026-12-15
+
+Implemented:
+- New `crates/jarvis-gateway/src/workflows.rs` with named MCP workflows:
+  gmail_search, gmail_summarize, gmail_draft, drive_find, drive_get,
+  tasks_list, tasks_create, notion_search, notion_get. Read workflows call the
+  configured MCP server at once. Write workflows create an approval task
+  (`kind=workflow`) and run only after owner approval. Exact arguments are
+  checked and approval-bound.
+- Gateway routes `GET /v1/workflows` and `POST /v1/workflows` (scope `tasks`).
+  OpenAPI regenerated.
+- `POST /v1/admin/disable` (scope `admin`) turns cloud off, pauses the brief and
+  cancels open tasks in one call.
+- `.github/workflows/ci.yml` adds a job that checks the
+  aarch64-linux-android and armv7-linux-androideabi targets.
+- docs/MASTER_CHECKLIST.md updated.
+
+New test: `workflow_presets_and_approval_run` (gateway, fake adapter).
+
+Host checks: cargo fmt, clippy and cargo test --workspace all pass (0 failures).
+
+Not verified: live Gmail/Drive/Tasks/Notion servers, OAuth token renewal, and
+the new CI job have not run yet.

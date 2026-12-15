@@ -9,3 +9,12 @@ jobs:
         with: { components: "clippy, rustfmt" }
       - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config
       - run: bash scripts/check.sh
+  android-targets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: "aarch64-linux-android,armv7-linux-androideabi"
+      - run: cargo check --locked --target aarch64-linux-android -p jarvis-core -p jarvis-android
+      - run: cargo check --locked --target armv7-linux-androideabi -p jarvis-core -p jarvis-android
