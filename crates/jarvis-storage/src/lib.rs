@@ -33,8 +33,10 @@ use sha2::{Digest, Sha256};
 
 mod archive;
 mod bundle;
+mod decisions;
 mod tasks;
 pub use archive::MAX_ARCHIVE;
+pub use decisions::Decision;
 pub use tasks::{Task, STATES as TASK_STATES};
 #[cfg(test)]
 mod tests;
@@ -107,15 +109,22 @@ fn add_task_payload(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 fn migrate(c: &mut Connection) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))? {
-        4 => return Ok(()),
+        5 => return Ok(()),
+        4 => {
+            tx.execute_batch(include_str!("005.sql"))?;
+            tx.commit()?;
+            return Ok(());
+        }
         3 => {
             add_task_payload(&tx)?;
+            tx.execute_batch(include_str!("005.sql"))?;
             tx.commit()?;
             return Ok(());
         }
         2 => {
             tx.execute_batch(include_str!("003.sql"))?;
             add_task_payload(&tx)?;
+            tx.execute_batch(include_str!("005.sql"))?;
             tx.commit()?;
             return Ok(());
         }
@@ -123,6 +132,7 @@ fn migrate(c: &mut Connection) -> Result<()> {
             tx.execute_batch(include_str!("002.sql"))?;
             tx.execute_batch(include_str!("003.sql"))?;
             add_task_payload(&tx)?;
+            tx.execute_batch(include_str!("005.sql"))?;
             tx.commit()?;
             return Ok(());
         }
@@ -170,6 +180,7 @@ fn migrate(c: &mut Connection) -> Result<()> {
     tx.execute_batch(include_str!("002.sql"))?;
     tx.execute_batch(include_str!("003.sql"))?;
     add_task_payload(&tx)?;
+    tx.execute_batch(include_str!("005.sql"))?;
     tx.commit()?;
     Ok(())
 }

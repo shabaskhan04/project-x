@@ -301,6 +301,28 @@ session was used. No A10 result exists.
 Then run the A10 runbook on the real phone. Do not mark the phone verified from
 host or QEMU output.
 
+## Decision memory implementation · 2026-12-15
+
+Implemented canonical decision memory end to end:
+
+- Migration 005 adds a `decisions` table (subject, key, choice, reason, source,
+  decided_at, confidence, superseded_by, deleted) with a live unique index,
+  FTS5 index and oplog triggers. Version bumped from 4 to 5; migration paths
+  from 0-4 upgraded in place.
+- `Store::record_decision`, `Store::decision`, `Store::decisions`,
+  `Store::decision_search`, `Store::forget_decision` in
+  `crates/jarvis-storage/src/decisions.rs`, with vault-byte refusal and
+  supersession of the previous live decision.
+- Brain detects `decide ... because ...` / `I decided ... because ...` and
+  records a decision; detects `why did I decide ...` and replies with the
+  recorded choice, reason and source without inventing.
+- Gateway routes `GET/POST /v1/decisions` with `memory:read`/`memory:write`
+  scopes; OpenAPI regenerated.
+- Host checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings`,
+  `cargo test --workspace --locked --offline` all pass (0 failures).
+
+See docs/MASTER_CHECKLIST.md for the full requirements map.
+
 ## Current state
 Stage 13 dashboard implemented. See the Stage 13 handoff and docs/stage-13.md.
 Stage 12 host checks passed. See the Stage 12 handoff and docs/stage-12.md.

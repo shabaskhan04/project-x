@@ -153,6 +153,82 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
         {
             return self.retrieve(s, ctx);
         }
+        // Decision memory: record an explicit decision and answer "why did I
+        // decide ..." from the stored reason and source.
+        let lower = s.to_ascii_lowercase();
+        if lower.starts_with("decide ")
+            || lower.starts_with("i decided ")
+            || lower.starts_with("i decide ")
+        {
+            let prefix_len = if lower.starts_with("decide ") {
+                "decide ".len()
+            } else if lower.starts_with("i decided ") {
+                "i decided ".len()
+            } else {
+                "i decide ".len()
+            };
+            let rest = s[prefix_len..].trim();
+            let (left, reason) = match rest.to_ascii_lowercase().find(" because ") {
+                Some(i) => (rest[..i].trim(), rest[i + " because ".len()..].trim()),
+                None => (rest, ""),
+            };
+            if !reason.is_empty() {
+                let (choice, key) = if let Some(i) = left.to_ascii_lowercase().rfind(" for ") {
+                    (
+                        left[..i]
+                            .trim()
+                            .trim_start_matches("to use ")
+                            .trim_start_matches("to ")
+                            .trim_start_matches("use ")
+                            .trim(),
+                        left[i + " for ".len()..].trim(),
+                    )
+                } else if let Some(i) = left.find('=') {
+                    (left[i + 1..].trim(), left[..i].trim())
+                } else if let Some(i) = left.find(':') {
+                    (left[i + 1..].trim(), left[..i].trim())
+                } else {
+                    (left.trim(), "general")
+                };
+                if !choice.is_empty() && !key.is_empty() {
+                    let key = if key.is_empty() { "general" } else { key };
+                    if self
+                        .db
+                        .record_decision(
+                            "user",
+                            key,
+                            choice,
+                            reason,
+                            Some("conversation"),
+                            c.now,
+                            1.0,
+                        )
+                        .is_ok()
+                    {
+                        return Ok(Reply::Text("Decision recorded.".into()));
+                    }
+                }
+            }
+            return Ok(fixed("invalid"));
+        }
+        if lower.starts_with("why did i decide ") || lower.starts_with("why did you decide ") {
+            let prefix_len = if lower.starts_with("why did i decide ") {
+                "why did i decide ".len()
+            } else {
+                "why did you decide ".len()
+            };
+            let query = s[prefix_len..].trim().trim_end_matches('?').trim();
+            let results = self.db.decision_search(query).unwrap_or_default();
+            if let Some(d) = results.first() {
+                let mut reply = format!("You decided {} because {}.", d.choice, d.reason);
+                if let Some(src) = &d.source {
+                    reply.push_str(&format!(" (source: {})", src));
+                }
+                return Ok(Reply::Text(reply));
+            }
+            return Ok(fixed("missing"));
+        }
+
         if let Some(ex) = Extractor::detect(s) {
             return self.save_fact(s, ex, c.now);
         }

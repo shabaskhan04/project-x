@@ -72,6 +72,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/tasks/{id}/cancel", "tasks"),
     ("POST", "/v1/tasks/{id}/resume", "tasks"),
     ("POST", "/v1/tasks/{id}/approve", "tasks"),
+    ("GET", "/v1/decisions", "memory:read"),
+    ("POST", "/v1/decisions", "memory:write"),
     ("POST", "/v1/context/packet", "memory:read"),
     ("GET", "/v1/brief", "tasks"),
     ("POST", "/v1/brief", "tasks"),
@@ -886,6 +888,39 @@ impl Gateway {
                 Channel::Api,
                 ts,
             ),
+            ("GET", "/v1/decisions") => {
+                let rows = store(self.db.decisions(100))?;
+                let items: Vec<Value> = rows
+                    .iter()
+                    .map(|d| {
+                        json!({
+                            "id":d.id,"subject":d.subject,"key":d.key,
+                            "choice":d.choice,"reason":d.reason,"source":d.source,
+                            "decided_at":d.decided_at,"confidence":d.confidence
+                        })
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", "/v1/decisions") => {
+                let subject = v["subject"].as_str().unwrap_or("user");
+                let key = field(&v, "key")?;
+                let choice = field(&v, "choice")?;
+                let reason = field(&v, "reason")?;
+                let source = v["source"].as_str();
+                safe(subject)?;
+                safe(key)?;
+                safe(choice)?;
+                safe(reason)?;
+                if let Some(s) = source {
+                    safe(s)?;
+                }
+                let id = store(
+                    self.db
+                        .record_decision(subject, key, choice, reason, source, ts, 1.0),
+                )?;
+                Ok(json!({"id":id,"ok":true}))
+            }
             ("GET", "/v1/brief") => Ok(json!({"paused":brief::paused(&self.state)?})),
             ("POST", "/v1/brief") => match field(&v, "action")? {
                 "pause" => {

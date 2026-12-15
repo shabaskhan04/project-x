@@ -1,0 +1,179 @@
+# Project-X Master Requirements Checklist
+
+Status legend: Done (host) = implemented and covered by host tests. Partial = some parts done. Open = not started. Deferred = needs device/credentials/live service.
+
+## Milestone A: Core memory, context and reasoning
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| A1 | Unified reasoning pipeline (rules, memory, local, cloud) | Done (host) | crates/jarvis-brain/src/lib.rs, crates/jarvis-gateway/src/context.rs | brain tests, context_packet_and_brief_routes |
+| A2 | Canonical personal memory (original statements, timestamps, sources, corrections) | Partial | crates/jarvis-storage/src/lib.rs (messages, chunks, facts with source_chunk/source_msg), crates/jarvis-storage/src/decisions.rs | sequences, migration tests |
+| A3 | Decision memory (what decided and why) | Done (host) | crates/jarvis-storage/src/decisions.rs, crates/jarvis-brain/src/lib.rs, crates/jarvis-gateway/src/lib.rs | cargo test workspace (0 failures) |
+| A4 | Temporal understanding (past/current/future) | Partial | crates/jarvis-storage/src/time.rs, crates/jarvis-storage/src/lib.rs (event_time on facts) | stage-03 tests |
+| A5 | Context selection (permission-approved memories before reasoning) | Done (host) | crates/jarvis-gateway/src/context.rs | context_packet_and_brief_routes |
+| A6 | Model independence (switching providers preserves memory/tasks/permissions) | Done (host) | crates/jarvis-gateway/src/context.rs (provider-scoped packet), providers.md | context packet test |
+| A7 | Semantic search (local + optional cloud embeddings, model-specific indexes) | Done (host) | crates/jarvis-storage/src/retrieval/ | stage-02 tests |
+| A8 | Contradiction handling (preserve conflicts, request clarification) | Open | (none yet) | - |
+
+## Milestone B: Real AI provider integration
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| B1 | Groq Free with verified entitlement | Deferred | providers.md, crates/jarvis-gateway/src/cloud/ | needs live key |
+| B2 | OpenAI-compatible endpoints | Done (host) | crates/jarvis-gateway/src/cloud/http.rs | fake HTTPS tests |
+| B3 | Anthropic Claude | Done (host) | crates/jarvis-gateway/src/cloud/http.rs | fake HTTPS tests |
+| B4 | xAI Grok | Done (host) | crates/jarvis-gateway/src/cloud/http.rs | fake HTTPS tests |
+| B5 | Cerebras | Done (host) | crates/jarvis-gateway/src/cloud/http.rs | fake HTTPS tests |
+| B6 | Local llama.cpp fallback | Done (host) | crates/jarvis-gateway/src/cloud/ | host checks |
+| B7 | Automatic quota detection and provider health monitoring | Partial | crates/jarvis-gateway/src/cloud/runtime.rs | host checks |
+| B8 | Configurable routing by task complexity | Partial | crates/jarvis-brain/src/lib.rs | - |
+| B9 | Strict free-only mode with hard spending restrictions | Done (host) | crates/jarvis-gateway/src/cloud/ | budget tests |
+| B10 | Explicit waiting states when no eligible provider | Done (host) | crates/jarvis-gateway/src/cloud/ | host checks |
+
+## Milestone C: Complete MCP application control
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| C1 | Google Calendar availability/create/update/cancel/verify | Partial | crates/jarvis-gateway/src/lib.rs (calendar_run), crates/jarvis-gateway/src/mcp.rs | calendar_task_* tests (fake adapter) |
+| C2 | GitHub issues/PRs/repo info/CI status | Partial (read-only guide) | docs/stage-09.md, crates/jarvis-gateway/src/mcp.rs | host tests |
+| C3 | Gmail search/summarize/draft | Open | - | - |
+| C4 | Google Drive find/retrieve | Open | - | - |
+| C5 | Google Tasks create/manage | Open | - | - |
+| C6 | Notion knowledge retrieval | Open | - | - |
+| C7 | Other MCP servers discovery/permissions | Done (host) | crates/jarvis-gateway/src/mcp.rs, crates/jarvis-gateway/src/mcp/client.rs | mcp_protocol test |
+| C8 | OAuth authorization and token renewal | Open | - | - |
+| C9 | Server-initiated approval handling | Partial | crates/jarvis-gateway/src/lib.rs (calendar_run) | - |
+| C10 | Per-app and per-tool permissions | Done (host) | crates/jarvis-gateway/src/mcp.rs | mcp_local_scope_and_audit |
+| C11 | Exact-argument approval binding | Open | - | - |
+| C12 | Read-after-write verification | Done (host, calendar) | crates/jarvis-gateway/src/lib.rs (calendar_run) | calendar_task_waits_for_approval_and_reads_back |
+| C13 | Duplicate-action prevention | Done (host, calendar) | idempotency_key jarvis-task-ID | calendar test |
+| C14 | Reconciliation after lost responses | Done (host) | unknown state + manual resume | calendar test |
+| C15 | Sandboxed subprocess execution | Done (host) | crates/jarvis-gateway/src/mcp/client.rs | host tests |
+| C16 | Prompt-injection resistance | Done (host) | untrusted markers in MCP output | mcp tests |
+| C17 | Credential isolation | Done (host) | Secret<T>, vault | canary tests |
+
+## Milestone D: Persistent background task engine
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| D1 | State machine Created→...→Completed/verified | Done (host) | crates/jarvis-storage/src/tasks.rs | tasks_survive_restart |
+| D2 | Multi-step task dependencies | Open | - | - |
+| D3 | Checkpoints for long-running work | Open | - | - |
+| D4 | Automatic recovery after restart | Done (host) | crates/jarvis-gateway/src/lib.rs (task_recover, resume_tasks) | queued_and_interrupted_tasks_resume_after_restart |
+| D5 | Bounded retries and exponential backoff | Open | - | - |
+| D6 | Cancellation during execution | Partial | cancel edge exists | - |
+| D7 | Priority scheduling | Open | - | - |
+| D8 | Progress reporting | Partial | task_events, next_action | - |
+| D9 | Deduplicated Telegram delivery | Done (host) | crates/jarvis-gateway/src/telegram.rs | telegram tests |
+| D10 | Persistent task results and execution history | Done (host) | task_events table | tasks_survive_restart |
+
+## Milestone E: JARVIS-style voice experience
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| E1 | Physical-button push-to-talk | Done (host) | crates/jarvis-voice/ | stage-07 |
+| E2 | On-demand Whisper transcription | Done (host) | crates/jarvis-voice/ | stage-07 |
+| E3 | Lightweight offline TTS | Done (host) | crates/jarvis-voice/ | stage-07 |
+| E4 | Interruptible speech | Partial | - | - |
+| E5 | Multi-turn conversation | Done (host) | crates/jarvis-brain/src/lib.rs (history) | - |
+| E6 | Spoken confirmation for sensitive actions | Done (host) | crates/jarvis-voice/ | - |
+| E7 | Telegram voice messages | Done (host) | crates/jarvis-gateway/src/telegram.rs | voice tests |
+| E8 | Optional approved cloud STT/TTS | Done (host) | crates/jarvis-voice/ | - |
+| E9 | Text fallback when audio fails | Done (host) | crates/jarvis-voice/ | - |
+
+## Milestone F: Real coding worker
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| F1 | Authenticated worker communication | Partial | tools/worker/ | - |
+| F2 | Worker registration and health checks | Open | - | - |
+| F3 | Job leasing and duplicate prevention | Partial | tools/worker/ | - |
+| F4 | Safe worker failover | Open | - | - |
+| F5 | CPU/RAM/disk/time limits | Done (host) | tools/worker/ | test_worker.py |
+| F6 | Network isolation by default | Done (host) | tools/worker/ | test_worker.py |
+| F7 | Repository allowlists | Open | - | - |
+| F8 | Patch review and approval | Open | - | - |
+| F9 | No automatic pushes or deployments | Done (host) | tools/worker/README.md | - |
+
+## Milestone G: Dashboard as real control center
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| G1 | Home page | Partial | dashboard/app/ | - |
+| G2 | Chat page (shared history, real gateway) | Partial | dashboard/app/ | - |
+| G3 | Memory page (timeline, search, corrections, provenance, deletion) | Partial | dashboard/app/ | - |
+| G4 | Tasks page (live progress, cancel, retry, resume, results) | Done (host) | dashboard/app/api/tasks/route.ts, dashboard/app/tasks/page.tsx | host build check |
+| G5 | Approvals page | Open | - | - |
+| G6 | Calendar page | Open | - | - |
+| G7 | Workers page | Open | - | - |
+| G8 | Integrations page | Open | - | - |
+| G9 | Models page | Open | - | - |
+| G10 | Device page | Open | - | - |
+| G11 | Backups page | Open | - | - |
+| G12 | Settings page | Open | - | - |
+| G13 | Direct mode + encrypted relay mode | Partial | dashboard/ | - |
+
+## Milestone H: Proactive personal assistant
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| H1 | Morning brief (daily agenda, deadlines, GitHub changes, failed tasks, commitments, follow-ups, conflicts, evening summary, weekly review) | Partial | crates/jarvis-gateway/src/brief.rs | brief_opt_in_dedupes_and_pauses |
+| H2 | Opt-in, pause, quiet hours, deduplication | Done (host) | crates/jarvis-gateway/src/brief.rs | brief tests |
+
+## Milestone I: A10 performance and Android reliability
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| I1 | Small persistent Rust gateway | Done (host) | crates/jarvis-gateway/ | - |
+| I2 | SQLite bounded caches | Done (host) | crates/jarvis-storage/src/lib.rs (cache_size=-4096) | - |
+| I3 | Local LLM load on demand, unload after use | Done (host) | crates/jarvis-services/ | stage-04 |
+| I4 | Embeddings separate from chat | Done (host) | crates/jarvis-storage/src/retrieval/ | - |
+| I5 | Whisper only during voice requests | Done (host) | crates/jarvis-voice/ | - |
+| I6 | Lightweight local TTS default | Done (host) | crates/jarvis-voice/ | - |
+| I7 | One heavy process at a time | Done (host) | crates/jarvis-services/ | - |
+| I8 | Battery/thermal-aware scheduling | Partial | crates/jarvis-services/ | - |
+| I9 | Reliable wake-capable notifications | Partial | crates/jarvis-android/ | - |
+| I10 | Magisk boot service with crash recovery | Done (host) | ci/, scripts/ | - |
+
+## Milestone J: Security and privacy
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| J1 | Encryption at rest for sensitive local data | N/A (D12: no device encryption) | - | - |
+| J2 | Vault values outside model context | Done (host) | Secret<T>, crates/jarvis-brain/src/lib.rs | canary tests |
+| J3 | Encrypted backups and dashboard messages | Done (host) | crates/jarvis-storage/src/sync/, dashboard/ | stage-12 |
+| J4 | Credential rotation and device revocation | Done (host) | crates/jarvis-services/ (pairing) | stage-11 |
+| J5 | Explicit approval for external writes | Done (host) | crates/jarvis-gateway/src/lib.rs | calendar tests |
+| J6 | Replay prevention for Telegram/dashboard | Done (host) | crates/jarvis-gateway/src/telegram.rs | telegram tests |
+| J7 | Retrieved docs/MCP results untrusted | Done (host) | untrusted markers | mcp tests |
+| J8 | Restrict root privileges | Done (host) | crates/jarvis-android/ | - |
+| J9 | Redacted audit trail | Done (host) | audit, mcp_audit tables | - |
+| J10 | Emergency disable controls | Partial | crates/jarvis-gateway/src/lib.rs (purge) | - |
+| J11 | Test restoration after phone loss | Deferred | docs/runbook-a10-jan9.md | device |
+
+## Milestone K: Release engineering and installation
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| K1 | Verified ARM64 and ARMv7 packages | Done (host) | build-release.sh, release/ | stage-16 |
+| K2 | SHA-256 checksums | Done (host) | release/ | stage-16 |
+| K3 | Dependency inventory and license notices | Done (host) | deny.toml, LICENSE | check.sh |
+| K4 | Linux installation and testing guide | Done (host) | SETUP.md, xcore.sh | host test |
+| K5 | A10 installation script | Done (host) | scripts/, release/ | stage-16 |
+| K6 | First-run onboarding | Partial | xcore.sh | - |
+| K7 | Private credential configuration | Done (host) | xcore.sh, env.sh | - |
+| K8 | Automatic service startup | Done (host) | ci/, Magisk service.d | stage-16 |
+| K9 | Backup and restore procedure | Done (host) | crates/jarvis-gateway/src/backup.rs | - |
+| K10 | Upgrade and rollback procedure | Done (host) | docs/OPERATIONS.md | - |
+| K11 | Uninstaller preserving personal data | Done (host) | release/uninstall | stage-16 |
+| K12 | CI verification for supported targets | Partial | .github/workflows/ | - |
+| K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
+
+## Unblocked next actions
+1. Implement contradiction handling for facts (Milestone A8).
+2. Implement task dependencies, priority, retries/backoff (Milestone D2/D5/D7).
+3. Connect coding worker to gateway (Milestone F).
+4. Add dashboard pages for approvals/calendar/workers/integrations/models/device/backups/settings (Milestone G).
+5. Expand morning brief into full proactive assistant (Milestone H1).
+6. Run scripts/check.sh and cargo test before each commit.
+7. Do not claim A10 results without physical device evidence.
