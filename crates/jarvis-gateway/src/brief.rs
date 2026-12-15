@@ -126,6 +126,34 @@ pub(crate) fn run(
     let mut changed = vec![];
     let mut answered = 0usize;
     let mut failed_sources = 0usize;
+    // Proactive system lines: failed tasks and unfinished commitments, derived
+    // from verified local records (not model output).
+    for task in db.tasks(20).unwrap_or_default() {
+        if task.status == "failed" {
+            let line = format!("[system] Failed task: {}", task.title);
+            if !store(db.contains_secret(&line))? {
+                let key = format!(
+                    "system:failed:{}",
+                    faster_hex::hex_string(&Sha256::digest(task.title.as_bytes()))
+                );
+                if remember(state, &key, ts)? {
+                    changed.push(line);
+                }
+            }
+        }
+    }
+    for reminder in db.listing(Listing::Reminders).unwrap_or_default() {
+        let line = format!("[system] Pending reminder: {reminder}");
+        if !store(db.contains_secret(&line))? {
+            let key = format!(
+                "system:reminder:{}",
+                faster_hex::hex_string(&Sha256::digest(reminder.as_bytes()))
+            );
+            if remember(state, &key, ts)? {
+                changed.push(line);
+            }
+        }
+    }
     for request in requests {
         let server = request["server"].as_str().unwrap_or("source");
         match call(&request, db, state) {
