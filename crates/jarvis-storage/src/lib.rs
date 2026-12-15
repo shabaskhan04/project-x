@@ -47,10 +47,12 @@ pub struct FactProvenance {
 mod archive;
 mod bundle;
 mod decisions;
+mod indexing;
 mod tasks;
 mod workers;
 pub use archive::MAX_ARCHIVE;
 pub use decisions::Decision;
+pub use indexing::IndexRow;
 pub use tasks::{Task, STATES as TASK_STATES};
 pub use workers::{Patch, Worker};
 #[cfg(test)]
@@ -162,6 +164,36 @@ fn add_task_enhancements(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch(include_str!("009.sql"))?;
     tx.execute_batch(include_str!("010.sql"))?;
     tx.execute_batch(include_str!("011.sql"))?;
+    let emb_ready: bool = tx.query_row(
+        "select exists(select 1 from pragma_table_info('chunks') where name='emb_provider')",
+        [],
+        |r| r.get(0),
+    )?;
+    if emb_ready {
+        tx.execute_batch("pragma user_version=12")?;
+    } else {
+        tx.execute_batch(include_str!("012.sql"))?;
+    }
+    let index_ready: bool = tx.query_row(
+        "select exists(select 1 from pragma_table_info('embedding_indexes') where name='cursor')",
+        [],
+        |r| r.get(0),
+    )?;
+    if index_ready {
+        tx.execute_batch("pragma user_version=13")?;
+    } else {
+        tx.execute_batch(include_str!("013.sql"))?;
+    }
+    let fence_ready: bool = tx.query_row(
+        "select exists(select 1 from pragma_table_info('worker_leases') where name='fence')",
+        [],
+        |r| r.get(0),
+    )?;
+    if fence_ready {
+        tx.execute_batch("pragma user_version=14")?;
+    } else {
+        tx.execute_batch(include_str!("014.sql"))?;
+    }
     Ok(())
 }
 
@@ -182,8 +214,8 @@ fn add_task_payload(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 fn migrate(c: &mut Connection) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))? {
-        11 => return Ok(()),
-        7..=10 => {
+        14 => return Ok(()),
+        7..=13 => {
             add_task_enhancements(&tx)?;
             tx.commit()?;
             return Ok(());

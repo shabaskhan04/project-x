@@ -63,6 +63,106 @@ mod tests {
         )
         .is_err());
     }
+
+    /// Every SQLite table in the database must have an explicit backup
+    /// decision. A new authoritative table without a policy fails this test.
+    #[test]
+    fn backup_policy_covers_every_table() {
+        let db = Store::open(":memory:").unwrap();
+        let virtuals: Vec<String> = db
+            .0
+            .prepare("select name from sqlite_master where type='table' and sql like 'CREATE VIRTUAL TABLE%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let mut names: Vec<String> =
+            db.0.prepare("select name from sqlite_master where type='table' order by name")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+        // SQLite internal tables are excluded. FTS shadow tables are derived
+        // from their virtual table and rebuilt by triggers on restore.
+        names.retain(|n| {
+            !n.starts_with("sqlite_")
+                && !virtuals
+                    .iter()
+                    .any(|v| n == v || n.starts_with(&format!("{v}_")))
+        });
+        for name in names {
+            let backed = TABLES.contains(&name.as_str());
+            let local = DEVICE_LOCAL_TABLES.iter().any(|(t, _)| *t == name);
+            assert!(
+                backed || local,
+                "table {name} has no backup policy; add it to TABLES or DEVICE_LOCAL_TABLES"
+            );
+            assert!(!(backed && local), "table {name} has two backup policies");
+        }
+    }
+
+    #[test]
+    fn restore_recovers_memory_tasks_and_unknown_work_safely() {
+        let mut db = Store::open(":memory:").unwrap();
+        let key = derive(b"drill-pass", "device-1").unwrap();
+        db.fact("user", "city", "Delhi", 1, 1.).unwrap();
+        db.correct_fact("user", "city", "Pune", None, 2).unwrap();
+        db.record_decision(
+            "user",
+            "database",
+            "SQLite",
+            "local and durable",
+            Some("chat"),
+            3,
+            1.,
+        )
+        .unwrap();
+        db.reminder("Check the oven", 4).unwrap();
+        db.task_create("chat", "remember the plan", "api", 5)
+            .unwrap();
+        let running = db.task_create("calendar", "Dentist", "api", 6).unwrap();
+        db.task_update(running, "waiting_approval", None, Some("owner approval"), 7)
+            .unwrap();
+        db.task_approve(running, 8).unwrap();
+        db.task_update(running, "running", None, None, 8).unwrap();
+        db.worker_register("laptop", 9).unwrap();
+        db.0.execute(
+            "insert into worker_leases(task_id,worker_id,leased_at,expires_at) values(?,?,?,?)",
+            rusqlite::params![running, 1, 8, 100],
+        )
+        .unwrap();
+        let mut remote = Memory::default();
+        backup(&mut db, &mut remote, &key, true).unwrap();
+        let expected_history = db.history("user", "city").unwrap();
+        let expected_decisions = db.decisions(10).unwrap();
+        drop(db);
+        let mut target = Store::open(":memory:").unwrap();
+        restore(&mut target, &mut remote, &key, None).unwrap();
+        assert_eq!(target.history("user", "city").unwrap(), expected_history);
+        assert_eq!(
+            target.decisions(10).unwrap().len(),
+            expected_decisions.len()
+        );
+        assert_eq!(target.listing(Listing::Reminders).unwrap().len(), 1);
+        assert_eq!(target.task(1).unwrap().unwrap().status, "queued");
+        // In-flight calendar write is not automatically executable after restore.
+        let restored = target.task(running).unwrap().unwrap();
+        assert_eq!(restored.status, "unknown");
+        assert!(restored.next_action.unwrap().contains("restored"));
+        // Expired or active worker leases are never restored.
+        let leases: i64 = target
+            .0
+            .query_row("select count(*) from worker_leases", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leases, 0);
+        let status: String = target
+            .0
+            .query_row("select status from workers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "offline");
+    }
 }
 
 use chacha20poly1305::{
@@ -138,11 +238,16 @@ pub trait Remote {
     fn publish(&mut self, id: &str, digest: &str, full: bool) -> Result<()>;
     fn latest(&mut self, full: bool) -> Result<Option<(String, String)>>;
 }
-const TABLES: &[&str] = &[
+/// Tables copied into encrypted snapshots and restores, in dependency order.
+/// Every authoritative personal table must be listed here or in
+/// `DEVICE_LOCAL_TABLES`; the schema coverage test enforces this.
+pub const TABLES: &[&str] = &[
     "meta",
     "sources",
     "messages",
     "chunks",
+    "embedding_indexes",
+    "embedding_vectors",
     "facts",
     "vault",
     "vault_names",
@@ -155,9 +260,23 @@ const TABLES: &[&str] = &[
     "synonyms",
     "cloud_budget",
     "cloud_control",
+    "decisions",
+    "fact_conflicts",
+    "tasks",
+    "task_events",
+    "workers",
+    "patches",
     "oplog",
     "sqlite_sequence",
 ];
+
+/// Tables that are deliberately not restored from a backup because they are
+/// device-local leases or regenerable state. Active leases must never be
+/// restored as executable work on the phone.
+pub const DEVICE_LOCAL_TABLES: &[(&str, &str)] = &[(
+    "worker_leases",
+    "active worker leases are device-local and expire on their own",
+)];
 const LIMIT: usize = 8 * 1024 * 1024;
 type Blocks = BTreeMap<String, Vec<String>>;
 fn block(remote: &mut dyn Remote, key: &Key, data: &[u8]) -> Result<String> {
@@ -324,6 +443,20 @@ pub fn restore(
             return Err(Error::Invalid);
         }
     }
+    // Oplog triggers must not fire while archived rows are inserted: the
+    // archived oplog is restored verbatim and verified below.
+    let log_triggers: Vec<(String, String)> = {
+        let mut q = tx.prepare(
+            "select name,sql from sqlite_master where type='trigger' and name like 'log\\_%' escape '\\'",
+        )?;
+        let rows = q
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for (name, _) in &log_triggers {
+        tx.execute_batch(&format!("drop trigger \"{}\"", name.replace('"', "\"\"")))?;
+    }
     for &table in TABLES {
         if matches!(
             table,
@@ -362,6 +495,18 @@ pub fn restore(
             return Err(Error::Corrupt);
         }
     }
+    // Restore safety: interrupted or in-flight work is never made
+    // automatically executable. The owner must inspect it first. Workers
+    // come back offline with no lease, so another worker can be paired.
+    tx.execute(
+        "update tasks set status='unknown', next_action='restored: check before resuming', updated_at=updated_at where status='running'",
+        [],
+    )?;
+    tx.execute(
+        "update workers set status='offline', lease_task=null, lease_expires=null",
+        [],
+    )?;
+    tx.execute("delete from worker_leases", [])?;
     // The authenticated changed blocks contain the final row images. Validate every
     // post-snapshot trigger against the independent remote journal before commit.
     if tx.query_row("select coalesce(max(seq),0) from oplog", [], |r| {
@@ -395,6 +540,9 @@ pub fn restore(
             }
             cursor = next;
         }
+    }
+    for (_, ddl) in &log_triggers {
+        tx.execute_batch(ddl)?;
     }
     verify(&tx)?;
     tx.commit()?;

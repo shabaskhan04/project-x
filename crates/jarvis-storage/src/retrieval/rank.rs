@@ -101,17 +101,34 @@ impl Store {
         }
         let vector = e.embed(q)?;
         let (mut filter, mut args) = p.filters();
-        args.push(e.model().to_owned().into());
-        filter.push_str(" and emb_model=? and emb is not null");
         if let Some(ids) = subset {
             filter.push_str(&format!(
-                " and id in ({})",
+                " and chunks.id in ({})",
                 ids.iter()
                     .map(|(id, _)| id.to_string())
                     .collect::<Vec<_>>()
                     .join(",")
             ));
         }
+        // Prefer the active versioned index when its model matches the
+        // configured embedder. A chat-model change never affects this choice.
+        let active = self.active_index().ok().flatten();
+        if let Some(index) = active.filter(|i| i.model == e.model()) {
+            let mut stmt = self.0.prepare(&format!(
+                "select chunks.id,v.vector from embedding_vectors v join chunks on chunks.id=v.chunk_id where v.index_id=? and {filter}"
+            ))?;
+            let mut all = vec![Value::Integer(index.id)];
+            all.append(&mut args);
+            let mut rows = stmt.query(rusqlite::params_from_iter(all))?;
+            let mut list = vec![];
+            while let Some(r) = rows.next()? {
+                let v = r.get_ref(1)?.as_blob().map_err(|_| Error::Corrupt)?;
+                top(&mut list, r.get(0)?, cosine(&vector, v)?);
+            }
+            return Ok(list);
+        }
+        args.push(e.model().to_owned().into());
+        filter.push_str(" and emb_model=? and emb is not null");
         let mut stmt = self
             .0
             .prepare(&format!("select id,emb from chunks where {filter}"))?;
