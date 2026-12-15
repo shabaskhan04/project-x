@@ -282,8 +282,9 @@ flowchart LR
 
 ## Test it yourself
 
-Follow the **[Owner test guide](docs/OWNER_TEST.md)** for a complete step-by-step
-checklist. It covers:
+Start with the **[Linux alpha pre-test](docs/OWNER_PRETEST_LINUX.md)** for one
+guided end-to-end flow: launch, connect, offline checks, dashboard and worker.
+The full **[Owner test guide](docs/OWNER_TEST.md)** covers:
 
 - Automated host checks (format, lint, Rust tests, worker tests, dashboard build).
 - The one-command Linux launcher and manual gateway.
@@ -371,6 +372,7 @@ routes.
 
 | Goal | Read |
 | --- | --- |
+| Run the Linux alpha pre-test | [Owner pre-test on Linux](docs/OWNER_PRETEST_LINUX.md) |
 | Test the project yourself | [Owner test guide](docs/OWNER_TEST.md) |
 | Set up Linux or the A10 | [SETUP.md](SETUP.md) |
 | Understand the design | [How it works](docs/how-it-works.md) · [Specification](docs/spec/JARVIS_CORE_SPEC.md) |

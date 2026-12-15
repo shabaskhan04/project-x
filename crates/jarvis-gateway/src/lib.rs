@@ -2231,6 +2231,11 @@ impl Gateway {
                         name, id, status, result, patch, ts, attempt, fence,
                     ),
                 )? {
+                    if status == "done" {
+                        let note =
+                            format!("Task {id} done: {}", result.unwrap_or("worker finished"));
+                        self.notify_owner(&note, ts)?;
+                    }
                     Ok(done)
                 } else {
                     Err(CONFLICT)

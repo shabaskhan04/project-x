@@ -2,6 +2,8 @@
 
 Use this guide to test Project-X yourself, step by step. Each step has a command or action, the result to expect, and a box to tick.
 
+For a single end-to-end Linux alpha pre-test (launch, connect, offline flow, dashboard and worker), start with [OWNER_PRETEST_LINUX.md](OWNER_PRETEST_LINUX.md).
+
 **Rules for every test**
 
 - Use **synthetic data only** until a step passes. Do not use real passwords, codes or private notes.

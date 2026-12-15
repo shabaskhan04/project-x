@@ -4,8 +4,9 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 
 > 2026-12-15: earlier "Done (host)" rows below may describe older code. The current
 > requirement-to-evidence table, gaps and exact next commands are in
-> [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md). No item is live-provider,
-> ARM, QEMU or real-A10 verified.
+> [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md). ARM64/ARMv7 release
+> archives are built and checksummed; no item is live-provider, QEMU or
+> real-A10 verified.
 
 ## Milestone A: Core memory, context and reasoning
 
@@ -178,9 +179,10 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 
 Secret sealing, routing fallback, Google API adapters, versioned embedding
 indexes, worker fencing/daemon, automatic sync health and dashboard control
-screens are implemented and host verified. See `IMPLEMENTATION_MATRIX.md` for
-evidence levels. Still blocked: live provider/Google/Supabase/Telegram checks,
-real local model artifact, ARM toolchain and NDK, QEMU, and the physical A10.
+screens are implemented and host verified. ARM64 and ARMv7 release archives are
+built, packaged and checksummed. See `IMPLEMENTATION_MATRIX.md` for evidence
+levels. Still blocked: live provider/Google/Supabase/Telegram checks, real local
+model artifact, QEMU (not installed here), and the physical A10.
 
 ## Unblocked next actions
 1. Run the physical A10 device checklist, including reminder delivery and wake behaviour (I9) and audio interruption (E4).
