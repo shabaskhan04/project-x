@@ -1,5 +1,44 @@
 # Repository security audit, 2026-12-14
 
+## Addendum 2026-12-15 (provider manager, embedding metadata, Google accounts, calendar flow)
+
+Reviewed the new working-tree code; host tests only, no live providers, Google
+accounts, browser penetration test or A10 result.
+
+- Provider API keys and embedding keys live only in `gateway.db`
+  (`provider_keys`). `GET /v1/providers` returns `has_key`, never the key; CLI
+  key entry reads stdin with no echo and is not part of argv. Existing
+  `Secret<T>` masking is intact (`Secret` now derives `Clone` for runtime
+  config; Debug/Display masking unchanged).
+- Google account rows store refresh/access tokens in `gateway.db` (device
+  local, not in backup `TABLES`). `accounts::list_accounts` omits tokens.
+  OAuth uses PKCE S256, state is 128-bit random hex, single use, expires after
+  600 s and is deleted before the token request. Refresh calls are serialized
+  by a process lock and check required scopes before any network call. A 400
+  invalid_grant marks the account revoked. Loopback HTTP token URLs are only
+  accepted under `cfg!(test)` or explicit `JARVIS_GOOGLE_TOKEN_URL` with
+  `valid_endpoint`; production default is HTTPS.
+- Token-bearing URL is returned to the authenticated owner only; PKCE verifier
+  and auth code never appear in logs.
+- New routes are in `ROUTES` with `admin` scope; local Unix-socket dispatch
+  still bypasses scope checks for owner CLI. The contract test probes each
+  route with bad tokens and insufficient scope.
+- Calendar approvals bind account/server, title, absolute start/end, duration
+  and time zone through the existing approval digest. Relative expressions
+  are resolved when the task is created, not at execution. Changing the
+  payload invalidates the digest and marks the task failed before any call.
+  `find_free` is a read task; it creates a separate approval task. Read-back
+  checks id, title, start, end and (when returned) time zone. A failed write
+  remains `unknown` and is not retried.
+- Backup restore: log triggers are dropped while archived rows are inserted
+  and restored before commit, so archived oplog is verified verbatim; table
+  coverage test fails on any new table without a backup policy.
+- Remaining security gaps: no dedicated canary test for provider/OAuth routes;
+  dashboard account/provider screens and remote dashboard transport are not
+  updated or browser-tested; Google id_token is not verified because identity
+  comes from the userinfo endpoint or owner-supplied email fallback; live MCP
+  servers remain trusted-configuration input.
+
 Reviewed 4cd5cb8 and the changes below through Stage 16. Rust references use gateway/lib.rs for crates/jarvis-gateway/src/lib.rs and likewise for other crates. Host source review and tests cover application boundaries. No phone, live provider, browser penetration test or exhaustive input fuzzing. Earlier findings remain in security-review-2026-12-14.md and security-audit.md.
 
 ## High risk fixed

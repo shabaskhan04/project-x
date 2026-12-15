@@ -1,4 +1,129 @@
 # PROGRESS
+
+## Route and canary test review · 2026-12-15
+
+Added five gateway route tests covering providers/routing, Google accounts and
+calls, embedding indexes, settings, backup status and worker lease/renew/
+progress/cancel/complete/release. The tests plant the canary vault value and
+check that provider keys, Google tokens, Google write arguments, worker
+progress notes and settings/backup responses never return it. Fixed
+`/v1/backup/status` to count pending operations from the gateway's open
+`jarvis.db` instead of opening a path from the working directory.
+
+Verification: `cargo test -p jarvis-gateway --lib` passed (59 passed, 1
+ignored); `bash scripts/check.sh` passed, including fmt, clippy, tests, cargo
+deny licenses and canary (`no leaks found`).
+
+## Release-candidate hardening checkpoint · 2026-12-15
+
+Implemented and checked on host with synthetic fixtures and temporary loopback services only:
+
+1. **At-rest credential sealing** (`crates/jarvis-gateway/src/secrets.rs`):
+   XChaCha20-Poly1305 sealing under a private `gateway.key` (mode 0600) or
+   `JARVIS_STATE_KEY_FILE`; provider keys and Google refresh/access tokens are
+   sealed; legacy plaintext rows migrate in place in `Gateway::open`; keys are
+   never returned. Tests: `key_file_is_private_and_cipher_round_trips`,
+   `migration_seals_legacy_provider_and_google_rows`.
+2. **Routing chains and fallback** (`providers.rs`, `cloud/runtime.rs`):
+   ordered chains per role, `provider:model` role targets, `Fallback` provider
+   rotates only on Rate/Invalid/Budget; manual mode never falls back and
+   offline-only never uses cloud; sensitive data stays local. Routes
+   `GET /v1/routing`, `POST /v1/route`; CLI `routing`, `routing resolve ROLE`.
+3. **Google application adapters** (`google.rs`): Calendar, Gmail, Drive,
+   Docs, Sheets, Tasks, Contacts and Slides with minimum scopes; calendar
+   duplicate check by `jarvisTaskId`; read-back verification; writes only from
+   owner-approved `google` tasks. Routes `POST /v1/google/call`; CLI
+   `google call|write`, `task add google`.
+4. **Versioned embedding indexes** (`013.sql`, `indexing.rs`): independent
+   provider/model/revision indexes with cursor-based incremental steps,
+   content hashes, deletion propagation, rebuild, stale marking and storage
+   usage; chat-model changes do not touch indexes. Routes
+   `GET/POST /v1/indexing`; CLI `indexing`; background thread in `serve`.
+5. **Worker fencing and daemon** (`014.sql`, `workers.rs`,
+   `tools/worker/daemon.py`): unique attempt IDs, monotonic fences and
+   renew/progress/cancel/release/complete endpoints; stale workers cannot
+   complete reassigned tasks; daemon enrolls, registers, leases, renews,
+   reports progress and enforces memory/CPU/process/file limits on the child.
+   Host test `tools/worker/test_daemon.py` passed with two daemon processes and
+   lease reassignment.
+6. **Automatic Supabase sync health** (`state.sql`, `lib.rs`, `cli.rs`):
+   `sync_status` rows, one-at-a-time guard, `GET /v1/backup/status`,
+   `POST /v1/admin/sync`; background loop in `serve` when `SUPABASE_URL` is set.
+7. **Dashboard control screens** (`dashboard/app/control.tsx`,
+   `dashboard/app/dashboard.tsx`, `dashboard/app/api/direct/route.ts`):
+   Providers, Routing, Local models, Embeddings, Google, Reminders, Backup and
+   Settings views; expanded direct proxy allowlists; direct mode opens without
+   a device report when no report exists.
+8. **Browser end-to-end test** (`dashboard/direct.spec.ts`): starts a real
+   temporary gateway, SQLite database and Supabase-compatible auth fixture;
+   signs in, chats, checks Tasks, adds a provider (sealed key), views routing,
+   creates an embedding index, checks Google and Backup, restarts the gateway
+   and confirms the task and provider persist. Passed in this container with
+   Chromium downloaded locally plus extracted library/font paths.
+
+Verification: `cargo fmt --all -- --check` passed; `cargo clippy --workspace
+--all-targets --locked -- -D warnings` passed; `cargo test --workspace
+--locked` passed; `scripts/check.sh` passed all steps including `cargo deny
+check licenses` and canary secret (`no leaks found`); `cd dashboard && npm ci
+&& npm run build` passed; `npx playwright test direct.spec.ts` passed;
+`python3 -m unittest tools/worker/test_daemon.py` passed.
+
+Not verified: live provider, Google, Telegram, Supabase or Oracle calls; real
+local model inference; ARM64/ARMv7 builds (no NDK or Rust Android targets);
+QEMU; physical Galaxy A10 unavailable until 2027-01-09. `docs/openapi.json`
+regenerated. See [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md).
+
+## Integrated provider, embedding, OAuth, calendar and backup checkpoint · 2026-12-15
+
+Implemented and checked on host with synthetic fixtures only:
+
+1. **Backup coverage and restore safety** (`crates/jarvis-storage/src/sync.rs`):
+   added `decisions`, `fact_conflicts`, `tasks`, `task_events`, `workers`,
+   `patches` to the backup table policy; `worker_leases` is explicitly
+   device-local; restore turns running tasks into `unknown`, marks workers
+   offline, clears leases and disables `log_*` triggers while restoring the
+   archived oplog verbatim. Tests: `backup_policy_covers_every_table`,
+   `restore_recovers_memory_tasks_and_unknown_work_safely`.
+2. **Embedding metadata migration 012** (`crates/jarvis-storage/src/012.sql`,
+   `lib.rs`, `retrieval/embed.rs`): provider, revision, quantization,
+   normalization, content hash, indexing status and privacy class per chunk;
+   migration is idempotent for already-upgraded databases.
+3. **Provider manager, routing, local model and embedder**
+   (`crates/jarvis-gateway/src/providers.rs`, `state.sql`): BYOK providers
+   (groq/openai/openrouter/google/anthropic/xai/cerebras/local/custom), keys
+   stored only in gateway state and never returned, routing modes and role
+   assignments, local model registry with checksum/context/threads/memory
+   limit, llama.cpp-compatible `LocalModel` with grammar, timeouts and idle
+   unload, `GatewayEmbedder`. Routes `/v1/providers*`, `/v1/routing`,
+   `/v1/embedding`, `/v1/models*`; CLI `jarvis providers`, `routing`,
+   `embedding`, `models`. Cloud worker starts from the configured provider when
+   present. Local model test uses a fake loopback endpoint, not real inference.
+4. **Voice durable path** (`voice.rs`, `lib.rs`): physical-button and Telegram
+   voice answers now create a task through `task_talk_confirmed` instead of
+   calling the brain directly. Local vault confirmation stays on device.
+5. **Shared Google OAuth accounts** (`accounts.rs`): PKCE S256, single-use
+   state, offline refresh with rotation, serialized concurrent refresh,
+   scope checks, revoked detection, multi-account, disconnect; tokens never
+   listed or returned. Routes `/v1/google/accounts|authorize|complete|disconnect`
+   and CLI `jarvis google`. MCP `oauth.google_account` uses the shared token.
+6. **Calendar absolute approval and find-free-hour flow** (`lib.rs`): task
+   creation resolves relative dates to an absolute start immediately; a
+   `find_free` task merges busy intervals inside working hours, creates a
+   child `create` task with absolute start/end waiting for approval, and
+   read-back verifies id, title, start, end and time zone. CLI:
+   `jarvis task add free TITLE WHEN`.
+7. **OpenAPI** regenerated (`docs/openapi.json`); contract test uses a fresh
+   token per unauthorized-route probe to stay outside the per-token rate limit.
+
+Verification: `cargo test --workspace --locked` passed (exit 0) after these
+changes. `cargo clippy --workspace --all-targets --locked -- -D warnings`
+passed (exit 0). `scripts/check.sh` passed format, clippy, tests, probe, model
+integrity, NDK and canary steps; it failed only at `cargo deny check licenses`
+because the `cargo-deny` binary is not installed in this environment. No live
+provider, Google, Supabase, real local model, ARM build, QEMU or A10 test was
+run. See [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md)
+for evidence levels, remaining gaps and exact next commands.
+
 Stage 16 packaging and host checks implemented. Release sign-off pending the long soak and Android verification below.
 
 ## Owner test guide and README refresh · 2026-12-15

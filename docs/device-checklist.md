@@ -1,6 +1,16 @@
 # Device checklist (deferred checks)
 (Agents append items per stage. Final run order is in spec Section 20.)
 
+## Added 2026-12-15 (provider manager, embedding metadata, Google accounts, calendar flow)
+- [ ] Add a provider key through `jarvis providers add ... --key` with stdin on the A10; confirm the key never appears in `jarvis providers`, logs or dashboard output.
+- [ ] Select each routing mode and confirm sensitive data and offline mode never choose a cloud target.
+- [ ] Install a GGUF local model path and run `jarvis models test` and a real inference turn; measure load time, peak RSS, first token and generation speed. Test missing/corrupt model fallback.
+- [ ] Configure an embedding provider and run incremental indexing; test interruption/resume, model switch, deletion propagation and offline fallback.
+- [ ] Complete Google OAuth with PKCE against the owner's client; verify refresh rotation, revoked-account detection, scope denial and disconnect for two accounts.
+- [ ] Run `jarvis task add free "Khan Designs" tomorrow`, approve the child task, and verify a single event with absolute start/end/time zone via live MCP on a disposable calendar.
+- [ ] Change the approved payload or deny, and confirm no event is created. Simulate lost create response and confirm `unknown`, not a retry.
+- [ ] Run the backup/restore drill against the configured Supabase project and verify restored tasks, decisions, reminders, worker offline state and cleared leases.
+
 ## Stage 00
 - [ ] Run tools/probe.sh on the A10 in the intended execution context. Review the JSON for private identifiers before committing it as `docs/probe/a10-<serial>.json`. Update docs/assumptions.md for A1–A14 using actual evidence.
 - [ ] Confirm ABI selection, executable paths, root and SELinux service permissions, cgroups, memory after boot, swap, CPU topology, battery and thermal readings. Test input keys, playback and capture in practice.
@@ -92,6 +102,19 @@
 ### Stage 15
 - On the A10, measure elapsed time, peak RSS and disk/WAL growth for a 10k bundle with the production model. Re-import and check unchanged counts, search indexes and sync. Verify interruption recovery and free-space failure.
 - After private review, run the owner's 200-question own-data set with matching laptop/phone embedding settings. Check date filters, people/place matches, recall and secret exclusion. Record aggregate metrics only.
+
+## Pre-A10 software checkpoint (2026-12-15)
+
+Host checks passed for the software paths below. Do not tick these until the
+same steps run on the Galaxy A10 with owner credentials and synthetic secrets.
+
+- [ ] Confirm `gateway.key` is mode 0600 and that legacy plaintext provider keys and Google tokens migrate to sealed rows; confirm keys and tokens never appear in list output.
+- [ ] Confirm routing modes: automatic falls back on rate/invalid/budget errors, manual never falls back, offline-only never calls cloud, and sensitive data stays local.
+- [ ] Create and approve a Google write task; confirm read-back and that calendar creation deduplicates by `jarvisTaskId`.
+- [ ] Create an embedding index, step it, rebuild it and delete a source chunk; confirm vector deletion and stale marking after a model change.
+- [ ] Run the worker daemon on a LAN/Oracle worker, kill it during a task, and confirm fence/attempt reassignment and resource limits.
+- [ ] Confirm background Supabase sync runs one at a time and records health in `/v1/backup/status`.
+- [ ] Measure dashboard usage on the A10: sign-in, direct mode with no report, all 22 screens, memory and battery for the browser.
 
 ## Stage 16 release sign-off
 

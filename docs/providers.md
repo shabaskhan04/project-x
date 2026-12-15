@@ -49,3 +49,61 @@ the owner explicitly sets `network: true` for a trusted job.
 Online embeddings are optional. Keep API and local vectors in separate model
 or version indexes, and do not make embeddings or Supabase necessary to read
 memory. Local text search remains the fallback when either is absent.
+
+## Provider manager (BYOK, gateway.db)
+
+`jarvis providers` lists owner-configured providers. Add a provider with the
+API key piped on stdin (never in arguments or shell history):
+
+```sh
+echo -n "$MY_KEY" | jarvis providers add groq groq llama-3.1-8b-instant --key
+jarvis providers test groq
+jarvis providers disable groq
+jarvis providers remove groq
+```
+
+Supported kinds: `groq`, `openai`, `openrouter`, `google` (alias `gemini`),
+`anthropic`, `xai`, `cerebras`, `custom`, `local`. Optional endpoint argument
+overrides the default; local/custom endpoints must be HTTPS or loopback HTTP.
+The key is stored only in `gateway.db` and is never returned by a route, log or
+CLI output. Listing shows `has_key`. Adding a provider is an explicit owner
+action; it does not enable cloud spending by itself — `jarvis cloud on` is
+still required for cloud jobs.
+
+Routing modes (`jarvis routing`, `jarvis routing set MODE [role=provider ...]`):
+automatic, cloud_preferred, local_preferred, offline_only, manual,
+cost_optimized, quality_optimized. Roles: understanding, conversation,
+reasoning, tools, coding, embeddings, stt, tts. Sensitive data and offline
+mode never select a paid cloud target. A successful auth test is not proof of
+free usage.
+
+Local llama.cpp-compatible model:
+
+```sh
+jarvis models add qwen /path/models/qwen2.5-0.5b.gguf \
+  --sha256 <hex> --endpoint http://127.0.0.1:8080/v1/chat/completions \
+  --context 2048 --threads 2 --required-mb 700 --command /path/llama-server
+jarvis models enable qwen
+jarvis models test qwen
+```
+
+Only one local model is enabled at a time. The gateway checks available memory
+before spawning, verifies the optional SHA-256, adds `-t N` only for llama
+binaries without an explicit thread flag, applies startup/generation timeouts
+and idle unload, and falls back to deterministic rules when the model is
+missing or fails. `models test` only probes the endpoint; it is not real
+inference evidence.
+
+Embeddings: `jarvis embedding` shows config; `jarvis embedding set local
+all-MiniLM-L6-v2 http://127.0.0.1:8080/v1/embeddings` stores metadata
+(provider/model/dimensions/key in gateway state); cloud embedding keys are
+piped with `--key`; `jarvis embedding off` disables semantic vectors and
+falls back to lexical search. Chunk vectors record provider, revision,
+quantization, normalization, hash, index status and privacy class.
+
+Google accounts: `jarvis google accounts`, `jarvis google authorize CLIENT_ID
+REDIRECT_URI SCOPES`, `jarvis google complete CODE STATE CLIENT_ID [--secret]`,
+`jarvis google disconnect ID`. PKCE S256, single-use state (10 minute expiry),
+loopback or HTTPS redirect, offline refresh with rotation, revoked-account
+detection and token renewal. Tokens are never printed. MCP servers can use a
+shared account with `"oauth": {"google_account": ID, "scope": "..."}`.
