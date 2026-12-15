@@ -8,6 +8,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with: { components: "clippy, rustfmt" }
       - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-deny }
       - run: bash scripts/check.sh
   android-targets:
     runs-on: ubuntu-latest
@@ -16,5 +18,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: "aarch64-linux-android,armv7-linux-androideabi"
-      - run: cargo check --locked --target aarch64-linux-android -p jarvis-core -p jarvis-android
-      - run: cargo check --locked --target armv7-linux-androideabi -p jarvis-core -p jarvis-android
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config
+      - env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a check --locked -p jarvis-core -p jarvis-android

@@ -255,6 +255,21 @@ async fn serve() -> Result<()> {
             }
         })
         .map_err(|_| DOWN)?;
+    let reminder_gate = gate.clone();
+    std::thread::Builder::new()
+        .name("reminders".into())
+        .spawn(move || loop {
+            system().sleep_ms(1000);
+            let Ok(mut guard) = reminder_gate.lock() else {
+                break;
+            };
+            let sys = system();
+            let mut sink = jarvis_android::Notifications(&sys);
+            if guard.db.tick(&sys, &mut sink, false, false).is_err() {
+                eprintln!("Reminder loop unavailable")
+            }
+        })
+        .map_err(|_| DOWN)?;
     super::cloud::start()?;
     super::voice::start(gate.clone());
     if let Ok(token) = std::env::var("JARVIS_BOT_TOKEN") {

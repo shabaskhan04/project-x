@@ -849,6 +849,9 @@ async fn one_pipeline_and_tasks_survive_restart() {
             .0,
         200
     );
+    let (_, one) = request(&g, "GET", "/v1/tasks/2", &token, "").await;
+    assert!(one.contains("\"status\":\"cancelled\""));
+    // An approved task that is not executing yet still resumes after cancel.
     assert_eq!(
         request(&g, "POST", "/v1/tasks/2/resume", &token, "")
             .await
@@ -962,6 +965,60 @@ fn gateway_complexity_routing_queues_only_complex_unknowns() {
     assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn cancel_executing_task_sets_checkpoint_flag() {
+    let g = setup();
+    let token = g
+        .lock()
+        .unwrap()
+        .issue("tasks")
+        .unwrap()
+        .expose()
+        .to_string();
+    let id = {
+        let mut gate = g.lock().unwrap();
+        let id = gate
+            .db
+            .task_create("chat", "calculate 6 / 2", "api", 1)
+            .unwrap();
+        assert!(gate.db.task_update(id, "running", None, None, 2).unwrap());
+        gate.executing.insert(id);
+        id
+    };
+    assert_eq!(
+        request(&g, "POST", &format!("/v1/tasks/{id}/cancel"), &token, "")
+            .await
+            .0,
+        200
+    );
+    let task = g.lock().unwrap().db.task(id).unwrap().unwrap();
+    assert_eq!(task.status, "running");
+    assert!(task.cancel_requested);
+    g.lock().unwrap().executing.remove(&id);
+    assert_eq!(g.lock().unwrap().resume_tasks(4).unwrap(), 1);
+    assert_eq!(
+        g.lock().unwrap().db.task(id).unwrap().unwrap().status,
+        "cancelled"
+    );
+}
+
+#[test]
+fn cancel_running_task_stops_at_checkpoint() {
+    let g = Gateway::open(":memory:", ":memory:", 30).unwrap();
+    let mut gate = g.lock().unwrap();
+    let id = gate
+        .db
+        .task_create("chat", "calculate 6 / 2", "api", 1)
+        .unwrap();
+    assert!(gate.db.task_update(id, "running", None, None, 2).unwrap());
+    assert!(gate.db.task_request_cancel(id, 3).unwrap());
+    let task = gate.db.task(id).unwrap().unwrap();
+    assert_eq!(task.status, "running");
+    assert!(task.cancel_requested);
+    assert_eq!(gate.resume_tasks(4).unwrap(), 1);
+    assert_eq!(gate.db.task(id).unwrap().unwrap().status, "cancelled");
+}
+
 #[test]
 fn workflow_presets_and_approval_run() {
     let (_, read) = super::workflows::request("gmail_search", &json!({"query":"invoice"})).unwrap();
@@ -995,6 +1052,15 @@ fn workflow_presets_and_approval_run() {
         &json!({"to":"a","subject":"b","body":"x\u{0007}y"})
     )
     .is_err());
+    let (gh, write_gh) = super::workflows::request(
+        "github_pr_create",
+        &json!({"repo":"o/r","title":"T","head":"h","base":"main","body":"B"}),
+    )
+    .unwrap();
+    assert!(write_gh);
+    assert_eq!(gh["server"], "github");
+    let (_, read_gh) = super::workflows::request("github_ci", &json!({"repo":"o/r"})).unwrap();
+    assert!(!read_gh);
     assert!(super::workflows::request("gmail_search", &json!({"query":"x","extra":"y"})).is_err());
     assert!(super::workflows::request("unknown", &json!({})).is_err());
     let mut s = Store::open(":memory:").unwrap();

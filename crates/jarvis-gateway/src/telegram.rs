@@ -158,7 +158,7 @@ impl Gateway {
                         ("/cancel", Some(id))
                             if store(self.db.task(id))?.is_some() =>
                         {
-                            ("Task cancelled.", store(self.db.task_cancel(id, ts))?)
+                            ("Task cancelled.", self.request_cancel(id, ts)?)
                         }
                         _ => ("Task not found.", false),
                     };

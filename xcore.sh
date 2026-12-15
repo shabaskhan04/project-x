@@ -314,6 +314,14 @@ setup() {
   else
     say "Self-test warning: unexpected reply: $reply"
   fi
+  say ""
+  say "Next steps:"
+  say "  xcore            open chat"
+  say "  xcore setup      change the Groq key or cloud mode"
+  say "  xcore status     check the gateway"
+  say "  xcore doctor     check optional services"
+  say "  Telegram: set JARVIS_BOT_TOKEN in $ENV_FILE, then run: xcore restart"
+  say "  Dashboard, backups and MCP: see SETUP.md"
 }
 
 format_chat() {

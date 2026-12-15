@@ -31,6 +31,36 @@ const WORKFLOWS: &[(&str, &str, &str, &str, &[&str])] = &[
     ("tasks_create", "tasks", "create_task", "write", &["title"]),
     ("notion_search", "notion", "search", "read", &["query"]),
     ("notion_get", "notion", "get_page", "read", &["id"]),
+    ("github_repo", "github", "get_repository", "read", &["repo"]),
+    ("github_issues", "github", "list_issues", "read", &["repo"]),
+    (
+        "github_pr",
+        "github",
+        "get_pull_request",
+        "read",
+        &["repo", "number"],
+    ),
+    (
+        "github_ci",
+        "github",
+        "get_workflow_runs",
+        "read",
+        &["repo"],
+    ),
+    (
+        "github_issue_create",
+        "github",
+        "create_issue",
+        "write",
+        &["repo", "title", "body"],
+    ),
+    (
+        "github_pr_create",
+        "github",
+        "create_pull_request",
+        "write",
+        &["repo", "title", "head", "base", "body"],
+    ),
 ];
 
 pub(crate) fn names() -> Vec<&'static str> {

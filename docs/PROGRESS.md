@@ -723,3 +723,40 @@ Supabase, gateway and device paths were not tested.
   dashboard npm run build. Next server returned HTTP 200 for the sign-in page.
 - Browser UI verification was not possible: no Chromium binary and no
   .env.fixture for the local Supabase test data.
+
+## Remaining host items: GitHub workflows, cancel checkpoint, reminders loop, onboarding, CI · 2026-12-15
+
+Implemented:
+- C2 GitHub MCP workflow presets: github_repo, github_issues, github_pr and
+  github_ci are read calls; github_issue_create and github_pr_create wait for
+  owner approval like other writes.
+- D6 cancellation during execution: task_request_cancel cancels queued or
+  waiting tasks and sets cancel_requested for running tasks. The task runner
+  stops at the next checkpoint and late results cannot overwrite it.
+- I9 gateway now runs the reminder scheduler loop and delivers reminder and
+  schedule notifications through the Android Notifications adapter.
+- K6 first-run output now lists the next steps after setup.
+- K12 CI check job installs cargo-deny before scripts/check.sh; Android target
+  job installs build tools.
+- C9, E4 and I8 completed host status based on existing calendar/workflow
+  approvals, cancellable voice pipes/buttons and battery/thermal governor
+  tests.
+
+Checks: cargo fmt, clippy -D warnings, cargo test --workspace (0 failures) and
+bash -n xcore.sh. K12 still needs a green CI run. A10 device checks remain.
+
+CI follow-up: Android target job uses the NDK and cargo-ndk so libsqlite3-sys can find clang for both ABIs.
+
+K12 done: GitHub Actions ci run 49523099497 passed (check and android-targets).
+Stage 00 workflow now uses setup-ndk instead of the missing sdkmanager command.
+
+Cancellation follow-up: POST /v1/tasks/{id}/cancel cancels an approved running
+task that is not executing yet at once, so pause and resume still work. A task
+the runner is executing gets cancel_requested and stops at its next checkpoint.
+Added cancel_executing_task_sets_checkpoint_flag; kept the pause/resume flow in
+one_pipeline_and_tasks_survive_restart. ci/locomo.sh now names the jarvis-storage
+package because two binaries are named jarvis.
+
+Verified CI on 8fa21ac: ci run 49525779751 passed and Stage 00 run
+49525779557 passed (NDK setup, locomo package name, Android builds, probe
+emulation).
