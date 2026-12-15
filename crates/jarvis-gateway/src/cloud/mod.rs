@@ -68,6 +68,7 @@ pub enum Policy {
 }
 #[derive(Default)]
 pub struct Config {
+    pub provider: String,
     pub policy: Policy,
     pub private: Vec<String>,
     pub daily_tokens: i64,
@@ -169,6 +170,20 @@ impl<P: Provider> Worker<P> {
         m: &Monitor,
     ) -> Result<Option<i64>, jarvis_storage::Error> {
         let (enabled, approval) = db.cloud_control()?;
+        let now = c.unix_seconds().ok_or(jarvis_storage::Error::Invalid)?;
+        // A quota cooldown saved before a restart still applies.
+        if let Some(health) = db.provider_health()? {
+            if health.state == "quota" {
+                if let Some(until) = health.retry_at.filter(|until| *until > now) {
+                    let remaining = u128::try_from(until - now)
+                        .unwrap_or(0)
+                        .saturating_mul(1000);
+                    self.blocked_until = self
+                        .blocked_until
+                        .max(c.elapsed_ms().saturating_add(remaining));
+                }
+            }
+        }
         if !enabled
             || !m.is_online()
             || self.blocked_until > c.elapsed_ms()
@@ -177,20 +192,78 @@ impl<P: Provider> Worker<P> {
         {
             return Ok(None);
         }
-        let now = c.unix_seconds().ok_or(jarvis_storage::Error::Invalid)?;
         let Some(job) = db.claim_cloud(now, approval)? else {
             return Ok(None);
         };
         let id = job.id;
         let result = self.execute(db, c, job);
+        let now_ms = c.elapsed_ms();
         let (state, body) = match result {
-            Ok(s) if !s.is_empty() && s.len() <= 16384 && !db.contains_secret(&s)? => ("done", s),
-            Err(Failure::Unknown) => (
-                "unknown",
-                format!("Cloud job {id} unknown. Check provider before resubmitting."),
-            ),
-            Err(Failure::Budget) => ("queued", String::new()),
-            _ => ("failed", format!("Cloud job {id} failed")),
+            Ok(s) => {
+                if !s.is_empty() && s.len() <= 16384 && !db.contains_secret(&s)? {
+                    db.record_provider_health(&self.config.provider, "ok", "", now, None, false)?;
+                    ("done", s)
+                } else {
+                    db.record_provider_health(
+                        &self.config.provider,
+                        "error",
+                        "invalid provider reply",
+                        now,
+                        None,
+                        false,
+                    )?;
+                    ("failed", format!("Cloud job {id} failed"))
+                }
+            }
+            Err(Failure::Unknown) => {
+                db.record_provider_health(
+                    &self.config.provider,
+                    "degraded",
+                    "unknown provider result",
+                    now,
+                    None,
+                    false,
+                )?;
+                (
+                    "unknown",
+                    format!("Cloud job {id} unknown. Check provider before resubmitting."),
+                )
+            }
+            Err(Failure::Rate) => {
+                let wait: i64 = 300;
+                self.blocked_until = now_ms.saturating_add((wait as u128) * 1000);
+                db.record_provider_health(
+                    &self.config.provider,
+                    "quota",
+                    "rate limit or quota reached",
+                    now,
+                    Some(now.saturating_add(wait)),
+                    true,
+                )?;
+                ("queued", String::new())
+            }
+            Err(Failure::Budget) => {
+                db.record_provider_health(
+                    &self.config.provider,
+                    "budget",
+                    "daily budget reached",
+                    now,
+                    None,
+                    false,
+                )?;
+                ("queued", String::new())
+            }
+            Err(_) => {
+                db.record_provider_health(
+                    &self.config.provider,
+                    "error",
+                    "provider rejected the request",
+                    now,
+                    None,
+                    false,
+                )?;
+                ("failed", format!("Cloud job {id} failed"))
+            }
         };
         db.finish_cloud(id, now, state, &body)?;
         Ok(Some(id))

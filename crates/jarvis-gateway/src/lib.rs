@@ -7,6 +7,7 @@ mod telegram;
 #[cfg(test)]
 mod tests;
 mod voice;
+mod workflows;
 use axum::{
     body::to_bytes,
     extract::{Query, Request, State},
@@ -69,12 +70,29 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/tasks/prune", "tasks"),
     ("POST", "/v1/tasks/run", "tasks"),
     ("GET", "/v1/tasks/{id}", "tasks"),
+    ("GET", "/v1/tasks/{id}/events", "tasks"),
+    ("POST", "/v1/tasks/{id}/checkpoint", "tasks"),
     ("POST", "/v1/tasks/{id}/cancel", "tasks"),
     ("POST", "/v1/tasks/{id}/resume", "tasks"),
     ("POST", "/v1/tasks/{id}/approve", "tasks"),
+    ("GET", "/v1/workers", "status"),
+    ("GET", "/v1/integrations", "status"),
+    ("POST", "/v1/workers/register", "worker"),
+    ("POST", "/v1/workers/heartbeat", "worker"),
+    ("POST", "/v1/workers/lease", "worker"),
+    ("POST", "/v1/workers/complete", "worker"),
+    ("GET", "/v1/patches", "tasks"),
+    ("POST", "/v1/patches/decide", "tasks"),
+    ("GET", "/v1/decisions", "memory:read"),
+    ("POST", "/v1/decisions", "memory:write"),
+    ("GET", "/v1/conflicts", "memory:read"),
+    ("POST", "/v1/conflicts/resolve", "memory:write"),
     ("POST", "/v1/context/packet", "memory:read"),
+    ("GET", "/v1/workflows", "tasks"),
+    ("POST", "/v1/workflows", "tasks"),
     ("GET", "/v1/brief", "tasks"),
     ("POST", "/v1/brief", "tasks"),
+    ("POST", "/v1/admin/disable", "admin"),
     ("POST", "/v1/admin/sync", "admin"),
     ("POST", "/v1/admin/backup", "admin"),
     ("POST", "/v1/admin/restore", "admin"),
@@ -105,6 +123,9 @@ pub fn schema() -> String {
                 ("POST", "/v1/tasks") => &["title"],
                 ("POST", "/v1/context/packet") => &["query", "provider"],
                 ("POST", "/v1/brief") => &["action"],
+                ("POST", "/v1/tasks/{id}/checkpoint") => &["checkpoint"],
+                ("POST", "/v1/patches/decide") => &["id", "action"],
+                ("POST", "/v1/workflows") => &["name"],
                 (_, "/v1/vault/get") => &["label", "pin", "confirm"],
                 (_, "/v1/vault/item") => &["label", "value"],
                 ("PUT", _) => &["value"],
@@ -123,6 +144,9 @@ pub fn schema() -> String {
                         ("server", "string"),
                         ("duration_minutes", "integer"),
                         ("approval", "boolean"),
+                        ("priority", "integer"),
+                        ("depends_on", "string"),
+                        ("max_retries", "integer"),
                     ] {
                         shape["properties"][name] = json!({"type":kind});
                     }
@@ -173,13 +197,24 @@ fn task_json(t: &jarvis_storage::Task) -> Value {
     json!({
         "id":t.id,"kind":t.kind,"title":t.title,"status":t.status,
         "channel":t.channel,"result":t.result,"next_action":t.next_action,
-        "approvals":t.approvals,"created_at":t.created_at,"updated_at":t.updated_at
+        "approvals":t.approvals,"created_at":t.created_at,"updated_at":t.updated_at,
+        "priority":t.priority,"depends_on":t.depends_on,"retries":t.retries,
+        "max_retries":t.max_retries,"next_retry_at":t.next_retry_at,
+        "checkpoint":t.checkpoint,"payload":t.payload
     })
 }
 struct CalendarSpec {
     server: String,
-    when: String,
+    action: String,
+    event_id: Option<String>,
+    when: Option<String>,
     duration: i64,
+}
+fn valid_event_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-@.".contains(&b))
 }
 fn calendar_spec(payload: &str) -> Result<CalendarSpec> {
     if payload.len() > 1024 {
@@ -195,44 +230,78 @@ fn calendar_spec(payload: &str) -> Result<CalendarSpec> {
                     .all(|b| b.is_ascii_alphanumeric() || b"@._-".contains(&b))
         })
         .ok_or(BAD)?;
-    let when = v["when"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
-        .ok_or(BAD)?;
+    let action = v["action"].as_str().unwrap_or("create");
+    if !matches!(action, "create" | "update" | "cancel" | "availability") {
+        return Err(BAD);
+    }
+    let event_id = v["event_id"].as_str().map(String::from);
+    if matches!(action, "update" | "cancel") && !event_id.as_deref().is_some_and(valid_event_id) {
+        return Err(BAD);
+    }
+    let when = match v["when"].as_str() {
+        Some(s) if !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control) => {
+            Some(s.to_string())
+        }
+        _ => None,
+    };
+    if matches!(action, "create" | "update" | "availability") && when.is_none() {
+        return Err(BAD);
+    }
     let duration = v["duration"].as_i64().unwrap_or(30);
     if !(15..=480).contains(&duration) {
         return Err(BAD);
     }
     Ok(CalendarSpec {
         server: server.into(),
-        when: when.into(),
+        action: action.into(),
+        event_id,
+        when,
         duration,
     })
 }
 fn calendar_request(id: i64, title: &str, spec: &CalendarSpec, ts: i64) -> Result<(Value, String)> {
-    let plan = store(jarvis_storage::time::parse(&spec.when, &system(), &zone()))?;
-    if plan.cron.is_some() || plan.due < ts {
-        return Err(BAD);
-    }
-    let start = jiff::Timestamp::from_second(plan.due)
-        .map_err(|_| BAD)?
-        .to_string();
-    let end = jiff::Timestamp::from_second(plan.due.saturating_add(spec.duration * 60))
-        .map_err(|_| BAD)?
-        .to_string();
-    Ok((
-        json!({
-            "server":spec.server,
-            "tool":"create_event",
-            "arguments":{
-                "title":title,
-                "start":start,
-                "end":end,
-                "idempotency_key":format!("jarvis-task-{id}")
-            }
+    let key = format!("jarvis-task-{id}");
+    let start = if let Some(when) = &spec.when {
+        let plan = store(jarvis_storage::time::parse(when, &system(), &zone()))?;
+        if plan.cron.is_some() || plan.due < ts {
+            return Err(BAD);
+        }
+        jiff::Timestamp::from_second(plan.due)
+            .map_err(|_| BAD)?
+            .to_string()
+    } else {
+        String::new()
+    };
+    let end = if start.is_empty() {
+        String::new()
+    } else {
+        let seconds = start
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| BAD)?
+            .as_second();
+        jiff::Timestamp::from_second(seconds.saturating_add(spec.duration * 60))
+            .map_err(|_| BAD)?
+            .to_string()
+    };
+    let req = match spec.action.as_str() {
+        "update" => json!({
+            "server":spec.server,"tool":"update_event",
+            "arguments":{"id":spec.event_id,"title":title,"start":start,"end":end,"idempotency_key":key}
         }),
-        start,
-    ))
+        "cancel" => json!({
+            "server":spec.server,"tool":"delete_event",
+            "arguments":{"id":spec.event_id,"idempotency_key":key}
+        }),
+        "availability" => json!({
+            "server":spec.server,"tool":"list_events",
+            "arguments":{"time_min":start,"time_max":end}
+        }),
+        _ => json!({
+            "server":spec.server,"tool":"create_event",
+            "arguments":{"title":title,"start":start,"end":end,"idempotency_key":key}
+        }),
+    };
+    Ok((req, start))
 }
 fn mcp_text(v: &Value) -> Result<String> {
     v["untrusted"]
@@ -255,13 +324,60 @@ fn calendar_run(
     call: &mut dyn FnMut(&Value, &Store, &Connection) -> Result<Value>,
 ) -> Result<()> {
     let spec = calendar_spec(task.payload.as_deref().ok_or(BAD)?)?;
-    let (create, start) = calendar_request(task.id, &task.title, &spec, ts)?;
-    if task.status == "queued"
-        && !store(db.task_update(task.id, "running", None, Some("calendar write"), ts))?
+    if !db.task_approved_exact(task) {
+        store(db.task_update(
+            task.id,
+            "failed",
+            None,
+            Some("approval arguments changed"),
+            ts,
+        ))?;
+        return Ok(());
+    }
+    let (request, start) = calendar_request(task.id, &task.title, &spec, ts)?;
+    let note = if spec.action == "availability" {
+        "calendar read"
+    } else {
+        "calendar write"
+    };
+    if task.status == "queued" && !store(db.task_update(task.id, "running", None, Some(note), ts))?
     {
         return Err(CONFLICT);
     }
-    let created = call(&create, db, state);
+    // Availability is a read: return the bounded text and finish.
+    if spec.action == "availability" {
+        return match call(&request, db, state) {
+            Ok(v) => match mcp_text(&v) {
+                Ok(text) => {
+                    let excerpt: String = text.chars().take(4096).collect();
+                    let result = format!("Availability: {excerpt}");
+                    if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
+                        Err(CONFLICT)
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(e) => calendar_write_error(db, task.id, e, ts),
+            },
+            Err(e) => calendar_write_error(db, task.id, e, ts),
+        };
+    }
+    // Cancel needs only the delete acknowledgement.
+    if spec.action == "cancel" {
+        return match call(&request, db, state) {
+            Ok(_) => {
+                let event_id = spec.event_id.as_deref().unwrap_or("");
+                let result = format!("Event {event_id} cancelled");
+                if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
+                    Err(CONFLICT)
+                } else {
+                    Ok(())
+                }
+            }
+            Err(e) => calendar_write_error(db, task.id, e, ts),
+        };
+    }
+    let created = call(&request, db, state);
     let event_id = match created {
         Ok(v) => mcp_text(&v)
             .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|_| BAD))
@@ -315,7 +431,12 @@ fn calendar_run(
             })
     });
     if verified {
-        let result = format!("Event {event_id} created and read back for {start}");
+        let verb = if spec.action == "update" {
+            "updated"
+        } else {
+            "created"
+        };
+        let result = format!("Event {event_id} {verb} and read back for {start}");
         if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
             return Err(CONFLICT);
         }
@@ -325,6 +446,20 @@ fn calendar_run(
             "unknown",
             None,
             Some("event may exist; check calendar before resuming"),
+            ts,
+        ))?;
+    }
+    Ok(())
+}
+fn calendar_write_error(db: &mut Store, id: i64, e: Code, ts: i64) -> Result<()> {
+    if matches!(e, DENY | BAD | MISS | Code::PRECONDITION_REQUIRED) {
+        store(db.task_update(id, "failed", None, Some("calendar access denied"), ts))?;
+    } else {
+        store(db.task_update(
+            id,
+            "unknown",
+            None,
+            Some("check calendar before resuming"),
             ts,
         ))?;
     }
@@ -365,13 +500,18 @@ impl Gateway {
             .and_then(|v| v.parse().ok())
             .unwrap_or(500);
         let _ = db.task_prune(system().unix_seconds().unwrap_or(0), keep, max);
-        let brain = Brain::new(
+        let mut brain = Brain::new(
             store(Store::open(path))?,
             Offline,
             system(),
             Offline,
             zone().iana_name().unwrap_or("UTC"),
         );
+        let complexity = std::env::var("JARVIS_ROUTE_COMPLEXITY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|n| (1..=64).contains(n));
+        brain.set_route_complexity(complexity);
         if state != ":memory:" {
             system().private_file(state)?;
         }
@@ -439,17 +579,48 @@ impl Gateway {
         }
     }
     fn talk(&mut self, text: &str, channel: Channel) -> Result<String> {
+        let (cloud, _) = store(self.db.cloud_control())?;
+        let policy_ok = !matches!(std::env::var("JARVIS_CLOUD_POLICY").as_deref(), Ok("never"));
+        let ready = cloud && policy_ok;
+        self.brain.set_cloud(ready);
         let ctx = Context {
             config: Config {
                 channel,
                 ..Default::default()
             },
+            online: ready,
+            synthesis: ready,
             ..Default::default()
         };
-        match store(self.brain.handle(text, ctx))? {
-            Reply::Text(s) => Ok(s),
-            Reply::Vault(_) => Err(DENY),
+        let reply = match store(self.brain.handle(text, ctx))? {
+            Reply::Text(s) => s,
+            Reply::Vault(_) => return Err(DENY),
+        };
+        let question = text.trim_end().ends_with('?')
+            || matches!(
+                text.split_whitespace()
+                    .next()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some(
+                    "what"
+                        | "how"
+                        | "why"
+                        | "when"
+                        | "where"
+                        | "who"
+                        | "which"
+                        | "can"
+                        | "could"
+                        | "explain"
+                        | "tell"
+                )
+            );
+        if ready && question && reply == "Could you clarify?" && self.brain.routes_complex(text) {
+            store(self.db.queue_question(text, now()?))?;
+            return Ok("I don't know offline. I've queued it.".into());
         }
+        Ok(reply)
     }
     fn task_channel(&self, channel: &str) -> Channel {
         if channel == "telegram" {
@@ -465,6 +636,13 @@ impl Gateway {
         let task = store(self.db.task(id))?.ok_or(MISS)?;
         if task.kind != "chat" {
             return Err(CONFLICT);
+        }
+        if !self.db.task_approved_exact(&task) {
+            store(
+                self.db
+                    .task_update(id, "failed", None, Some("approval arguments changed"), ts),
+            )?;
+            return Ok(());
         }
         if task.status == "unknown"
             && !store(
@@ -494,6 +672,11 @@ impl Gateway {
                     self.db
                         .task_update(id, "failed", None, Some("retry the request"), ts),
                 )?;
+                if let Some(t) = store(self.db.task(id))? {
+                    if t.retries < t.max_retries {
+                        store(self.db.task_retry(id, ts, ts + retry_backoff(t.retries)))?;
+                    }
+                }
             }
         }
         Ok(())
@@ -503,6 +686,21 @@ impl Gateway {
             &mut self.db,
             &self.state,
             task,
+            ts,
+            &mut |request, db, state| crate::mcp::client::invoke(db, state, request, true, false),
+        )
+    }
+    fn run_workflow(&mut self, task: &jarvis_storage::Task, ts: i64) -> Result<()> {
+        let payload: Value =
+            serde_json::from_str(task.payload.as_deref().ok_or(BAD)?).map_err(|_| BAD)?;
+        let name = payload["name"].as_str().ok_or(BAD)?;
+        let request = payload.get("request").cloned().ok_or(BAD)?;
+        workflows::run(
+            &mut self.db,
+            &self.state,
+            task,
+            name,
+            &request,
             ts,
             &mut |request, db, state| crate::mcp::client::invoke(db, state, request, true, false),
         )
@@ -520,7 +718,7 @@ impl Gateway {
     /// and calendar tasks that the owner approved or explicitly resumed.
     /// Unknown calendar writes are not repeated automatically.
     fn resume_tasks(&mut self, ts: i64) -> Result<usize> {
-        let open = store(self.db.task_open(100))?;
+        let open = store(self.db.task_open_ready(ts, 100))?;
         let mut processed = 0;
         for task in open {
             if processed >= 20 {
@@ -537,6 +735,10 @@ impl Gateway {
                 }
                 "brief" if task.status != "unknown" && !brief::paused(&self.state)? => {
                     self.run_brief(&task, ts)?;
+                    processed += 1;
+                }
+                "workflow" if task.status != "unknown" => {
+                    self.run_workflow(&task, ts)?;
                     processed += 1;
                 }
                 _ => (),
@@ -570,6 +772,30 @@ impl Gateway {
             }
         }
     }
+}
+/// Fail closed: a coding job may only name a repository under an owner-listed
+/// path in JARVIS_WORKER_REPOS (comma separated absolute paths).
+fn worker_repo_allowed(repo: &str) -> bool {
+    if !repo.starts_with('/')
+        || repo.contains('\0')
+        || repo.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let Ok(list) = std::env::var("JARVIS_WORKER_REPOS") else {
+        return false;
+    };
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|allowed| {
+            let allowed = allowed.trim_end_matches('/');
+            repo == allowed || repo.starts_with(&format!("{allowed}/"))
+        })
+}
+/// Exponential backoff in seconds: 60, 120, 240, 480, 960, 1920.
+fn retry_backoff(retries: i64) -> i64 {
+    60 * (1i64 << retries.clamp(0, 5))
 }
 fn zone() -> jiff::tz::TimeZone {
     jarvis_storage::time::timezone(None, &system())
@@ -715,7 +941,9 @@ impl Gateway {
                 .filter(|id| *id > 0)
                 .and_then(|id| match action {
                     None => Some((id, None)),
-                    Some("cancel" | "resume" | "approve") => Some((id, action)),
+                    Some("cancel" | "resume" | "approve" | "events" | "checkpoint") => {
+                        Some((id, action))
+                    }
                     Some(_) => None,
                 })
         });
@@ -725,6 +953,8 @@ impl Gateway {
             match task {
                 Some((_, Some("cancel"))) => "/v1/tasks/{id}/cancel",
                 Some((_, Some("resume"))) => "/v1/tasks/{id}/resume",
+                Some((_, Some("events"))) => "/v1/tasks/{id}/events",
+                Some((_, Some("checkpoint"))) => "/v1/tasks/{id}/checkpoint",
                 _ => "/v1/tasks/{id}/approve",
             }
         } else if task.is_some() {
@@ -826,34 +1056,86 @@ impl Gateway {
                 let kind = v["kind"].as_str().unwrap_or("task");
                 safe(title)?;
                 let (payload, approval) = if kind == "calendar" {
-                    let when = field(&v, "when")?;
+                    let action = v["action"].as_str().unwrap_or("create");
+                    if !matches!(action, "create" | "update" | "cancel" | "availability") {
+                        return Err(BAD);
+                    }
+                    let when = v["when"].as_str();
+                    if matches!(action, "create" | "update" | "availability")
+                        && when.filter(|s| !s.trim().is_empty()).is_none()
+                    {
+                        return Err(BAD);
+                    }
                     let duration = v["duration_minutes"].as_i64().unwrap_or(30);
                     let server = v["server"].as_str().unwrap_or("calendar");
+                    let event_id = v["event_id"].as_str();
                     if !(15..=480).contains(&duration)
                         || server.is_empty()
                         || server.len() > 100
                         || !server
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"@._-".contains(&b))
+                        || (matches!(action, "update" | "cancel")
+                            && !event_id.is_some_and(valid_event_id))
                     {
                         return Err(BAD);
                     }
                     let payload = json!({
-                        "server":server,"when":when,"duration":duration
+                        "server":server,"action":action,"event_id":event_id,
+                        "when":when,"duration":duration
                     })
                     .to_string();
-                    // A calendar write always waits for the owner.
-                    (Some(payload), true)
+                    // Calendar writes always wait for the owner; availability is a read.
+                    (Some(payload), action != "availability")
+                } else if kind == "coding" {
+                    let job = v.get("job").cloned().ok_or(BAD)?;
+                    if !job.is_object() || job.to_string().len() > 4096 {
+                        return Err(BAD);
+                    }
+                    let repo = job["repo"].as_str().ok_or(BAD)?;
+                    if !worker_repo_allowed(repo) {
+                        return Err(DENY);
+                    }
+                    let task_text = job["task"].as_str().ok_or(BAD)?;
+                    if task_text.trim().is_empty() || task_text.len() > 4000 {
+                        return Err(BAD);
+                    }
+                    safe(&job.to_string())?;
+                    (Some(json!({"job":job}).to_string()), true)
                 } else if kind == "brief" {
                     (brief::payload_from(&v)?, false)
                 } else {
                     (None, v["approval"] == true)
                 };
+                let priority = v["priority"].as_i64();
+                let depends_on = v["depends_on"].as_str();
+                let max_retries = v["max_retries"].as_i64();
+                let valid_deps = depends_on.is_none_or(|d| {
+                    !d.trim().is_empty()
+                        && d.len() <= 256
+                        && d.split(',')
+                            .all(|p| p.trim().parse::<i64>().is_ok_and(|id| id > 0))
+                });
+                if priority.is_some_and(|p| !(0..=1000).contains(&p))
+                    || max_retries.is_some_and(|m| !(0..=10).contains(&m))
+                    || !valid_deps
+                {
+                    return Err(BAD);
+                }
                 let id =
                     store(
                         self.db
                             .task_create_payload(kind, title, "api", payload.as_deref(), ts),
                     )?;
+                if priority.is_some() || depends_on.is_some() || max_retries.is_some() {
+                    store(self.db.task_configure(
+                        id,
+                        priority,
+                        depends_on.map(Some),
+                        max_retries,
+                        ts,
+                    ))?;
+                }
                 if approval
                     && !store(self.db.task_update(
                         id,
@@ -886,6 +1168,65 @@ impl Gateway {
                 Channel::Api,
                 ts,
             ),
+            ("GET", "/v1/decisions") => {
+                let rows = store(self.db.decisions(100))?;
+                let items: Vec<Value> = rows
+                    .iter()
+                    .map(|d| {
+                        json!({
+                            "id":d.id,"subject":d.subject,"key":d.key,
+                            "choice":d.choice,"reason":d.reason,"source":d.source,
+                            "decided_at":d.decided_at,"confidence":d.confidence
+                        })
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", "/v1/decisions") => {
+                let subject = v["subject"].as_str().unwrap_or("user");
+                let key = field(&v, "key")?;
+                let choice = field(&v, "choice")?;
+                let reason = field(&v, "reason")?;
+                let source = v["source"].as_str();
+                safe(subject)?;
+                safe(key)?;
+                safe(choice)?;
+                safe(reason)?;
+                if let Some(s) = source {
+                    safe(s)?;
+                }
+                let id = store(
+                    self.db
+                        .record_decision(subject, key, choice, reason, source, ts, 1.0),
+                )?;
+                Ok(json!({"id":id,"ok":true}))
+            }
+            ("GET", "/v1/conflicts") => {
+                let rows = store(self.db.open_conflicts(None, None))?;
+                let items: Vec<Value> = rows
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id":c.id,"subject":c.subject,"key":c.key,
+                            "old_value":c.old_value,"new_value":c.new_value,
+                            "status":c.status,"created_at":c.created_at
+                        })
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", "/v1/conflicts/resolve") => {
+                let id = v["id"].as_i64().ok_or(BAD)?;
+                let choice = field(&v, "choice")?;
+                if choice != "old" && choice != "new" {
+                    return Err(BAD);
+                }
+                if store(self.db.resolve_conflict(id, choice, ts))? {
+                    Ok(json!({"ok":true}))
+                } else {
+                    Err(MISS)
+                }
+            }
             ("GET", "/v1/brief") => Ok(json!({"paused":brief::paused(&self.state)?})),
             ("POST", "/v1/brief") => match field(&v, "action")? {
                 "pause" => {
@@ -919,12 +1260,108 @@ impl Gateway {
                 let items: Vec<Value> = rows.iter().map(task_json).collect();
                 Ok(json!({"items":items}))
             }
+            ("GET", "/v1/integrations") => crate::mcp::integrations(),
+            ("GET", "/v1/workers") => {
+                let rows = store(self.db.workers())?;
+                let items: Vec<Value> = rows
+                    .into_iter()
+                    .map(|w| {
+                        json!({"id":w.id,"name":w.name,"status":w.status,"last_seen":w.last_seen,"lease_task":w.lease_task})
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", "/v1/workers/register") => {
+                let name = field(&v, "name")?;
+                let id = store(self.db.worker_register(name, ts))?;
+                Ok(json!({"id":id,"ok":true}))
+            }
+            ("POST", "/v1/workers/heartbeat") => {
+                let name = field(&v, "name")?;
+                if !store(self.db.worker_heartbeat(name, ts))? {
+                    return Err(MISS);
+                }
+                Ok(done)
+            }
+            ("POST", "/v1/workers/lease") => {
+                let name = field(&v, "name")?;
+                let seconds = v["lease_seconds"].as_i64().unwrap_or(60);
+                let task = store(self.db.worker_lease(name, ts, seconds))?;
+                Ok(match task {
+                    Some(t) => json!({"task":task_json(&t)}),
+                    None => json!({"task":null}),
+                })
+            }
+            ("POST", "/v1/workers/complete") => {
+                let name = field(&v, "name")?;
+                let id = v["task_id"].as_i64().ok_or(BAD)?;
+                let status = v["status"].as_str().ok_or(BAD)?;
+                if !matches!(status, "done" | "failed") {
+                    return Err(BAD);
+                }
+                let result = v["result"].as_str();
+                if let Some(r) = result {
+                    safe(r)?;
+                }
+                let patch = v["patch"].as_str();
+                if let Some(p) = patch {
+                    safe(p)?;
+                }
+                if store(self.db.worker_complete(name, id, status, result, patch, ts))? {
+                    Ok(done)
+                } else {
+                    Err(CONFLICT)
+                }
+            }
+            ("GET", "/v1/patches") => {
+                let rows = store(self.db.patches(20))?;
+                let items: Vec<Value> = rows
+                    .into_iter()
+                    .map(|p| {
+                        json!({"id":p.id,"task_id":p.task_id,"status":p.status,
+                               "created_at":p.created_at,"decided_at":p.decided_at,"patch":p.patch})
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", "/v1/patches/decide") => {
+                let id = v["id"].as_i64().ok_or(BAD)?;
+                let action = v["action"].as_str().ok_or(BAD)?;
+                let approve = match action {
+                    "approve" => true,
+                    "reject" => false,
+                    _ => return Err(BAD),
+                };
+                if store(self.db.patch_decide(id, approve, ts))? {
+                    Ok(done)
+                } else {
+                    Err(CONFLICT)
+                }
+            }
             (_, _) if task.is_some() => {
                 let (id, action) = task.ok_or(BAD)?;
                 match (method, action) {
                     ("GET", None) => {
                         let t = store(self.db.task(id))?.ok_or(MISS)?;
                         Ok(task_json(&t))
+                    }
+                    ("GET", Some("events")) => {
+                        if store(self.db.task(id))?.is_none() {
+                            return Err(MISS);
+                        }
+                        let events = store(self.db.task_events(id))?;
+                        Ok(json!({"id":id,"events":events}))
+                    }
+                    ("POST", Some("checkpoint")) => {
+                        let value = field(&v, "checkpoint")?;
+                        safe(value)?;
+                        if store(self.db.task_checkpoint(id, Some(value), ts))? {
+                            Ok(done)
+                        } else if store(self.db.task(id))?.is_none() {
+                            Err(MISS)
+                        } else {
+                            Err(CONFLICT)
+                        }
                     }
                     ("POST", Some("cancel")) => {
                         if store(self.db.task(id))?.is_none() {
@@ -959,14 +1396,53 @@ impl Gateway {
                     _ => Err(MISS),
                 }
             }
+            ("GET", "/v1/workflows") => Ok(json!({"items":crate::workflows::names()})),
+            ("POST", "/v1/workflows") => {
+                let name = field(&v, "name")?;
+                let args = v.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let (request, write) = crate::workflows::request(name, &args)?;
+                let payload = json!({"name":name,"request":request}).to_string();
+                if payload.len() > 8192 {
+                    return Err(BAD);
+                }
+                safe(&payload)?;
+                if write {
+                    let id = store(self.db.task_create_payload(
+                        "workflow",
+                        name,
+                        "api",
+                        Some(&payload),
+                        ts,
+                    ))?;
+                    if !store(self.db.task_update(
+                        id,
+                        "waiting_approval",
+                        None,
+                        Some("owner approval"),
+                        ts,
+                    ))? {
+                        return Err(CONFLICT);
+                    }
+                    Ok(
+                        json!({"id":id,"kind":"workflow","status":"waiting_approval","workflow":name}),
+                    )
+                } else {
+                    let result =
+                        crate::mcp::client::invoke(&self.db, &self.state, &request, false, false)?;
+                    Ok(json!({"workflow":name,"result":result}))
+                }
+            }
             ("GET", "/v1/status" | "/v1/doctor") => {
                 let alert: Option<i64> =
                     sql(self
                         .state
                         .query_row("select alert from bot", [], |r| r.get(0)))?;
                 let doctor = local && path == "/v1/doctor";
+                let provider_health = store(self.db.provider_health())?.map(|h| {
+                    json!({"provider":h.provider,"state":h.state,"reason":h.reason,"updated_at":h.updated_at,"retry_at":h.retry_at,"quota_hits":h.quota_hits})
+                });
                 Ok(
-                    json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"status":"ready","pin_alert":alert,"models":"offline","zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk."}),
+                    json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"provider_health":provider_health,"status":"ready","pin_alert":alert,"models":"offline","zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk."}),
                 )
             }
             ("GET", "/v1/jobs") => list(Listing::Jobs),
@@ -1083,6 +1559,19 @@ impl Gateway {
                 Ok(done)
             }
             ("GET", "/local/models") if local => Ok(json!({"active":[],"inference":"offline"})),
+            ("POST", "/v1/admin/disable") => {
+                store(self.db.set_cloud(false))?;
+                brief::set_paused(&self.state, true)?;
+                let mut cancelled = 0;
+                for t in store(self.db.tasks(100))? {
+                    if matches!(t.status.as_str(), "queued" | "waiting_approval" | "running")
+                        && store(self.db.task_cancel(t.id, ts))?
+                    {
+                        cancelled += 1;
+                    }
+                }
+                Ok(json!({"ok":true,"cloud":"off","brief":"paused","tasks_cancelled":cancelled}))
+            }
             ("POST", "/v1/admin/restore") => {
                 if v["confirm"] != true {
                     return Err(DENY);

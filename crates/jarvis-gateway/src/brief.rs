@@ -47,7 +47,13 @@ pub(crate) fn calls(payload: Option<&str>) -> Result<Vec<Value>> {
         return Err(LARGE);
     }
     let v: Value = serde_json::from_str(payload).map_err(|_| BAD)?;
-    let items = v["calls"].as_array().ok_or(BAD)?;
+    let Some(items) = v.get("calls") else {
+        return Ok(DEFAULT_CALLS
+            .iter()
+            .map(|(server, tool)| json!({"server":server,"tool":tool,"arguments":{}}))
+            .collect());
+    };
+    let items = items.as_array().ok_or(BAD)?;
     if items.is_empty() || items.len() > 4 {
         return Err(BAD);
     }
@@ -64,15 +70,25 @@ pub(crate) fn calls(payload: Option<&str>) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// Validate the optional calls field and return the task payload.
+/// Validate the optional calls and period fields and return the task payload.
 pub(crate) fn payload_from(v: &Value) -> Result<Option<String>> {
+    let period = v.get("period").and_then(|p| p.as_str());
+    if let Some(p) = period {
+        if !matches!(p, "morning" | "evening" | "weekly") {
+            return Err(BAD);
+        }
+    }
     let Some(items) = v.get("calls") else {
-        return Ok(None);
+        return if let Some(p) = period {
+            Ok(Some(json!({"period":p}).to_string()))
+        } else {
+            Ok(None)
+        };
     };
     if !items.is_array() {
         return Err(BAD);
     }
-    let body = json!({"calls":items}).to_string();
+    let body = json!({"calls":items,"period":period}).to_string();
     let _ = calls(Some(&body))?;
     Ok(Some(body))
 }
@@ -112,6 +128,16 @@ pub(crate) fn run(
     ts: i64,
     call: &mut dyn FnMut(&Value, &Store, &Connection) -> Result<Value>,
 ) -> Result<()> {
+    if !db.task_approved_exact(task) {
+        store(db.task_update(
+            task.id,
+            "failed",
+            None,
+            Some("approval arguments changed"),
+            ts,
+        ))?;
+        return Ok(());
+    }
     if task.status == "unknown"
         && !store(db.task_update(task.id, "queued", None, Some("resume after restart"), ts))?
     {
@@ -122,10 +148,72 @@ pub(crate) fn run(
     {
         return Err(CONFLICT);
     }
+    let period = task
+        .payload
+        .as_deref()
+        .and_then(|p| serde_json::from_str::<Value>(p).ok())
+        .and_then(|v| v["period"].as_str().map(String::from))
+        .unwrap_or_else(|| "morning".into());
+    let label = match period.as_str() {
+        "evening" => "Evening summary",
+        "weekly" => "Weekly review",
+        _ => "Morning brief",
+    };
     let requests = calls(task.payload.as_deref())?;
     let mut changed = vec![];
     let mut answered = 0usize;
     let mut failed_sources = 0usize;
+    // Proactive system lines: failed tasks, approvals, conflicts and pending
+    // reminders, derived from verified local records (not model output).
+    for task in db.tasks(20).unwrap_or_default() {
+        let (kind, line) = match task.status.as_str() {
+            "failed" => ("failed", format!("[system] Failed task: {}", task.title)),
+            "waiting_approval" => (
+                "approval",
+                format!("[system] Waiting approval: {}", task.title),
+            ),
+            _ => continue,
+        };
+        if !store(db.contains_secret(&line))? {
+            let key = format!(
+                "system:{kind}:{}",
+                faster_hex::hex_string(&Sha256::digest(task.title.as_bytes()))
+            );
+            if remember(state, &key, ts)? {
+                changed.push(line);
+            }
+        }
+    }
+    for conflict in db.open_conflicts(None, None).unwrap_or_default() {
+        let line = format!(
+            "[system] Conflict: {} {}: {} vs {}",
+            conflict.subject,
+            conflict.key,
+            conflict.old_value.as_deref().unwrap_or("unset"),
+            conflict.new_value.as_deref().unwrap_or("unset")
+        );
+        if !store(db.contains_secret(&line))? {
+            let key = format!(
+                "system:conflict:{}",
+                faster_hex::hex_string(&Sha256::digest(line.as_bytes()))
+            );
+            if remember(state, &key, ts)? {
+                changed.push(line);
+            }
+        }
+    }
+    for reminder in db.listing(Listing::Reminders).unwrap_or_default() {
+        let line = format!("[system] Pending reminder: {reminder}");
+        if !store(db.contains_secret(&line))? {
+            let key = format!(
+                "system:reminder:{}",
+                faster_hex::hex_string(&Sha256::digest(reminder.as_bytes()))
+            );
+            if remember(state, &key, ts)? {
+                changed.push(line);
+            }
+        }
+    }
     for request in requests {
         let server = request["server"].as_str().unwrap_or("source");
         match call(&request, db, state) {
@@ -167,7 +255,7 @@ pub(crate) fn run(
         return Ok(());
     }
     let result = if changed.is_empty() {
-        "Morning brief: no new changes.".to_string()
+        format!("{label}: no new changes.")
     } else {
         let suffix = if failed_sources > 0 {
             format!(" ({failed_sources} source unavailable)")
@@ -175,7 +263,7 @@ pub(crate) fn run(
             String::new()
         };
         let body: String = changed.join("; ").chars().take(900).collect();
-        format!("Morning brief: {body}{suffix}")
+        format!("{label}: {body}{suffix}")
     };
     if store(db.contains_secret(&result))? {
         return Err(DENY);
@@ -259,5 +347,28 @@ mod tests {
         let t = db.task(id).unwrap().unwrap();
         assert_eq!(t.status, "failed");
         assert_eq!(t.next_action.as_deref(), Some("check approved read tools"));
+    }
+
+    #[test]
+    fn brief_evening_and_conflict_lines() {
+        let mut db = Store::open(":memory:").unwrap();
+        let state = Connection::open_in_memory().unwrap();
+        state.execute_batch(include_str!("state.sql")).unwrap();
+        db.fact("user", "drink", "tea", 1, 0.9).unwrap();
+        db.fact("user", "drink", "coffee", 2, 0.9).unwrap();
+        let payload = r#"{"period":"evening"}"#;
+        let id = db
+            .task_create_payload("brief", "evening summary", "api", Some(payload), 3)
+            .unwrap();
+        let task = db.task(id).unwrap().unwrap();
+        let mut fake = |_: &Value, _: &Store, _: &Connection| -> Result<Value> {
+            Ok(json!({"untrusted":[{"type":"text","text":"Wrap up"}]}))
+        };
+        run(&mut db, &state, &task, 3, &mut fake).unwrap();
+        let done = db.task(id).unwrap().unwrap();
+        let result = done.result.unwrap();
+        assert!(result.starts_with("Evening summary:"));
+        assert!(result.contains("Conflict: user drink"));
+        assert!(result.contains("Wrap up"));
     }
 }

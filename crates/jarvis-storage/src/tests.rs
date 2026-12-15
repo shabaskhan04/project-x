@@ -200,7 +200,7 @@ fn migration_and_private_snapshot() -> Result<()> {
     let mut db = memory();
     let schema = count(&db, "pragma schema_version");
     migrate(&mut db.0)?;
-    assert_eq!(count(&db, "pragma user_version"), 4);
+    assert_eq!(count(&db, "pragma user_version"), 11);
     assert_eq!(count(&db, "pragma schema_version"), schema);
     assert_eq!(count(&db, "pragma foreign_keys"), 1);
     assert_eq!(count(&db, "pragma cache_size"), -4096);
@@ -360,7 +360,7 @@ fn task_payload_migrates_from_version_three() -> Result<()> {
         s.0.execute_batch("alter table tasks drop column payload; pragma user_version=3;")?;
     }
     let s = Store::open(p)?;
-    assert_eq!(count(&s, "pragma user_version"), 4);
+    assert_eq!(count(&s, "pragma user_version"), 11);
     let t = s.task(1)?.unwrap();
     assert_eq!(
         (t.title.as_str(), t.result.as_deref(), t.payload),
@@ -405,5 +405,103 @@ fn interrupted_tasks_recover_before_resume() -> Result<()> {
     assert!(s.task_open(0).is_err());
     // A second recovery is a no-op once nothing is running.
     assert_eq!(s.task_recover(21)?, 0);
+    Ok(())
+}
+
+#[test]
+fn task_dependencies_priority_and_retry_backoff() -> Result<()> {
+    let mut s = memory();
+    let dep = s.task_create("chat", "first", "api", 1)?;
+    let child = s.task_create("chat", "second", "api", 2)?;
+    let high = s.task_create("chat", "urgent", "api", 3)?;
+    s.task_configure(high, Some(10), None, None, 4)?;
+    let dep_s = dep.to_string();
+    s.task_configure(child, Some(0), Some(Some(dep_s.as_str())), Some(1), 4)?;
+    // The high-priority task comes first and the child waits for its dependency.
+    let open = s.task_open_ready(100, 10)?;
+    assert_eq!(open.first().map(|t| t.id), Some(high));
+    assert!(open.iter().all(|t| t.id != child));
+    // Once the dependency is done, the child becomes ready.
+    s.task_update(dep, "running", None, None, 5)?;
+    s.task_update(dep, "done", Some("ok"), None, 6)?;
+    assert!(s.task_open_ready(100, 10)?.iter().any(|t| t.id == child));
+    // A failure with retry budget requeues with a backoff deadline.
+    s.task_update(child, "running", None, None, 7)?;
+    s.task_update(child, "failed", None, Some("retry"), 8)?;
+    assert!(s.task_retry(child, 9, 69)?);
+    let t = s.task(child)?.unwrap();
+    assert_eq!(t.status, "queued");
+    assert_eq!(t.retries, 1);
+    assert_eq!(t.next_retry_at, Some(69));
+    assert!(s.task_open_ready(68, 10)?.iter().all(|x| x.id != child));
+    assert!(s.task_open_ready(69, 10)?.iter().any(|x| x.id == child));
+    // Retrying again beyond the budget is refused.
+    s.task_update(child, "running", None, None, 70)?;
+    s.task_update(child, "failed", None, None, 71)?;
+    assert!(!s.task_retry(child, 72, 500)?);
+    Ok(())
+}
+
+#[test]
+fn worker_lease_heartbeat_failover_and_complete() -> Result<()> {
+    let mut s = memory();
+    let wid = s.worker_register("w1", 10)?;
+    assert!(wid > 0);
+    assert!(s.worker_heartbeat("w1", 11)?);
+    assert!(!s.worker_heartbeat("nobody", 11)?);
+    let task = s.task_create("coding", "fix bug", "api", 1)?;
+    let leased = s.worker_lease("w1", 12, 30)?.unwrap();
+    assert_eq!(leased.id, task);
+    assert_eq!(leased.status, "running");
+    // A busy worker cannot take a second task.
+    assert!(s.worker_lease("w1", 13, 30)?.is_none());
+    assert!(s.worker_complete(
+        "w1",
+        task,
+        "done",
+        Some("patched"),
+        Some("diff --git a/x b/x"),
+        14
+    )?);
+    let patches = s.patches(10)?;
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0].status, "pending");
+    assert!(s.patch_decide(patches[0].id, true, 15)?);
+    assert_eq!(s.patches(10)?[0].status, "approved");
+    assert!(!s.patch_decide(patches[0].id, false, 16)?);
+    assert_eq!(s.task(task)?.unwrap().status, "done");
+    // An expired lease is requeued and can be taken by another worker.
+    let task2 = s.task_create("coding", "fix two", "api", 2)?;
+    s.worker_register("w2", 15)?;
+    assert_eq!(s.worker_lease("w1", 20, 10)?.unwrap().id, task2);
+    let l2 = s.worker_lease("w2", 31, 30)?.unwrap();
+    assert_eq!(l2.id, task2);
+    assert!(!s.worker_complete("w1", task2, "done", None, None, 32)?);
+    assert_eq!(s.worker_expire(100, 10)?, 1);
+    Ok(())
+}
+
+#[test]
+fn approval_digest_binds_exact_arguments() -> Result<()> {
+    let mut s = memory();
+    let id = s.task_create_payload(
+        "calendar",
+        "Dentist",
+        "api",
+        Some("{\"when\":\"in 1 hour\"}"),
+        1,
+    )?;
+    s.task_update(id, "waiting_approval", None, None, 2)?;
+    assert!(s.task_approve(id, 3)?);
+    let t = s.task(id)?.unwrap();
+    assert!(t.approval_digest.is_some());
+    assert!(s.task_approved_exact(&t));
+    // Changed arguments after approval no longer match the digest.
+    s.0.execute(
+        "update tasks set payload=? where id=?",
+        params!["{\"when\":\"in 2 hours\"}", id],
+    )?;
+    let t = s.task(id)?.unwrap();
+    assert!(!s.task_approved_exact(&t));
     Ok(())
 }

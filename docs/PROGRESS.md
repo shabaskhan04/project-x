@@ -301,6 +301,28 @@ session was used. No A10 result exists.
 Then run the A10 runbook on the real phone. Do not mark the phone verified from
 host or QEMU output.
 
+## Decision memory implementation · 2026-12-15
+
+Implemented canonical decision memory end to end:
+
+- Migration 005 adds a `decisions` table (subject, key, choice, reason, source,
+  decided_at, confidence, superseded_by, deleted) with a live unique index,
+  FTS5 index and oplog triggers. Version bumped from 4 to 5; migration paths
+  from 0-4 upgraded in place.
+- `Store::record_decision`, `Store::decision`, `Store::decisions`,
+  `Store::decision_search`, `Store::forget_decision` in
+  `crates/jarvis-storage/src/decisions.rs`, with vault-byte refusal and
+  supersession of the previous live decision.
+- Brain detects `decide ... because ...` / `I decided ... because ...` and
+  records a decision; detects `why did I decide ...` and replies with the
+  recorded choice, reason and source without inventing.
+- Gateway routes `GET/POST /v1/decisions` with `memory:read`/`memory:write`
+  scopes; OpenAPI regenerated.
+- Host checks: `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings`,
+  `cargo test --workspace --locked --offline` all pass (0 failures).
+
+See docs/MASTER_CHECKLIST.md for the full requirements map.
+
 ## Current state
 Stage 13 dashboard implemented. See the Stage 13 handoff and docs/stage-13.md.
 Stage 12 host checks passed. See the Stage 12 handoff and docs/stage-12.md.
@@ -453,3 +475,251 @@ Reviewed 4cd5cb8 across all seven requested areas in docs/security-review-curren
 ### GitHub documentation — 2026-12-14
 
 Replaced the build-kit README and added [the connection and flow guide](how-it-works.md). Verified gateway status and doctor in a temporary private directory on Linux using an ephemeral loopback port. scripts/check.sh passed with loopback access, including the canary. The Stage 16 soak was active at review. Check its final result and the outstanding Android, delivery, quantisation and reproducibility checks before sign-off. No runtime changes.
+
+## Contradiction handling and task engine enhancements · 2026-12-15
+
+Implemented:
+- Migration 006: `fact_conflicts` table with open/resolved status.
+- `Store::open_conflicts`, `Store::resolve_conflict`; `Store::fact` now records a
+  conflict when a new value differs from the live fact.
+- Brain `save_fact` asks for clarification when a conflict is open.
+- Gateway routes `GET /v1/conflicts` and `POST /v1/conflicts/resolve`.
+- Migration 007: task columns priority, depends_on, retries, max_retries,
+  next_retry_at with conditional ALTER (idempotent).
+- `Store::task_configure`, `Store::task_dependencies_done`,
+  `Store::task_open_ready` (priority ordering, dependency gating, retry gating).
+- Gateway `POST /v1/tasks` accepts priority, depends_on, max_retries.
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Task retry wiring, checkpoints, progress and full calendar workflow · 2026-12-15
+
+Implemented:
+- Gateway `run_task` retries failed chat tasks with exponential backoff
+  (60s, 120s, ..., 1920s) while `retries < max_retries`; otherwise the task
+  stays `failed`.
+- `Store::task_retry` requeues a failed task with `next_retry_at`; the
+  scheduler skips it until that time.
+- Migration 008 (conditional ALTER): nullable `tasks.checkpoint` column.
+- `Store::task_checkpoint` saves a progress checkpoint, refuses vault bytes and
+  finished tasks, and records an event.
+- Gateway routes `GET /v1/tasks/{id}/events` and
+  `POST /v1/tasks/{id}/checkpoint`; task JSON now exposes priority, depends_on,
+  retries, max_retries, next_retry_at and checkpoint.
+- Calendar MCP workflow supports `create`, `update`, `cancel` and
+  `availability` actions. Update reads the event back. Availability is a
+  read-only `list_events` call and needs no approval. Writes still wait for the
+  owner.
+- OpenAPI regenerated; docs/MASTER_CHECKLIST.md updated.
+
+New tests: `task_dependencies_priority_and_retry_backoff` (storage),
+`calendar_update_cancel_and_availability` (gateway).
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Proactive brief periods and conflict lines · 2026-12-15
+
+Implemented:
+- Brief payload accepts `period` (`morning`, `evening`, `weekly`) and labels
+  the result as Morning brief, Evening summary or Weekly review.
+- System lines now cover failed tasks, tasks waiting for approval, open fact
+  conflicts and pending reminders, all deduplicated and vault-checked.
+- Compatible with the previous payload without a `period` field.
+
+New test: `brief_evening_and_conflict_lines` (gateway).
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Coding worker protocol (registration, leasing, failover) · 2026-12-15
+
+Implemented:
+- Migration 009: `workers` and `worker_leases` tables. User version is now 9.
+- `crates/jarvis-storage/src/workers.rs`: `worker_register`, `worker_heartbeat`,
+  `worker_expire`, `workers`, `worker_release_expired`, `worker_lease` and
+  `worker_complete`.
+- Leases expire. An expired lease requeues the coding task so another worker can
+  run it (workers never push or deploy). A busy worker cannot take a second task.
+- Gateway routes under scope `worker`: `POST /v1/workers/register`,
+  `/heartbeat`, `/lease`, `/complete`. `GET /v1/workers` uses scope `status`.
+- `POST /v1/tasks` accepts `kind=coding` with a bounded `job` object and
+  requires owner approval. Task JSON now includes `payload` for the worker.
+- OpenAPI regenerated; docs/MASTER_CHECKLIST.md updated.
+
+New test: `worker_lease_heartbeat_failover_and_complete` (storage).
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Worker repository allowlist and patch review · 2026-12-15
+
+Implemented:
+- Migration 010: `patches` table (pending, approved, rejected). User version is
+  now 10.
+- Coding task creation checks the job `repo` against `JARVIS_WORKER_REPOS`
+  (comma-separated absolute paths). If the variable is unset, coding tasks are
+  refused (fail closed).
+- `Store::patches` and `Store::patch_decide`; `worker_complete` now accepts an
+  optional patch (up to 512 KiB, vault-checked) and stores it as pending.
+- Gateway routes `GET /v1/patches` and `POST /v1/patches/decide` with scope
+  `tasks`. Approval records the owner decision only; nothing is applied,
+  pushed or deployed.
+- OpenAPI regenerated; docs/MASTER_CHECKLIST.md updated.
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Exact-argument approval binding · 2026-12-15
+
+Implemented:
+- Migration 011 adds nullable `tasks.approval_digest`. User version is now 11.
+- `task_approve` stores a SHA-256 digest of the task kind, title and payload.
+- `Store::task_approved_exact` checks that the current arguments still match
+  the approved digest. The chat, calendar and brief runners refuse a changed
+  task before any external call.
+- `worker_lease` now accepts approved `running` coding tasks and skips tasks
+  whose arguments no longer match their approval digest.
+
+New test: `approval_digest_binds_exact_arguments` (storage).
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Dashboard control-center pages and integrations view · 2026-12-15
+
+Implemented:
+- Gateway `GET /v1/integrations` (scope `status`) lists configured external MCP
+  servers: name, enabled, cloud flag, transport and tool count. It never returns
+  tokens or credential URLs. Missing `mcp.json` returns an empty list.
+- Dashboard `dashboard/app/api/direct/route.ts`: owner-checked proxy for an
+  allowlisted set of read-only gateway paths, plus patch approve/reject.
+- Dashboard pages: Approvals (tasks waiting approval), Calendar (calendar tasks),
+  Workers (worker list and proposed patches with Approve/Reject), Integrations,
+  Models, Device, and the existing Backups page.
+
+Checked: `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked
+--offline -- -D warnings`, `cargo test --workspace --locked --offline` all pass
+(0 failures). `cd dashboard && npm run build` passes; `/api/direct` and
+`/api/tasks` are dynamic routes.
+
+Not viewed: the pages were built but not opened in a browser. Direct mode needs
+a reachable gateway and a server token. No live service was called.
+
+## Review fixes · 2026-12-15
+
+- Coding repo allowlist now rejects `.` and `..` path segments, so a repo path
+  cannot escape an allowed prefix.
+- Calendar availability now turns MCP text errors into a task failure or unknown
+  state instead of returning an error and leaving the task running.
+- `task_configure` returns false for a missing task and rejects malformed
+  dependency lists. `POST /v1/tasks` validates priority, retries and
+  dependencies before it creates the task.
+- Simplified the dashboard patch buttons. Updated the checklist next actions.
+
+Host checks: cargo fmt, clippy, cargo test --workspace and dashboard build pass.
+
+## MCP app workflows, emergency disable and CI targets · 2026-12-15
+
+Implemented:
+- New `crates/jarvis-gateway/src/workflows.rs` with named MCP workflows:
+  gmail_search, gmail_summarize, gmail_draft, drive_find, drive_get,
+  tasks_list, tasks_create, notion_search, notion_get. Read workflows call the
+  configured MCP server at once. Write workflows create an approval task
+  (`kind=workflow`) and run only after owner approval. Exact arguments are
+  checked and approval-bound.
+- Gateway routes `GET /v1/workflows` and `POST /v1/workflows` (scope `tasks`).
+  OpenAPI regenerated.
+- `POST /v1/admin/disable` (scope `admin`) turns cloud off, pauses the brief and
+  cancels open tasks in one call.
+- `.github/workflows/ci.yml` adds a job that checks the
+  aarch64-linux-android and armv7-linux-androideabi targets.
+- docs/MASTER_CHECKLIST.md updated.
+
+New test: `workflow_presets_and_approval_run` (gateway, fake adapter).
+
+Host checks: cargo fmt, clippy and cargo test --workspace all pass (0 failures).
+
+Not verified: live Gmail/Drive/Tasks/Notion servers, OAuth token renewal, and
+the new CI job have not run yet.
+
+## Longer workflow payloads and OAuth token renewal · 2026-12-15
+
+Implemented:
+- Workflow write payloads may now be up to 8192 bytes. A Gmail draft body may
+  be up to 4000 characters and may contain newlines. Task payloads in storage
+  accept up to 8192 bytes and allow newline, carriage return and tab. Tool call
+  arguments to MCP servers may be up to 8192 bytes.
+- MCP OAuth token renewal in `crates/jarvis-gateway/src/mcp/oauth.rs`. An
+  `oauth` object in `mcp.json` with `token_url`, `client_id`,
+  `refresh_token_env` and optional `client_secret_env` uses the refresh_token
+  grant over HTTPS. Tokens are cached in memory until shortly before expiry.
+  The owner still grants access and stores the refresh token in the named
+  environment variable.
+- Checklist updated. Added gateway test checks for a long Gmail draft and a
+  local HTTP fake for OAuth refresh and token cache.
+
+Host checks: cargo fmt, clippy and cargo test --workspace all pass (0 failures).
+
+Not verified: a real OAuth provider and real Gmail/Drive/Tasks/Notion servers.
+
+## Core memory, time, provider health and complexity routing · 2026-12-15
+
+Implemented:
+- A2 memory provenance and corrections. Safe user statements (facts, notes,
+  decisions, corrections) are stored as original messages. Facts link to the
+  source message, and `fact_provenance` returns value, learned time, event
+  time, source text and links. `correct my <key> to <value>` applies an owner
+  correction, closes open conflicts and keeps the old value in history.
+  `where did you learn my <key>` returns the stored source.
+- A4 temporal understanding. Fact statements accept trailing yesterday, today,
+  last week, next week or `on YYYY-MM-DD` and store `event_time`. Retrieval
+  understands last week, this week and next week date ranges.
+- B7 provider health and quota. The cloud worker records ok, quota, budget,
+  degraded and error states in the database. Rate limits requeue the job and
+  cool down for 300 seconds. `GET /v1/status` exposes `provider_health`.
+- B8 configurable routing by complexity. `JARVIS_ROUTE_COMPLEXITY` sets a word
+  threshold. When set, inputs at or above it may use cloud synthesis; shorter
+  inputs stay local. Unset keeps the previous behaviour.
+
+New tests: provenance_correction_and_temporal, complexity_routing,
+relative_week_ranges, quota state checks in breaker_and_cap.
+
+Full checks: cargo fmt --all, clippy with -D warnings, and cargo test
+--workspace --locked --offline all pass (0 failures).
+
+Not verified on a live provider or the A10 device.
+
+## Routing in the gateway, quota cooldown restart and dashboard pages · 2026-12-15
+
+Fixed gaps from the last change:
+- JARVIS_ROUTE_COMPLEXITY now acts in the real gateway flow. Gateway talk reads
+  the cloud control row and policy, mirrors cloud state into the brain, and
+  passes online/synthesis into the brain context. When a threshold is set and
+  cloud is enabled, an unknown complex question is queued for cloud and the
+  reply says it is queued. Shorter or non-question inputs stay local.
+- A saved provider quota cooldown is reloaded after restart. The cloud worker
+  reads provider_health.retry_at and keeps blocked_until set until it expires.
+
+Dashboard item completed (host):
+- Home page shows live gateway status, heartbeat, report counts and the
+  direct/relay note.
+- Chat page uses the real gateway in direct mode, shows shared chat task
+  history, and falls back to the encrypted relay when direct mode is off.
+- Memory page adds correction, provenance lookup and fact deletion tools in
+  direct mode, plus encrypted edit requests and search.
+- Settings page shows live gateway status with encrypted settings groups.
+- Direct API allows GET /v1/tasks and owner-checked POST chat and fact delete.
+
+New tests: gateway_complexity_routing_queues_only_complex_unknowns,
+quota_cooldown_survives_restart.
+
+Checks: cargo fmt, clippy with -D warnings, cargo test --workspace (0 failures)
+and dashboard npm run build all pass. UI was not viewed in a browser. Live
+Supabase, gateway and device paths were not tested.
+
+## Review of gateway routing and dashboard components · 2026-12-15
+
+- Removed the duplicate complexity threshold state from Gateway. The brain now
+  owns the threshold and exposes routes_complex; the gateway fallback uses it.
+- Chat page uses its own busy state, keeps a known direct mode on a temporary
+  poll error, and limits questions to the direct API limit.
+- Checks pass: cargo fmt, clippy -D warnings, cargo test (0 failures),
+  dashboard npm run build. Next server returned HTTP 200 for the sign-in page.
+- Browser UI verification was not possible: no Chromium binary and no
+  .env.fixture for the local Supabase test data.

@@ -865,3 +865,157 @@ async fn one_pipeline_and_tasks_survive_restart() {
     drop(g);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn calendar_update_cancel_and_availability() {
+    let mut s = Store::open(":memory:").unwrap();
+    let ts = system().unix_seconds().unwrap();
+    let state = Connection::open_in_memory().unwrap();
+
+    // update: update_event then get_event read-back
+    let payload = json!({"server":"calendar","action":"update","event_id":"evt-1","when":"in 1 hour","duration":30}).to_string();
+    let id = s
+        .task_create_payload("calendar", "Dentist", "api", Some(&payload), ts)
+        .unwrap();
+    s.task_update(id, "waiting_approval", None, Some("owner approval"), ts)
+        .unwrap();
+    s.task_approve(id, ts).unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        seen.borrow_mut().push(req.clone());
+        match req["tool"].as_str() {
+            Some("update_event") => {
+                assert_eq!(req["arguments"]["id"], "evt-1");
+                Ok(json!({"untrusted":[{"type":"text","text":json!({"id":"evt-1"}).to_string()}]}))
+            }
+            Some("get_event") => {
+                let start = seen.borrow()[0]["arguments"]["start"].clone();
+                Ok(
+                    json!({"untrusted":[{"type":"text","text":json!({"id":"evt-1","title":"Dentist","start":start}).to_string()}]}),
+                )
+            }
+            _ => Err(BAD),
+        }
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut call).unwrap();
+    let done = s.task(id).unwrap().unwrap();
+    assert_eq!(done.status, "done");
+    assert!(done.result.as_deref().unwrap().contains("updated"));
+
+    // cancel: delete_event acknowledgement
+    let payload = json!({"server":"calendar","action":"cancel","event_id":"evt-2"}).to_string();
+    let id = s
+        .task_create_payload("calendar", "Call", "api", Some(&payload), ts)
+        .unwrap();
+    s.task_update(id, "waiting_approval", None, Some("owner approval"), ts)
+        .unwrap();
+    s.task_approve(id, ts).unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let mut cancel = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        assert_eq!(req["tool"], "delete_event");
+        assert_eq!(req["arguments"]["id"], "evt-2");
+        Ok(json!({"untrusted":[{"type":"text","text":"ok"}]}))
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut cancel).unwrap();
+    let done = s.task(id).unwrap().unwrap();
+    assert_eq!(done.status, "done");
+    assert!(done.result.as_deref().unwrap().contains("cancelled"));
+
+    // availability: read-only list_events, no approval needed
+    let payload =
+        json!({"server":"calendar","action":"availability","when":"in 1 hour","duration":30})
+            .to_string();
+    let id = s
+        .task_create_payload("calendar", "Slot", "api", Some(&payload), ts)
+        .unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let mut avail = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        assert_eq!(req["tool"], "list_events");
+        Ok(json!({"untrusted":[{"type":"text","text":"[\"free\"]"}]}))
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut avail).unwrap();
+    let done = s.task(id).unwrap().unwrap();
+    assert_eq!(done.status, "done");
+    assert!(done.result.as_deref().unwrap().starts_with("Availability:"));
+}
+
+#[test]
+fn gateway_complexity_routing_queues_only_complex_unknowns() {
+    let g = Gateway::open(":memory:", ":memory:", 30).unwrap();
+    let mut gate = g.lock().unwrap();
+    gate.db.set_cloud(true).unwrap();
+    gate.brain.set_route_complexity(Some(2));
+    let reply = gate
+        .talk("what is the capital of France?", Channel::Api)
+        .unwrap();
+    assert!(reply.contains("queued"));
+    assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
+    let reply = gate.talk("hello there", Channel::Api).unwrap();
+    assert_eq!(reply, "Could you clarify?");
+    assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
+    gate.db.set_cloud(false).unwrap();
+    let reply = gate
+        .talk("what is the capital of France?", Channel::Api)
+        .unwrap();
+    assert_eq!(reply, "Could you clarify?");
+    assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
+}
+
+#[test]
+fn workflow_presets_and_approval_run() {
+    let (_, read) = super::workflows::request("gmail_search", &json!({"query":"invoice"})).unwrap();
+    assert!(!read);
+    let (_, write) = super::workflows::request(
+        "gmail_draft",
+        &json!({"to":"a@b.c","subject":"Hi","body":"Hello"}),
+    )
+    .unwrap();
+    assert!(write);
+    // A long Gmail draft body is accepted and its task payload fits storage.
+    let body = "Dear team,\n".repeat(200);
+    let (draft, write_draft) = super::workflows::request(
+        "gmail_draft",
+        &json!({"to":"a@b.c","subject":"Update","body":body}),
+    )
+    .unwrap();
+    assert!(write_draft);
+    let long_payload = json!({"name":"gmail_draft","request":draft}).to_string();
+    assert!(long_payload.len() > 1024);
+    let mut store_db = Store::open(":memory:").unwrap();
+    let long_id = store_db
+        .task_create_payload("workflow", "gmail_draft", "api", Some(&long_payload), 1)
+        .unwrap();
+    assert_eq!(
+        store_db.task(long_id).unwrap().unwrap().payload,
+        Some(long_payload)
+    );
+    assert!(super::workflows::request(
+        "gmail_draft",
+        &json!({"to":"a","subject":"b","body":"x\u{0007}y"})
+    )
+    .is_err());
+    assert!(super::workflows::request("gmail_search", &json!({"query":"x","extra":"y"})).is_err());
+    assert!(super::workflows::request("unknown", &json!({})).is_err());
+    let mut s = Store::open(":memory:").unwrap();
+    let ts = system().unix_seconds().unwrap();
+    let (req, _) = super::workflows::request("tasks_create", &json!({"title":"Buy milk"})).unwrap();
+    let payload = json!({"name":"tasks_create","request":req}).to_string();
+    let id = s
+        .task_create_payload("workflow", "tasks_create", "api", Some(&payload), ts)
+        .unwrap();
+    s.task_update(id, "waiting_approval", None, None, ts)
+        .unwrap();
+    s.task_approve(id, ts).unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let state = Connection::open_in_memory().unwrap();
+    let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        assert_eq!(req["server"], "tasks");
+        assert_eq!(req["tool"], "create_task");
+        Ok(json!({"untrusted":[{"type":"text","text":"created task 9"}]}))
+    };
+    super::workflows::run(&mut s, &state, &task, "tasks_create", &req, ts, &mut call).unwrap();
+    let done = s.task(id).unwrap().unwrap();
+    assert_eq!(done.status, "done");
+    assert!(done.result.unwrap().contains("created task 9"));
+}

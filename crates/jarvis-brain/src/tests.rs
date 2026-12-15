@@ -14,6 +14,76 @@ fn setup() -> Brain<Mock, Fake, FakeEmbedder> {
     )
 }
 type TestBrain = Brain<Mock, Fake, FakeEmbedder>;
+#[test]
+fn provenance_correction_and_temporal() {
+    let mut b = setup();
+    check(&mut b, "i live in Pune yesterday", "Got it.");
+    let p = b.db.fact_provenance("user", "city").unwrap().unwrap();
+    assert_eq!(p.value, "Pune");
+    assert!(p.source_msg.is_some());
+    assert!(p.event_time.is_some());
+    assert!(p.source_text.unwrap().contains("i live in Pune"));
+    check(&mut b, "correct my city to Mumbai", "Corrected.");
+    let p = b.db.fact_provenance("user", "city").unwrap().unwrap();
+    assert_eq!(p.value, "Mumbai");
+    assert!(p.source_text.unwrap().contains("correct my city to Mumbai"));
+    check(&mut b, "what is my city?", "user city: Mumbai");
+    assert!(b
+        .db
+        .open_conflicts(Some("user"), Some("city"))
+        .unwrap()
+        .is_empty());
+    assert!(b
+        .db
+        .history("user", "city")
+        .unwrap()
+        .iter()
+        .any(|v| v == "Pune"));
+    let text = match ask(&mut b, "where did you learn my city?") {
+        Reply::Text(t) => t,
+        _ => panic!("expected provenance text"),
+    };
+    assert!(text.contains("Mumbai") && text.contains("Source: correct my city to Mumbai"));
+}
+#[test]
+fn complexity_routing() {
+    let mut b = setup();
+    check(&mut b, "cloud on", "Cloud on.");
+    b.set_route_complexity(Some(2));
+    b.model.push("bad");
+    b.model.push("bad");
+    b.model.push("clearer text");
+    assert!(matches!(
+        b.handle(
+            "rewrite make this clearer",
+            Context {
+                online: true,
+                synthesis: true,
+                ..Default::default()
+            }
+        )
+        .unwrap(),
+        Reply::Text(t) if t == "clearer text"
+    ));
+    assert_eq!(b.model.calls.last(), Some(&Task::Cloud));
+    b.set_route_complexity(Some(10));
+    b.model.push("bad");
+    b.model.push("bad");
+    b.model.push("clearer text");
+    assert!(matches!(
+        b.handle(
+            "rewrite make this clearer",
+            Context {
+                online: true,
+                synthesis: true,
+                ..Default::default()
+            }
+        )
+        .unwrap(),
+        Reply::Text(t) if t == "clearer text"
+    ));
+    assert_eq!(b.model.calls.last(), Some(&Task::Chat));
+}
 fn ask(b: &mut TestBrain, s: &str) -> Reply {
     b.handle(s, Context::default()).unwrap()
 }

@@ -159,9 +159,32 @@ fn filler(s: &str) -> bool {
 }
 impl Store {
     pub fn analyze(&self, input: &str, c: &Config) -> Result<QueryPlan> {
-        let raw = name(input)?;
+        let mut raw = name(input)?;
         if raw.split_whitespace().count() > 64 {
             return Err(Error::TooLarge);
+        }
+        let lower_raw = raw.to_ascii_lowercase();
+        let day = c.now.div_euclid(86400) * 86400;
+        let period = if lower_raw.contains("last week") {
+            Some((day - 7 * 86400, day - 86400 + 86399))
+        } else if lower_raw.contains("next week") {
+            Some((day + 86400, day + 7 * 86400 + 86399))
+        } else if lower_raw.contains("this week") {
+            Some((day - 6 * 86400, day + 86399))
+        } else {
+            None
+        };
+        if period.is_some() {
+            raw = raw
+                .split_whitespace()
+                .filter(|w| {
+                    !matches!(
+                        w.to_ascii_lowercase().as_str(),
+                        "last" | "this" | "next" | "week"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
         }
         let mut p = QueryPlan {
             text: Some(Secret::new(input.into())),
@@ -230,6 +253,8 @@ impl Store {
                 return Err(Error::Invalid);
             }
             p.date_range = Some((start, end.saturating_add(86399)));
+        } else if let Some(range) = period {
+            p.date_range = Some(range);
         }
         let full = clean(&raw);
         for person in &c.known_people {

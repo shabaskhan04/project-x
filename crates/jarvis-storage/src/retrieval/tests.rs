@@ -1,6 +1,28 @@
 use super::*;
 use jarvis_core::{Clock, System};
 #[test]
+fn relative_week_ranges() -> Result<()> {
+    let db = Store::open(":memory:")?;
+    let day = 1_700_000_000i64.div_euclid(86400) * 86400;
+    let cfg = Config {
+        now: day + 3600,
+        ..Default::default()
+    };
+    assert_eq!(
+        db.analyze("notes from last week", &cfg)?.date_range,
+        Some((day - 7 * 86400, day - 1))
+    );
+    assert_eq!(
+        db.analyze("notes from this week", &cfg)?.date_range,
+        Some((day - 6 * 86400, day + 86399))
+    );
+    assert_eq!(
+        db.analyze("notes for next week", &cfg)?.date_range,
+        Some((day + 86400, day + 7 * 86400 + 86399))
+    );
+    Ok(())
+}
+#[test]
 fn needle() -> Result<()> {
     let db = Store::open(":memory:")?;
     db.0.execute_batch("begin")?;

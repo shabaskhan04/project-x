@@ -106,10 +106,41 @@ candidate! {
 pub(crate) struct Extractor<'a> {
     pub key: &'static str,
     pub value: &'a str,
+    pub event_time: Option<i64>,
     assisted: bool,
 }
+/// Split a trailing time phrase from a stated value. The event time is a day
+/// start in UTC; no match leaves the value unchanged.
+fn split_time(text: &str, now: i64) -> (&str, Option<i64>) {
+    let day = now.div_euclid(86400) * 86400;
+    for (suffix, ts) in [
+        (" yesterday", day - 86400),
+        (" today", day),
+        (" last week", day - 7 * 86400),
+        (" next week", day + 7 * 86400),
+    ] {
+        if text.len() > suffix.len()
+            && text.to_ascii_lowercase().ends_with(suffix)
+            && text.is_char_boundary(text.len() - suffix.len())
+        {
+            return (text[..text.len() - suffix.len()].trim(), Some(ts));
+        }
+    }
+    if let Some((head, date)) = text.rsplit_once(" on ") {
+        if !head.trim().is_empty()
+            && date
+                .parse::<jiff::civil::Date>()
+                .is_ok_and(|d| d.to_string() == date)
+        {
+            if let Ok(ts) = format!("{date}T00:00:00Z").parse::<jiff::Timestamp>() {
+                return (head.trim(), Some(ts.as_second()));
+            }
+        }
+    }
+    (text, None)
+}
 impl<'a> Extractor<'a> {
-    pub fn detect(input: &'a str) -> Option<Self> {
+    pub fn detect(input: &'a str, now: i64) -> Option<Self> {
         let lower = input.to_ascii_lowercase();
         if lower.contains('?') {
             return None;
@@ -124,9 +155,19 @@ impl<'a> Extractor<'a> {
             ("i am called ", "name", true),
         ] {
             if lower.starts_with(prefix) {
+                let raw = input[prefix.len()..].trim_end_matches('.');
+                let (value, event_time) = if assisted {
+                    (raw, None)
+                } else {
+                    split_time(raw, now)
+                };
+                if value.is_empty() {
+                    continue;
+                }
                 return Some(Self {
                     key,
-                    value: input[prefix.len()..].trim_end_matches('.'),
+                    value,
+                    event_time,
                     assisted,
                 });
             }
@@ -163,8 +204,9 @@ impl<'a> Extractor<'a> {
         };
         candidate.subject == "user"
             && candidate.key == self.key
-            && candidate.value == v
+            && candidate.value == self.value
             && candidate.ftype == if date { "date" } else { "text" }
-            && candidate.event_time.is_none()
+            && candidate.event_time == self.event_time
+            && self.assisted
     }
 }
