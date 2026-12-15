@@ -1,5 +1,16 @@
 use super::*;
 
+/// A proposed worker patch that waits for owner review.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Patch {
+    pub id: i64,
+    pub task_id: i64,
+    pub patch: String,
+    pub status: String,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+}
+
 /// One registered worker row for status views.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Worker {
@@ -173,6 +184,7 @@ impl Store {
         task_id: i64,
         status: &str,
         result: Option<&str>,
+        patch: Option<&str>,
         now: i64,
     ) -> Result<bool> {
         if task_id <= 0 || !matches!(status, "done" | "failed") {
@@ -184,6 +196,14 @@ impl Store {
                 return Err(Error::Invalid);
             }
             if self.contains_secret(r)? {
+                return Err(Error::Invalid);
+            }
+        }
+        if let Some(p) = patch {
+            if p.len() > 512 * 1024 {
+                return Err(Error::TooLarge);
+            }
+            if self.contains_secret(p)? {
                 return Err(Error::Invalid);
             }
         }
@@ -221,7 +241,51 @@ impl Store {
             "update workers set status='idle', lease_task=null, lease_expires=null, last_seen=? where id=?",
             params![now, worker_id],
         )?;
+        if status == "done" {
+            if let Some(p) = patch {
+                self.0.execute(
+                    "insert into patches(task_id,patch,status,created_at) values(?,?,'pending',?)",
+                    params![task_id, p, now],
+                )?;
+            }
+        }
         Ok(true)
+    }
+
+    /// Bounded list of proposed patches, newest first.
+    pub fn patches(&self, limit: i64) -> Result<Vec<Patch>> {
+        if !(1..=100).contains(&limit) {
+            return Err(Error::Invalid);
+        }
+        let mut stmt = self.0.prepare(
+            "select id,task_id,patch,status,created_at,decided_at from patches order by id desc limit ?",
+        )?;
+        let rows = stmt
+            .query_map([limit], |r| {
+                Ok(Patch {
+                    id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    patch: r.get(2)?,
+                    status: r.get(3)?,
+                    created_at: r.get(4)?,
+                    decided_at: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Approve or reject a pending patch. This records the owner decision only;
+    /// the gateway never applies, pushes or deploys a patch.
+    pub fn patch_decide(&mut self, id: i64, approve: bool, now: i64) -> Result<bool> {
+        if id <= 0 {
+            return Err(Error::Invalid);
+        }
+        let status = if approve { "approved" } else { "rejected" };
+        Ok(self.0.execute(
+            "update patches set status=?, decided_at=? where id=? and status='pending'",
+            params![status, now, id],
+        )? == 1)
     }
 
     /// Mark workers offline when their heartbeat is older than `max_age`.

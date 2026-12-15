@@ -79,6 +79,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/workers/heartbeat", "worker"),
     ("POST", "/v1/workers/lease", "worker"),
     ("POST", "/v1/workers/complete", "worker"),
+    ("GET", "/v1/patches", "tasks"),
+    ("POST", "/v1/patches/decide", "tasks"),
     ("GET", "/v1/decisions", "memory:read"),
     ("POST", "/v1/decisions", "memory:write"),
     ("GET", "/v1/conflicts", "memory:read"),
@@ -117,6 +119,7 @@ pub fn schema() -> String {
                 ("POST", "/v1/context/packet") => &["query", "provider"],
                 ("POST", "/v1/brief") => &["action"],
                 ("POST", "/v1/tasks/{id}/checkpoint") => &["checkpoint"],
+                ("POST", "/v1/patches/decide") => &["id", "action"],
                 (_, "/v1/vault/get") => &["label", "pin", "confirm"],
                 (_, "/v1/vault/item") => &["label", "value"],
                 ("PUT", _) => &["value"],
@@ -690,6 +693,23 @@ impl Gateway {
         }
     }
 }
+/// Fail closed: a coding job may only name a repository under an owner-listed
+/// path in JARVIS_WORKER_REPOS (comma separated absolute paths).
+fn worker_repo_allowed(repo: &str) -> bool {
+    if !repo.starts_with('/') || repo.contains('\0') {
+        return false;
+    }
+    let Ok(list) = std::env::var("JARVIS_WORKER_REPOS") else {
+        return false;
+    };
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .any(|allowed| {
+            let allowed = allowed.trim_end_matches('/');
+            repo == allowed || repo.starts_with(&format!("{allowed}/"))
+        })
+}
 /// Exponential backoff in seconds: 60, 120, 240, 480, 960, 1920.
 fn retry_backoff(retries: i64) -> i64 {
     60 * (1i64 << retries.clamp(0, 5))
@@ -989,6 +1009,14 @@ impl Gateway {
                     if !job.is_object() || job.to_string().len() > 4096 {
                         return Err(BAD);
                     }
+                    let repo = job["repo"].as_str().ok_or(BAD)?;
+                    if !worker_repo_allowed(repo) {
+                        return Err(DENY);
+                    }
+                    let task_text = job["task"].as_str().ok_or(BAD)?;
+                    if task_text.trim().is_empty() || task_text.len() > 4000 {
+                        return Err(BAD);
+                    }
                     safe(&job.to_string())?;
                     (Some(json!({"job":job}).to_string()), true)
                 } else if kind == "brief" {
@@ -1179,7 +1207,36 @@ impl Gateway {
                 if let Some(r) = result {
                     safe(r)?;
                 }
-                if store(self.db.worker_complete(name, id, status, result, ts))? {
+                let patch = v["patch"].as_str();
+                if let Some(p) = patch {
+                    safe(p)?;
+                }
+                if store(self.db.worker_complete(name, id, status, result, patch, ts))? {
+                    Ok(done)
+                } else {
+                    Err(CONFLICT)
+                }
+            }
+            ("GET", "/v1/patches") => {
+                let rows = store(self.db.patches(20))?;
+                let items: Vec<Value> = rows
+                    .into_iter()
+                    .map(|p| {
+                        json!({"id":p.id,"task_id":p.task_id,"status":p.status,
+                               "created_at":p.created_at,"decided_at":p.decided_at,"patch":p.patch})
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", "/v1/patches/decide") => {
+                let id = v["id"].as_i64().ok_or(BAD)?;
+                let action = v["action"].as_str().ok_or(BAD)?;
+                let approve = match action {
+                    "approve" => true,
+                    "reject" => false,
+                    _ => return Err(BAD),
+                };
+                if store(self.db.patch_decide(id, approve, ts))? {
                     Ok(done)
                 } else {
                     Err(CONFLICT)

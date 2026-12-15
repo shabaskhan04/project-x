@@ -548,3 +548,20 @@ Implemented:
 New test: `worker_lease_heartbeat_failover_and_complete` (storage).
 
 Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Worker repository allowlist and patch review · 2026-12-15
+
+Implemented:
+- Migration 010: `patches` table (pending, approved, rejected). User version is
+  now 10.
+- Coding task creation checks the job `repo` against `JARVIS_WORKER_REPOS`
+  (comma-separated absolute paths). If the variable is unset, coding tasks are
+  refused (fail closed).
+- `Store::patches` and `Store::patch_decide`; `worker_complete` now accepts an
+  optional patch (up to 512 KiB, vault-checked) and stores it as pending.
+- Gateway routes `GET /v1/patches` and `POST /v1/patches/decide` with scope
+  `tasks`. Approval records the owner decision only; nothing is applied,
+  pushed or deployed.
+- OpenAPI regenerated; docs/MASTER_CHECKLIST.md updated.
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).

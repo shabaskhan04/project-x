@@ -39,7 +39,7 @@ mod workers;
 pub use archive::MAX_ARCHIVE;
 pub use decisions::Decision;
 pub use tasks::{Task, STATES as TASK_STATES};
-pub use workers::Worker;
+pub use workers::{Patch, Worker};
 #[cfg(test)]
 mod tests;
 
@@ -139,6 +139,7 @@ fn add_task_enhancements(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE INDEX IF NOT EXISTS tasks_priority ON tasks(priority)")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS tasks_next_retry ON tasks(next_retry_at)")?;
     tx.execute_batch(include_str!("009.sql"))?;
+    tx.execute_batch(include_str!("010.sql"))?;
     Ok(())
 }
 
@@ -159,8 +160,8 @@ fn add_task_payload(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 fn migrate(c: &mut Connection) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))? {
-        9 => return Ok(()),
-        8 | 7 => {
+        10 => return Ok(()),
+        7..=9 => {
             add_task_enhancements(&tx)?;
             tx.commit()?;
             return Ok(());

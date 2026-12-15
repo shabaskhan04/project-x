@@ -91,8 +91,8 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | F4 | Safe worker failover | Done (host) | worker_release_expired requeues expired leases | worker_lease_heartbeat_failover_and_complete |
 | F5 | CPU/RAM/disk/time limits | Done (host) | tools/worker/ | test_worker.py |
 | F6 | Network isolation by default | Done (host) | tools/worker/ | test_worker.py |
-| F7 | Repository allowlists | Open | - | - |
-| F8 | Patch review and approval | Open | - | - |
+| F7 | Repository allowlists | Done (host) | crates/jarvis-gateway/src/lib.rs (worker_repo_allowed, JARVIS_WORKER_REPOS) | cargo test workspace |
+| F8 | Patch review and approval | Done (host) | migration 010 patches, patches/patch_decide, GET /v1/patches, POST /v1/patches/decide | worker_lease_heartbeat_failover_and_complete |
 | F9 | No automatic pushes or deployments | Done (host) | tools/worker/README.md | - |
 
 ## Milestone G: Dashboard as real control center
