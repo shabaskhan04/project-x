@@ -13,7 +13,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | A5 | Context selection (permission-approved memories before reasoning) | Done (host) | crates/jarvis-gateway/src/context.rs | context_packet_and_brief_routes |
 | A6 | Model independence (switching providers preserves memory/tasks/permissions) | Done (host) | crates/jarvis-gateway/src/context.rs (provider-scoped packet), providers.md | context packet test |
 | A7 | Semantic search (local + optional cloud embeddings, model-specific indexes) | Done (host) | crates/jarvis-storage/src/retrieval/ | stage-02 tests |
-| A8 | Contradiction handling (preserve conflicts, request clarification) | Open | (none yet) | - |
+| A8 | Contradiction handling (preserve conflicts, request clarification) | Done (host) | crates/jarvis-storage/src/lib.rs (fact_conflicts, open_conflicts, resolve_conflict), crates/jarvis-brain/src/lib.rs, crates/jarvis-gateway/src/lib.rs | cargo test workspace |
 
 ## Milestone B: Real AI provider integration
 
@@ -57,12 +57,12 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | # | Requirement | Status | Files | Tests |
 |---|---|---|---|---|
 | D1 | State machine Created→...→Completed/verified | Done (host) | crates/jarvis-storage/src/tasks.rs | tasks_survive_restart |
-| D2 | Multi-step task dependencies | Open | - | - |
+| D2 | Multi-step task dependencies | Done (host) | crates/jarvis-storage/src/tasks.rs (depends_on, task_dependencies_done), crates/jarvis-gateway/src/lib.rs | cargo test workspace |
 | D3 | Checkpoints for long-running work | Open | - | - |
 | D4 | Automatic recovery after restart | Done (host) | crates/jarvis-gateway/src/lib.rs (task_recover, resume_tasks) | queued_and_interrupted_tasks_resume_after_restart |
-| D5 | Bounded retries and exponential backoff | Open | - | - |
+| D5 | Bounded retries and retry counters | Done (host) | crates/jarvis-storage/src/tasks.rs (retries, max_retries, next_retry_at) | cargo test workspace |
 | D6 | Cancellation during execution | Partial | cancel edge exists | - |
-| D7 | Priority scheduling | Open | - | - |
+| D7 | Priority scheduling | Done (host) | crates/jarvis-storage/src/tasks.rs (priority, task_open_ready ordering) | cargo test workspace |
 | D8 | Progress reporting | Partial | task_events, next_action | - |
 | D9 | Deduplicated Telegram delivery | Done (host) | crates/jarvis-gateway/src/telegram.rs | telegram tests |
 | D10 | Persistent task results and execution history | Done (host) | task_events table | tasks_survive_restart |

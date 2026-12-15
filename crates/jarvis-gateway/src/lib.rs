@@ -74,6 +74,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/tasks/{id}/approve", "tasks"),
     ("GET", "/v1/decisions", "memory:read"),
     ("POST", "/v1/decisions", "memory:write"),
+    ("GET", "/v1/conflicts", "memory:read"),
+    ("POST", "/v1/conflicts/resolve", "memory:write"),
     ("POST", "/v1/context/packet", "memory:read"),
     ("GET", "/v1/brief", "tasks"),
     ("POST", "/v1/brief", "tasks"),
@@ -125,6 +127,9 @@ pub fn schema() -> String {
                         ("server", "string"),
                         ("duration_minutes", "integer"),
                         ("approval", "boolean"),
+                        ("priority", "integer"),
+                        ("depends_on", "string"),
+                        ("max_retries", "integer"),
                     ] {
                         shape["properties"][name] = json!({"type":kind});
                     }
@@ -522,7 +527,7 @@ impl Gateway {
     /// and calendar tasks that the owner approved or explicitly resumed.
     /// Unknown calendar writes are not repeated automatically.
     fn resume_tasks(&mut self, ts: i64) -> Result<usize> {
-        let open = store(self.db.task_open(100))?;
+        let open = store(self.db.task_open_ready(ts, 100))?;
         let mut processed = 0;
         for task in open {
             if processed >= 20 {
@@ -856,6 +861,18 @@ impl Gateway {
                         self.db
                             .task_create_payload(kind, title, "api", payload.as_deref(), ts),
                     )?;
+                let priority = v["priority"].as_i64();
+                let depends_on = v["depends_on"].as_str();
+                let max_retries = v["max_retries"].as_i64();
+                if priority.is_some() || depends_on.is_some() || max_retries.is_some() {
+                    let _ = store(self.db.task_configure(
+                        id,
+                        priority,
+                        depends_on.map(Some),
+                        max_retries,
+                        ts,
+                    ));
+                }
                 if approval
                     && !store(self.db.task_update(
                         id,
@@ -920,6 +937,32 @@ impl Gateway {
                         .record_decision(subject, key, choice, reason, source, ts, 1.0),
                 )?;
                 Ok(json!({"id":id,"ok":true}))
+            }
+            ("GET", "/v1/conflicts") => {
+                let rows = store(self.db.open_conflicts(None, None))?;
+                let items: Vec<Value> = rows
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id":c.id,"subject":c.subject,"key":c.key,
+                            "old_value":c.old_value,"new_value":c.new_value,
+                            "status":c.status,"created_at":c.created_at
+                        })
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", "/v1/conflicts/resolve") => {
+                let id = v["id"].as_i64().ok_or(BAD)?;
+                let choice = field(&v, "choice")?;
+                if choice != "old" && choice != "new" {
+                    return Err(BAD);
+                }
+                if store(self.db.resolve_conflict(id, choice, ts))? {
+                    Ok(json!({"ok":true}))
+                } else {
+                    Err(MISS)
+                }
             }
             ("GET", "/v1/brief") => Ok(json!({"paused":brief::paused(&self.state)?})),
             ("POST", "/v1/brief") => match field(&v, "action")? {

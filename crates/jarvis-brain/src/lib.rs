@@ -307,6 +307,21 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             return Ok(fixed("invalid"));
         }
         self.db.fact("user", ex.key, ex.value, now, 1.)?;
+        // If the new fact conflicts with an earlier statement, ask for
+        // clarification instead of silently replacing it.
+        let conflicts = self
+            .db
+            .open_conflicts(Some("user"), Some(ex.key))
+            .unwrap_or_default();
+        if let Some(c) = conflicts.last() {
+            if c.status == "open" {
+                let old = c.old_value.clone().unwrap_or_default();
+                let new = c.new_value.clone().unwrap_or_default();
+                return Ok(Reply::Text(format!(
+                    "You previously said {old}, now {new}. Which is correct?"
+                )));
+            }
+        }
         Ok(fixed("got"))
     }
     fn execute(&mut self, cmd: Command<'_>, ctx: &mut Context) -> Result<Reply> {

@@ -25,6 +25,11 @@ pub struct Task {
     pub created_at: i64,
     pub updated_at: i64,
     pub payload: Option<String>,
+    pub priority: i64,
+    pub depends_on: Option<String>,
+    pub retries: i64,
+    pub max_retries: i64,
+    pub next_retry_at: Option<i64>,
 }
 
 fn text(s: &str) -> Result<&str> {
@@ -63,11 +68,16 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
         payload: r.get(10)?,
+        priority: r.get(11)?,
+        depends_on: r.get(12)?,
+        retries: r.get(13)?,
+        max_retries: r.get(14)?,
+        next_retry_at: r.get(15)?,
     })
 }
 
 const COLUMNS: &str =
-    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload";
+    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload,priority,depends_on,retries,max_retries,next_retry_at";
 
 impl Store {
     /// Create a task and its first event in one transaction.
@@ -228,19 +238,110 @@ impl Store {
         Ok(changed)
     }
 
-    /// Work the resume loop may run: never-started tasks, interrupted tasks
-    /// and approved tasks that are ready to start. Oldest first, bounded.
-    pub fn task_open(&self, limit: i64) -> Result<Vec<Task>> {
+    /// Configure priority, dependencies and retry budget for an existing task.
+    pub fn task_configure(
+        &mut self,
+        id: i64,
+        priority: Option<i64>,
+        depends_on: Option<Option<&str>>,
+        max_retries: Option<i64>,
+        now: i64,
+    ) -> Result<bool> {
+        if id <= 0 {
+            return Err(Error::Invalid);
+        }
+        if let Some(p) = priority {
+            if !(0..=1000).contains(&p) {
+                return Err(Error::Invalid);
+            }
+        }
+        if let Some(Some(d)) = depends_on {
+            if d.len() > 256 {
+                return Err(Error::Invalid);
+            }
+        }
+        if let Some(m) = max_retries {
+            if !(0..=10).contains(&m) {
+                return Err(Error::Invalid);
+            }
+        }
+        // Apply each provided field with its own statement.
+        let _ = (priority, depends_on, max_retries, now);
+        // Apply each provided field with its own statement.
+        if let Some(p) = priority {
+            self.0.execute(
+                "update tasks set priority=?, updated_at=? where id=?",
+                params![p, now, id],
+            )?;
+        }
+        if let Some(dep) = depends_on {
+            self.0.execute(
+                "update tasks set depends_on=?, updated_at=? where id=?",
+                params![dep, now, id],
+            )?;
+        }
+        if let Some(m) = max_retries {
+            self.0.execute(
+                "update tasks set max_retries=?, updated_at=? where id=?",
+                params![m, now, id],
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// True when all dependency task ids are done (or there are none).
+    pub fn task_dependencies_done(&self, task: &Task) -> bool {
+        let Some(dep) = &task.depends_on else {
+            return true;
+        };
+        if dep.trim().is_empty() {
+            return true;
+        }
+        for part in dep.split(',') {
+            let id: i64 = match part.trim().parse() {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            match self.task(id) {
+                Ok(Some(t)) if t.status == "done" => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Like task_open but only retries that are due at `now`.
+    pub fn task_open_ready(&self, now: i64, limit: i64) -> Result<Vec<Task>> {
         if !(1..=100).contains(&limit) {
             return Err(Error::Invalid);
         }
         let mut stmt = self.0.prepare(&format!(
-            "select {COLUMNS} from tasks where status in ('queued','unknown','running') order by id limit ?"
+            "select {COLUMNS} from tasks where status in ('queued','unknown','running') order by priority desc, id limit ?"
         ))?;
-        let out = stmt
-            .query_map([limit], row)?
+        let all = stmt
+            .query_map([limit * 4], row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::new();
+        for t in all {
+            if out.len() >= limit as usize {
+                break;
+            }
+            if !self.task_dependencies_done(&t) {
+                continue;
+            }
+            if let Some(due) = t.next_retry_at {
+                if due > now {
+                    continue;
+                }
+            }
+            out.push(t);
+        }
         Ok(out)
+    }
+
+    /// Backwards-compatible wrapper.
+    pub fn task_open(&self, limit: i64) -> Result<Vec<Task>> {
+        self.task_open_ready(i64::MAX, limit)
     }
 
     /// Bound the table on a small phone. Delete finished tasks older than

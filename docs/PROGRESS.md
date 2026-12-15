@@ -475,3 +475,19 @@ Reviewed 4cd5cb8 across all seven requested areas in docs/security-review-curren
 ### GitHub documentation — 2026-12-14
 
 Replaced the build-kit README and added [the connection and flow guide](how-it-works.md). Verified gateway status and doctor in a temporary private directory on Linux using an ephemeral loopback port. scripts/check.sh passed with loopback access, including the canary. The Stage 16 soak was active at review. Check its final result and the outstanding Android, delivery, quantisation and reproducibility checks before sign-off. No runtime changes.
+
+## Contradiction handling and task engine enhancements · 2026-12-15
+
+Implemented:
+- Migration 006: `fact_conflicts` table with open/resolved status.
+- `Store::open_conflicts`, `Store::resolve_conflict`; `Store::fact` now records a
+  conflict when a new value differs from the live fact.
+- Brain `save_fact` asks for clarification when a conflict is open.
+- Gateway routes `GET /v1/conflicts` and `POST /v1/conflicts/resolve`.
+- Migration 007: task columns priority, depends_on, retries, max_retries,
+  next_retry_at with conditional ALTER (idempotent).
+- `Store::task_configure`, `Store::task_dependencies_done`,
+  `Store::task_open_ready` (priority ordering, dependency gating, retry gating).
+- Gateway `POST /v1/tasks` accepts priority, depends_on, max_retries.
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).

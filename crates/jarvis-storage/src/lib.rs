@@ -56,6 +56,18 @@ impl From<rusqlite::Error> for Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 pub struct Store(Connection);
+/// A recorded contradiction between two versions of the same fact.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FactConflict {
+    pub id: i64,
+    pub subject: String,
+    pub key: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+    pub status: String,
+    pub created_at: i64,
+}
+
 pub enum Message<'a> {
     Plain(&'a str),
     Sensitive,
@@ -92,6 +104,41 @@ const TRACKED: &[&str] = &[
     "pack_entries",
 ];
 
+fn add_task_enhancements(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    for (col, ddl) in [
+        (
+            "priority",
+            "ALTER TABLE tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
+        ),
+        ("depends_on", "ALTER TABLE tasks ADD COLUMN depends_on TEXT"),
+        (
+            "retries",
+            "ALTER TABLE tasks ADD COLUMN retries INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "max_retries",
+            "ALTER TABLE tasks ADD COLUMN max_retries INTEGER NOT NULL DEFAULT 3",
+        ),
+        (
+            "next_retry_at",
+            "ALTER TABLE tasks ADD COLUMN next_retry_at INTEGER",
+        ),
+    ] {
+        let exists: bool = tx.query_row(
+            "select exists(select 1 from pragma_table_info('tasks') where name=?1)",
+            [col],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch(ddl)?;
+        }
+    }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS tasks_priority ON tasks(priority)")?;
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS tasks_next_retry ON tasks(next_retry_at)")?;
+    tx.execute_batch("pragma user_version=7")?;
+    Ok(())
+}
+
 fn add_task_payload(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     let exists: bool = tx.query_row(
         "select exists(select 1 from pragma_table_info('tasks') where name='payload')",
@@ -109,15 +156,30 @@ fn add_task_payload(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 fn migrate(c: &mut Connection) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))? {
-        5 => return Ok(()),
+        7 => return Ok(()),
+        6 => {
+            add_task_enhancements(&tx)?;
+            tx.commit()?;
+            return Ok(());
+        }
+        5 => {
+            tx.execute_batch(include_str!("006.sql"))?;
+            add_task_enhancements(&tx)?;
+            tx.commit()?;
+            return Ok(());
+        }
         4 => {
             tx.execute_batch(include_str!("005.sql"))?;
+            tx.execute_batch(include_str!("006.sql"))?;
+            add_task_enhancements(&tx)?;
             tx.commit()?;
             return Ok(());
         }
         3 => {
             add_task_payload(&tx)?;
             tx.execute_batch(include_str!("005.sql"))?;
+            tx.execute_batch(include_str!("006.sql"))?;
+            add_task_enhancements(&tx)?;
             tx.commit()?;
             return Ok(());
         }
@@ -125,6 +187,8 @@ fn migrate(c: &mut Connection) -> Result<()> {
             tx.execute_batch(include_str!("003.sql"))?;
             add_task_payload(&tx)?;
             tx.execute_batch(include_str!("005.sql"))?;
+            tx.execute_batch(include_str!("006.sql"))?;
+            add_task_enhancements(&tx)?;
             tx.commit()?;
             return Ok(());
         }
@@ -133,6 +197,8 @@ fn migrate(c: &mut Connection) -> Result<()> {
             tx.execute_batch(include_str!("003.sql"))?;
             add_task_payload(&tx)?;
             tx.execute_batch(include_str!("005.sql"))?;
+            tx.execute_batch(include_str!("006.sql"))?;
+            add_task_enhancements(&tx)?;
             tx.commit()?;
             return Ok(());
         }
@@ -181,6 +247,8 @@ fn migrate(c: &mut Connection) -> Result<()> {
     tx.execute_batch(include_str!("003.sql"))?;
     add_task_payload(&tx)?;
     tx.execute_batch(include_str!("005.sql"))?;
+    tx.execute_batch(include_str!("006.sql"))?;
+    add_task_enhancements(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -232,10 +300,22 @@ impl Store {
         }
         let subject = self.canonical("subject", subject)?;
         let key = self.canonical("key", key)?;
+        // Detect a conflict: a live fact with the same subject/key but a
+        // different value. The old fact id is captured before the write so the
+        // conflict row can link both versions.
+        let old: Option<(i64, String)> = self
+            .0
+            .query_row(
+                "select id,value from facts where subject=? and key=? and deleted=0 and superseded_by is null",
+                params![subject, key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let live = "subject=?1 and key=?2 and deleted=0 and superseded_by is null";
+        let conflict = old.as_ref().map(|(id, v)| (id, v != value));
         if tx.execute(
             &format!("update facts set learned_at=?4,confidence=?5 where {live} and value=?3"),
             params![subject, key, value, time, confidence],
@@ -247,6 +327,13 @@ impl Store {
                 "insert into facts(subject,key,value,learned_at,confidence) values(?,?,?,?,?)",
                 params![subject, key, value, time, confidence],
             )?;
+            let new_id = tx.last_insert_rowid();
+            if let Some((old_id, true)) = conflict {
+                tx.execute(
+                    "insert into fact_conflicts(subject,key,old_fact,new_fact,status,created_at) values(?,?,?,?, 'open', ?)",
+                    params![subject, key, old_id, new_id, time],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -437,6 +524,94 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// Open (unresolved) contradictions for a subject/key, or all if None.
+    pub fn open_conflicts(
+        &self,
+        subject: Option<&str>,
+        key: Option<&str>,
+    ) -> Result<Vec<FactConflict>> {
+        // Fetch all open conflicts then filter in Rust.
+        let mut stmt = self.0.prepare(
+            "select fc.id, fc.subject, fc.key, f1.value, f2.value, fc.status, fc.created_at \
+             from fact_conflicts fc \
+             left join facts f1 on f1.id=fc.old_fact \
+             left join facts f2 on f2.id=fc.new_fact \
+             where fc.status='open' order by fc.id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(FactConflict {
+                    id: r.get(0)?,
+                    subject: r.get(1)?,
+                    key: r.get(2)?,
+                    old_value: r.get(3)?,
+                    new_value: r.get(4)?,
+                    status: r.get(5)?,
+                    created_at: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let out = rows
+            .into_iter()
+            .filter(|c| {
+                subject.is_none_or(|s| c.subject == s) && key.is_none_or(|k| c.key == k)
+            })
+            .collect();
+        Ok(out)
+    }
+
+    /// Resolve a contradiction by choosing 'old' or 'new'. The chosen fact
+    /// stays live; the other is superseded. Marks the conflict resolved.
+    pub fn resolve_conflict(&mut self, id: i64, choice: &str, now: i64) -> Result<bool> {
+        if id <= 0 || (choice != "old" && choice != "new") {
+            return Err(Error::Invalid);
+        }
+        let conflict = self
+            .0
+            .query_row(
+                "select subject,key,old_fact,new_fact,status from fact_conflicts where id=?",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((subject, key, old_fact, new_fact, status)) = conflict else {
+            return Ok(false);
+        };
+        if status != "open" {
+            return Ok(false);
+        }
+        let (keep, drop) = if choice == "old" {
+            (old_fact, new_fact)
+        } else {
+            (new_fact, old_fact)
+        };
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Supersede the dropped fact if it is still live.
+        if let Some(drop_id) = drop {
+            tx.execute(
+                "update facts set superseded_by=? where id=? and superseded_by is null",
+                params![keep.unwrap_or(drop_id), drop_id],
+            )?;
+        }
+        tx.execute(
+            "update fact_conflicts set status='resolved', resolved_choice=?, resolved_at=? where id=?",
+            params![choice, now, id],
+        )?;
+        tx.commit()?;
+        let _ = (subject, key);
+        Ok(true)
+    }
+
     pub fn forget_fact(&mut self, subject: &str, key: &str) -> Result<()> {
         let s = self.canonical("subject", subject)?;
         let k = self.canonical("key", key)?;
