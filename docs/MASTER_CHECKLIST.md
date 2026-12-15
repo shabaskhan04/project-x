@@ -85,10 +85,10 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 
 | # | Requirement | Status | Files | Tests |
 |---|---|---|---|---|
-| F1 | Authenticated worker communication | Partial | tools/worker/ | - |
-| F2 | Worker registration and health checks | Open | - | - |
-| F3 | Job leasing and duplicate prevention | Partial | tools/worker/ | - |
-| F4 | Safe worker failover | Open | - | - |
+| F1 | Authenticated worker communication | Done (host) | crates/jarvis-gateway/src/lib.rs (/v1/workers/*, scope `worker`), crates/jarvis-storage/src/workers.rs | cargo test workspace |
+| F2 | Worker registration and health checks | Done (host) | worker_register, worker_heartbeat, worker_expire, GET /v1/workers | cargo test workspace |
+| F3 | Job leasing and duplicate prevention | Done (host) | worker_lease, worker_leases table, busy-worker check | worker_lease_heartbeat_failover_and_complete |
+| F4 | Safe worker failover | Done (host) | worker_release_expired requeues expired leases | worker_lease_heartbeat_failover_and_complete |
 | F5 | CPU/RAM/disk/time limits | Done (host) | tools/worker/ | test_worker.py |
 | F6 | Network isolation by default | Done (host) | tools/worker/ | test_worker.py |
 | F7 | Repository allowlists | Open | - | - |

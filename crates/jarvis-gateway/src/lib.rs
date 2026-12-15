@@ -74,6 +74,11 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/tasks/{id}/cancel", "tasks"),
     ("POST", "/v1/tasks/{id}/resume", "tasks"),
     ("POST", "/v1/tasks/{id}/approve", "tasks"),
+    ("GET", "/v1/workers", "status"),
+    ("POST", "/v1/workers/register", "worker"),
+    ("POST", "/v1/workers/heartbeat", "worker"),
+    ("POST", "/v1/workers/lease", "worker"),
+    ("POST", "/v1/workers/complete", "worker"),
     ("GET", "/v1/decisions", "memory:read"),
     ("POST", "/v1/decisions", "memory:write"),
     ("GET", "/v1/conflicts", "memory:read"),
@@ -186,7 +191,7 @@ fn task_json(t: &jarvis_storage::Task) -> Value {
         "approvals":t.approvals,"created_at":t.created_at,"updated_at":t.updated_at,
         "priority":t.priority,"depends_on":t.depends_on,"retries":t.retries,
         "max_retries":t.max_retries,"next_retry_at":t.next_retry_at,
-        "checkpoint":t.checkpoint
+        "checkpoint":t.checkpoint,"payload":t.payload
     })
 }
 struct CalendarSpec {
@@ -979,6 +984,13 @@ impl Gateway {
                     .to_string();
                     // Calendar writes always wait for the owner; availability is a read.
                     (Some(payload), action != "availability")
+                } else if kind == "coding" {
+                    let job = v.get("job").cloned().ok_or(BAD)?;
+                    if !job.is_object() || job.to_string().len() > 4096 {
+                        return Err(BAD);
+                    }
+                    safe(&job.to_string())?;
+                    (Some(json!({"job":job}).to_string()), true)
                 } else if kind == "brief" {
                     (brief::payload_from(&v)?, false)
                 } else {
@@ -1124,6 +1136,54 @@ impl Gateway {
                 let rows = store(self.db.tasks(20))?;
                 let items: Vec<Value> = rows.iter().map(task_json).collect();
                 Ok(json!({"items":items}))
+            }
+            ("GET", "/v1/workers") => {
+                let rows = store(self.db.workers())?;
+                let items: Vec<Value> = rows
+                    .into_iter()
+                    .map(|w| {
+                        json!({"id":w.id,"name":w.name,"status":w.status,"last_seen":w.last_seen,"lease_task":w.lease_task})
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", "/v1/workers/register") => {
+                let name = field(&v, "name")?;
+                let id = store(self.db.worker_register(name, ts))?;
+                Ok(json!({"id":id,"ok":true}))
+            }
+            ("POST", "/v1/workers/heartbeat") => {
+                let name = field(&v, "name")?;
+                if !store(self.db.worker_heartbeat(name, ts))? {
+                    return Err(MISS);
+                }
+                Ok(done)
+            }
+            ("POST", "/v1/workers/lease") => {
+                let name = field(&v, "name")?;
+                let seconds = v["lease_seconds"].as_i64().unwrap_or(60);
+                let task = store(self.db.worker_lease(name, ts, seconds))?;
+                Ok(match task {
+                    Some(t) => json!({"task":task_json(&t)}),
+                    None => json!({"task":null}),
+                })
+            }
+            ("POST", "/v1/workers/complete") => {
+                let name = field(&v, "name")?;
+                let id = v["task_id"].as_i64().ok_or(BAD)?;
+                let status = v["status"].as_str().ok_or(BAD)?;
+                if !matches!(status, "done" | "failed") {
+                    return Err(BAD);
+                }
+                let result = v["result"].as_str();
+                if let Some(r) = result {
+                    safe(r)?;
+                }
+                if store(self.db.worker_complete(name, id, status, result, ts))? {
+                    Ok(done)
+                } else {
+                    Err(CONFLICT)
+                }
             }
             (_, _) if task.is_some() => {
                 let (id, action) = task.ok_or(BAD)?;

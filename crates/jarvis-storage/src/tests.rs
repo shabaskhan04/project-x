@@ -200,7 +200,7 @@ fn migration_and_private_snapshot() -> Result<()> {
     let mut db = memory();
     let schema = count(&db, "pragma schema_version");
     migrate(&mut db.0)?;
-    assert_eq!(count(&db, "pragma user_version"), 8);
+    assert_eq!(count(&db, "pragma user_version"), 9);
     assert_eq!(count(&db, "pragma schema_version"), schema);
     assert_eq!(count(&db, "pragma foreign_keys"), 1);
     assert_eq!(count(&db, "pragma cache_size"), -4096);
@@ -360,7 +360,7 @@ fn task_payload_migrates_from_version_three() -> Result<()> {
         s.0.execute_batch("alter table tasks drop column payload; pragma user_version=3;")?;
     }
     let s = Store::open(p)?;
-    assert_eq!(count(&s, "pragma user_version"), 8);
+    assert_eq!(count(&s, "pragma user_version"), 9);
     let t = s.task(1)?.unwrap();
     assert_eq!(
         (t.title.as_str(), t.result.as_deref(), t.payload),
@@ -439,5 +439,31 @@ fn task_dependencies_priority_and_retry_backoff() -> Result<()> {
     s.task_update(child, "running", None, None, 70)?;
     s.task_update(child, "failed", None, None, 71)?;
     assert!(!s.task_retry(child, 72, 500)?);
+    Ok(())
+}
+
+#[test]
+fn worker_lease_heartbeat_failover_and_complete() -> Result<()> {
+    let mut s = memory();
+    let wid = s.worker_register("w1", 10)?;
+    assert!(wid > 0);
+    assert!(s.worker_heartbeat("w1", 11)?);
+    assert!(!s.worker_heartbeat("nobody", 11)?);
+    let task = s.task_create("coding", "fix bug", "api", 1)?;
+    let leased = s.worker_lease("w1", 12, 30)?.unwrap();
+    assert_eq!(leased.id, task);
+    assert_eq!(leased.status, "running");
+    // A busy worker cannot take a second task.
+    assert!(s.worker_lease("w1", 13, 30)?.is_none());
+    assert!(s.worker_complete("w1", task, "done", Some("patched"), 14)?);
+    assert_eq!(s.task(task)?.unwrap().status, "done");
+    // An expired lease is requeued and can be taken by another worker.
+    let task2 = s.task_create("coding", "fix two", "api", 2)?;
+    s.worker_register("w2", 15)?;
+    assert_eq!(s.worker_lease("w1", 20, 10)?.unwrap().id, task2);
+    let l2 = s.worker_lease("w2", 31, 30)?.unwrap();
+    assert_eq!(l2.id, task2);
+    assert!(!s.worker_complete("w1", task2, "done", None, 32)?);
+    assert_eq!(s.worker_expire(100, 10)?, 1);
     Ok(())
 }

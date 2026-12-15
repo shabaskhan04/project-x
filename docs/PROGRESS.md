@@ -529,3 +529,22 @@ Implemented:
 New test: `brief_evening_and_conflict_lines` (gateway).
 
 Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Coding worker protocol (registration, leasing, failover) · 2026-12-15
+
+Implemented:
+- Migration 009: `workers` and `worker_leases` tables. User version is now 9.
+- `crates/jarvis-storage/src/workers.rs`: `worker_register`, `worker_heartbeat`,
+  `worker_expire`, `workers`, `worker_release_expired`, `worker_lease` and
+  `worker_complete`.
+- Leases expire. An expired lease requeues the coding task so another worker can
+  run it (workers never push or deploy). A busy worker cannot take a second task.
+- Gateway routes under scope `worker`: `POST /v1/workers/register`,
+  `/heartbeat`, `/lease`, `/complete`. `GET /v1/workers` uses scope `status`.
+- `POST /v1/tasks` accepts `kind=coding` with a bounded `job` object and
+  requires owner approval. Task JSON now includes `payload` for the worker.
+- OpenAPI regenerated; docs/MASTER_CHECKLIST.md updated.
+
+New test: `worker_lease_heartbeat_failover_and_complete` (storage).
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
