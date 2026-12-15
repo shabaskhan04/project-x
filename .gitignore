@@ -1,6 +1,7 @@
 /target
 /dist
 project-x-complete.tar.gz
+/project-x.zip
 /.session
 *.gguf
 *.safetensors

@@ -89,6 +89,27 @@ offline, app MCP, upgrade, rollback and the 24-hour soak. They are listed in
 
 ## Quick start on Linux
 
+### One command
+
+```bash
+bash xcore.sh
+```
+
+The script asks for a Groq API key (hidden input; press Enter to skip cloud),
+builds the gateway, saves private settings in `~/.local/share/project-x/env.sh`,
+starts the gateway in the background and installs the `xcore` command. Open a
+new terminal and run `xcore` to chat. Type `/exit` to leave the chat.
+
+- `xcore stop` stops the background gateway.
+- `xcore restart` applies changes to `env.sh`.
+- `xcore setup` changes the key or turns cloud on or off.
+- `xcore status`, `xcore chat "hello"` and other CLI commands also work.
+
+With a key, cloud is on by default and unanswered questions go to Groq. Vault
+values never leave the machine. Without a key, X stays offline.
+
+### Manual start
+
 Use stable Rust, Cargo and a C toolchain. No phone and no model weights are
 needed for this check.
 

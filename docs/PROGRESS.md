@@ -5,6 +5,14 @@ Stage 16 packaging and host checks implemented. Release sign-off pending the lon
 
 Implemented on the host and covered by tests:
 
+- **Linux one-command launcher.** `xcore.sh` asks for a Groq API key with
+  hidden input, builds the gateway, writes private settings to
+  `~/.local/share/project-x/env.sh` (mode 600), starts the gateway in the
+  background, installs the `xcore` command and opens a small terminal chat.
+  With a key it turns cloud on with policy `always`, probe URLs and limits.
+  Without a key it stays offline. Host test passed for setup, chat, stop and
+  start with a fake cloud key; no live Groq call was made.
+
 - **Provider-scoped context packet.** `POST /v1/context/packet` takes `query`
   and `provider` (`local`, `openai`, `anthropic`, `groq`, `xai`, `cerebras`).
   It returns confirmed facts and separate unconfirmed search records with source

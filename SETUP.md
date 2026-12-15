@@ -19,6 +19,39 @@ names and CLI commands stay `jarvis` for compatibility.
 
 ## Part A: Linux
 
+### A0. One-command start
+
+If you only want to use X on Linux, run this from the repository root:
+
+```bash
+bash xcore.sh
+```
+
+It asks for a Groq API key first. Input is hidden. Press Enter to skip cloud.
+If Rust is missing, it offers to run the Linux setup script. Then it builds the
+gateway, writes private settings to `~/.local/share/project-x/env.sh` (mode
+600), starts the gateway in the background and installs `xcore` in
+`~/.local/bin`.
+
+With a key, it sets `JARVIS_CLOUD_PROFILE=groq`, `JARVIS_CLOUD_POLICY=always`,
+probes and limits, and runs `jarvis cloud on`. X uses Groq for open questions
+and keeps local rules working offline. Keys stay out of the repository and
+shell history. Without a key, cloud stays off.
+
+Open a new terminal, then run:
+
+```bash
+xcore                 # chat in the terminal
+xcore status          # gateway state
+xcore stop            # stop the background gateway
+xcore restart         # reload settings after editing env.sh
+xcore setup           # change the key or skip cloud again
+```
+
+Settings and databases live in `~/.local/share/project-x/`. To use another
+directory, set `XCORE_HOME` before running the script. The remaining steps in
+Part A explain the manual path and optional features.
+
 ### A1. Install the tools
 
 On Debian, Ubuntu or WSL2 Ubuntu:
