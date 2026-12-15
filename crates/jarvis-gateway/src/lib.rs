@@ -200,7 +200,7 @@ fn task_json(t: &jarvis_storage::Task) -> Value {
         "approvals":t.approvals,"created_at":t.created_at,"updated_at":t.updated_at,
         "priority":t.priority,"depends_on":t.depends_on,"retries":t.retries,
         "max_retries":t.max_retries,"next_retry_at":t.next_retry_at,
-        "checkpoint":t.checkpoint,"payload":t.payload
+        "checkpoint":t.checkpoint,"payload":t.payload,"cancel_requested":t.cancel_requested
     })
 }
 struct CalendarSpec {
@@ -660,10 +660,25 @@ impl Gateway {
         {
             return Err(CONFLICT);
         }
+        if store(self.db.task_cancel_requested(id))? {
+            store(
+                self.db
+                    .task_update(id, "cancelled", None, Some("cancelled by owner"), ts),
+            )?;
+            return Ok(());
+        }
         let channel = self.task_channel(&task.channel);
         match self.talk(&task.title, channel) {
             Ok(reply) => {
-                if !store(self.db.task_update(id, "done", Some(&reply), None, ts))? {
+                if store(self.db.task_cancel_requested(id))? {
+                    store(self.db.task_update(
+                        id,
+                        "cancelled",
+                        None,
+                        Some("cancelled by owner"),
+                        ts,
+                    ))?;
+                } else if !store(self.db.task_update(id, "done", Some(&reply), None, ts))? {
                     return Err(CONFLICT);
                 }
             }
@@ -723,6 +738,17 @@ impl Gateway {
         for task in open {
             if processed >= 20 {
                 break;
+            }
+            if store(self.db.task_cancel_requested(task.id))? {
+                store(self.db.task_update(
+                    task.id,
+                    "cancelled",
+                    None,
+                    Some("cancelled by owner"),
+                    ts,
+                ))?;
+                processed += 1;
+                continue;
             }
             match task.kind.as_str() {
                 "chat" => {
@@ -1367,7 +1393,7 @@ impl Gateway {
                         if store(self.db.task(id))?.is_none() {
                             return Err(MISS);
                         }
-                        if store(self.db.task_cancel(id, ts))? {
+                        if store(self.db.task_request_cancel(id, ts))? {
                             Ok(done)
                         } else {
                             Err(CONFLICT)

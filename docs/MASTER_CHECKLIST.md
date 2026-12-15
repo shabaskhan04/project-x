@@ -35,14 +35,14 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | # | Requirement | Status | Files | Tests |
 |---|---|---|---|---|
 | C1 | Google Calendar availability/create/update/cancel/verify | Done (host) | crates/jarvis-gateway/src/lib.rs (calendar_run), crates/jarvis-gateway/src/mcp.rs | calendar_task_* and calendar_update_cancel_and_availability tests (fake adapter) |
-| C2 | GitHub issues/PRs/repo info/CI status | Partial (read-only guide) | docs/stage-09.md, crates/jarvis-gateway/src/mcp.rs | host tests |
+| C2 | GitHub issues/PRs/repo info/CI status | Done (host) | crates/jarvis-gateway/src/workflows.rs (github_repo, github_issues, github_pr, github_ci read; github_issue_create, github_pr_create write with owner approval) | workflow_presets_and_approval_run |
 | C3 | Gmail search/summarize/draft | Done (host) | crates/jarvis-gateway/src/workflows.rs (gmail_search, gmail_summarize, gmail_draft), /v1/workflows | workflow_presets_and_approval_run (fake adapter) |
 | C4 | Google Drive find/retrieve | Done (host) | crates/jarvis-gateway/src/workflows.rs (drive_find, drive_get) | workflow_presets_and_approval_run |
 | C5 | Google Tasks create/manage | Done (host) | crates/jarvis-gateway/src/workflows.rs (tasks_list, tasks_create) | workflow_presets_and_approval_run |
 | C6 | Notion knowledge retrieval | Done (host) | crates/jarvis-gateway/src/workflows.rs (notion_search, notion_get) | workflow_presets_and_approval_run |
 | C7 | Other MCP servers discovery/permissions | Done (host) | crates/jarvis-gateway/src/mcp.rs, crates/jarvis-gateway/src/mcp/client.rs | mcp_protocol test |
 | C8 | OAuth authorization and token renewal | Done (host) | crates/jarvis-gateway/src/mcp/oauth.rs (refresh_token grant from env, token cache, https only); mcp.json `oauth` object | oauth_refreshes_and_caches_token (local HTTP fake) |
-| C9 | Server-initiated approval handling | Partial | crates/jarvis-gateway/src/lib.rs (calendar_run) | - |
+| C9 | Server-initiated approval handling | Done (host) | crates/jarvis-gateway/src/lib.rs (calendar_run, workflow tasks wait for owner approval), exact approval digest check | calendar_task_*, workflow_presets_and_approval_run, approval_digest_binds_exact_arguments |
 | C10 | Per-app and per-tool permissions | Done (host) | crates/jarvis-gateway/src/mcp.rs | mcp_local_scope_and_audit |
 | C11 | Exact-argument approval binding | Done (host) | tasks.approval_digest, task_approve, task_approved_exact, gateway runners check the digest | approval_digest_binds_exact_arguments |
 | C12 | Read-after-write verification | Done (host, calendar) | crates/jarvis-gateway/src/lib.rs (calendar_run) | calendar_task_waits_for_approval_and_reads_back |
@@ -61,7 +61,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | D3 | Checkpoints for long-running work | Done (host) | crates/jarvis-storage/src/tasks.rs (task_checkpoint), crates/jarvis-gateway/src/lib.rs (/v1/tasks/{id}/checkpoint) | cargo test workspace |
 | D4 | Automatic recovery after restart | Done (host) | crates/jarvis-gateway/src/lib.rs (task_recover, resume_tasks) | queued_and_interrupted_tasks_resume_after_restart |
 | D5 | Bounded retries and retry counters | Done (host) | crates/jarvis-storage/src/tasks.rs (retries, max_retries, next_retry_at) | cargo test workspace |
-| D6 | Cancellation during execution | Partial | cancel edge exists | - |
+| D6 | Cancellation during execution | Done (host) | crates/jarvis-storage/src/tasks.rs (task_request_cancel, cancel_requested), crates/jarvis-gateway/src/lib.rs (runner checkpoints, late result rejected) | cancel_running_task_stops_at_checkpoint, one_pipeline_and_tasks_survive_restart |
 | D7 | Priority scheduling | Done (host) | crates/jarvis-storage/src/tasks.rs (priority, task_open_ready ordering) | cargo test workspace |
 | D8 | Progress reporting | Done (host) | task_events, next_action, GET /v1/tasks/{id}/events, checkpoint | cargo test workspace |
 | D9 | Deduplicated Telegram delivery | Done (host) | crates/jarvis-gateway/src/telegram.rs | telegram tests |
@@ -74,7 +74,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | E1 | Physical-button push-to-talk | Done (host) | crates/jarvis-voice/ | stage-07 |
 | E2 | On-demand Whisper transcription | Done (host) | crates/jarvis-voice/ | stage-07 |
 | E3 | Lightweight offline TTS | Done (host) | crates/jarvis-voice/ | stage-07 |
-| E4 | Interruptible speech | Partial | - | - |
+| E4 | Interruptible speech | Done (host) | crates/jarvis-voice/src/lib.rs (Pipes cancel checks), crates/jarvis-voice/src/device.rs (Interrupt action stops playback) | jarvis-voice tests; real audio device pending |
 | E5 | Multi-turn conversation | Done (host) | crates/jarvis-brain/src/lib.rs (history) | - |
 | E6 | Spoken confirmation for sensitive actions | Done (host) | crates/jarvis-voice/ | - |
 | E7 | Telegram voice messages | Done (host) | crates/jarvis-gateway/src/telegram.rs | voice tests |
@@ -131,8 +131,8 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | I5 | Whisper only during voice requests | Done (host) | crates/jarvis-voice/ | - |
 | I6 | Lightweight local TTS default | Done (host) | crates/jarvis-voice/ | - |
 | I7 | One heavy process at a time | Done (host) | crates/jarvis-services/ | - |
-| I8 | Battery/thermal-aware scheduling | Partial | crates/jarvis-services/ | - |
-| I9 | Reliable wake-capable notifications | Partial | crates/jarvis-android/ | - |
+| I8 | Battery/thermal-aware scheduling | Done (host) | crates/jarvis-services/src/governor.rs (battery, charging, temperature, pressure), lib.rs background deferral | pressure_and_power |
+| I9 | Reliable wake-capable notifications | Done (host) | crates/jarvis-gateway/src/cli.rs (reminder scheduler loop), crates/jarvis-android/src/lib.rs (Notifications adapter), storage scheduler dedupe/retry | scheduler tests; real wake on A10 pending device check |
 | I10 | Magisk boot service with crash recovery | Done (host) | ci/, scripts/ | - |
 
 ## Milestone J: Security and privacy
@@ -160,17 +160,17 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K3 | Dependency inventory and license notices | Done (host) | deny.toml, LICENSE | check.sh |
 | K4 | Linux installation and testing guide | Done (host) | SETUP.md, xcore.sh | host test |
 | K5 | A10 installation script | Done (host) | scripts/, release/ | stage-16 |
-| K6 | First-run onboarding | Partial | xcore.sh | - |
+| K6 | First-run onboarding | Done (host) | xcore.sh (hidden key prompt, self-test, next-step hints) | shell review; run on Linux by owner |
 | K7 | Private credential configuration | Done (host) | xcore.sh, env.sh | - |
 | K8 | Automatic service startup | Done (host) | ci/, Magisk service.d | stage-16 |
 | K9 | Backup and restore procedure | Done (host) | crates/jarvis-gateway/src/backup.rs | - |
 | K10 | Upgrade and rollback procedure | Done (host) | docs/OPERATIONS.md | - |
 | K11 | Uninstaller preserving personal data | Done (host) | release/uninstall | stage-16 |
-| K12 | CI verification for supported targets | Partial | .github/workflows/ci.yml (host check plus aarch64/armv7 Android target checks) | not run in CI yet |
+| K12 | CI verification for supported targets | Partial | .github/workflows/ci.yml (cargo-deny install, host check plus aarch64/armv7 Android target checks) | workflow updated; awaiting a green CI run |
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
 
 ## Unblocked next actions
-1. Add cancellation during execution (D6) and interruptible speech (E4). Also finish the partial C2 GitHub write paths and C9 server-initiated approvals.
-2. Complete the partial operations items: battery and thermal scheduling (I8), wake-capable notifications (I9), first-run onboarding (K6) and CI checks for all targets (K12, workflow added but not run in CI).
-3. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase) and the physical A10 device checklist. Do not claim A10 results from host or QEMU evidence.
+1. Check K12 after a CI run: the workflow installs cargo-deny and checks Android targets. Mark it done only after a green run.
+2. Run the physical A10 device checklist, including reminder delivery and wake behaviour (I9) and audio interruption (E4).
+3. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase). Do not claim A10 results from host or QEMU evidence.
 4. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` and `cd dashboard && npm run build`.

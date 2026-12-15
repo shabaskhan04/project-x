@@ -143,6 +143,10 @@ fn add_task_enhancements(tx: &rusqlite::Transaction<'_>) -> Result<()> {
             "approval_digest",
             "ALTER TABLE tasks ADD COLUMN approval_digest TEXT",
         ),
+        (
+            "cancel_requested",
+            "ALTER TABLE tasks ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0",
+        ),
     ] {
         let exists: bool = tx.query_row(
             "select exists(select 1 from pragma_table_info('tasks') where name=?1)",

@@ -32,6 +32,7 @@ pub struct Task {
     pub next_retry_at: Option<i64>,
     pub checkpoint: Option<String>,
     pub approval_digest: Option<String>,
+    pub cancel_requested: bool,
 }
 
 fn text(s: &str) -> Result<&str> {
@@ -89,11 +90,12 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         next_retry_at: r.get(15)?,
         checkpoint: r.get(16)?,
         approval_digest: r.get(17)?,
+        cancel_requested: r.get(18)?,
     })
 }
 
 const COLUMNS: &str =
-    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload,priority,depends_on,retries,max_retries,next_retry_at,checkpoint,approval_digest";
+    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload,priority,depends_on,retries,max_retries,next_retry_at,checkpoint,approval_digest,cancel_requested";
 
 /// A stable digest of the exact arguments the owner approved.
 fn approval_digest(kind: &str, title: &str, payload: Option<&str>) -> String {
@@ -241,6 +243,44 @@ impl Store {
 
     pub fn task_cancel(&mut self, id: i64, now: i64) -> Result<bool> {
         self.task_update(id, "cancelled", None, Some("cancelled by owner"), now)
+    }
+
+    /// Stop a task. Finished tasks are unchanged. Queued or waiting tasks are
+    /// cancelled at once. A running task gets a cooperative cancel checkpoint
+    /// and is stopped before its next step.
+    pub fn task_request_cancel(&mut self, id: i64, now: i64) -> Result<bool> {
+        let Some(current) = self.task(id)? else {
+            return Ok(false);
+        };
+        if matches!(current.status.as_str(), "done" | "failed" | "cancelled") {
+            return Ok(false);
+        }
+        if matches!(current.status.as_str(), "queued" | "waiting_approval") {
+            return self.task_update(id, "cancelled", None, Some("cancelled by owner"), now);
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "update tasks set cancel_requested=1,next_action='cancel requested',updated_at=? where id=?",
+            params![now, id],
+        )?;
+        tx.execute(
+            "insert into task_events(task_id,ts,status,note) values(?,?,?,?)",
+            params![id, now, current.status, "cancel requested"],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn task_cancel_requested(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .0
+            .query_row("select cancel_requested from tasks where id=?", [id], |r| {
+                r.get::<_, bool>(0)
+            })
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// Put a stopped task back in the queue after a restart or a failure.
