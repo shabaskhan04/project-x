@@ -2,6 +2,11 @@
 
 Status legend: Done (host) = implemented and covered by host tests. Partial = some parts done. Open = not started. Deferred = needs device/credentials/live service.
 
+> 2026-12-15: earlier "Done (host)" rows below may describe older code. The current
+> requirement-to-evidence table, gaps and exact next commands are in
+> [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md). No item is live-provider,
+> ARM, QEMU or real-A10 verified.
+
 ## Milestone A: Core memory, context and reasoning
 
 | # | Requirement | Status | Files | Tests |
@@ -168,6 +173,14 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K11 | Uninstaller preserving personal data | Done (host) | release/uninstall | stage-16 |
 | K12 | CI verification for supported targets | Done (host) | .github/workflows/ci.yml and check.yml (cargo-deny, NDK/cargo-ndk Android checks, locomo package fix) | GitHub Actions ci run 49525779751 and Stage 00 run 49525779557 success on 8fa21ac |
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
+
+## Release-candidate hardening · 2026-12-15
+
+Secret sealing, routing fallback, Google API adapters, versioned embedding
+indexes, worker fencing/daemon, automatic sync health and dashboard control
+screens are implemented and host verified. See `IMPLEMENTATION_MATRIX.md` for
+evidence levels. Still blocked: live provider/Google/Supabase/Telegram checks,
+real local model artifact, ARM toolchain and NDK, QEMU, and the physical A10.
 
 ## Unblocked next actions
 1. Run the physical A10 device checklist, including reminder delivery and wake behaviour (I9) and audio interruption (E4).

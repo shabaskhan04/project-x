@@ -86,21 +86,28 @@ impl BatchEmbedder<'_> {
         tx.commit()?;
         let mut count = 0;
         let queries = [
-            ("select id,text from chunks where deleted=0 and not exists(select 1 from vault v where instr(cast(chunks.text as blob),v.value)>0) and (emb_model is not ?1 or emb is null) limit 32",
-             "update chunks set emb=?1,emb_dim=length(?1),emb_scale=1,emb_model=?2 where id=?3 and text=?4"),
+            ("select id,text from chunks where deleted=0 and not exists(select 1 from vault v where instr(cast(chunks.text as blob),v.value)>0) and (emb_model is not ?1 or emb is null or coalesce(emb_provider,'')<>?2 or coalesce(emb_index_status,'')<>'indexed') limit 32",
+             "update chunks set emb=?1,emb_dim=length(?1),emb_scale=1,emb_model=?2,emb_provider=?3,emb_revision=?4,emb_quant='int8-l2',emb_norm='l2',emb_hash=?5,emb_index_status='indexed',emb_privacy='local' where id=?6 and text=?7"),
             ("select id,label||' '||coalesce(aliases,'')||' '||coalesce(description,'') from vault
               where deleted=0 and label_emb is null and ?1=(select v from meta where k='label_model') limit 32",
              "update vault set label_emb=?1,label_emb_scale=1
               where ?2=(select v from meta where k='label_model') and id=?3
               and label||' '||coalesce(aliases,'')||' '||coalesce(description,'')=?4")
         ];
-        for (sql, update) in queries {
+        let provider = model.split(':').next().unwrap_or("configured");
+        for (idx, (sql, update)) in queries.into_iter().enumerate() {
             let mut stmt = db.0.prepare(sql)?;
-            let rows = stmt
-                .query_map([model], |r| {
+            let rows = if idx == 0 {
+                stmt.query_map(rusqlite::params![model, provider], |r| {
                     Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
                 })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                stmt.query_map([model], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            };
             for (id, text) in rows {
                 if db.contains_secret(&text)? {
                     continue;
@@ -109,7 +116,15 @@ impl BatchEmbedder<'_> {
                 if vector.is_empty() || vector.len() > 4096 {
                     return Err(Error::Invalid);
                 }
-                count += db.0.execute(update, params![vector, model, id, text])?;
+                let digest = hash(text.as_bytes());
+                count += if idx == 0 {
+                    db.0.execute(
+                        update,
+                        params![vector, model, provider, "1", digest, id, text],
+                    )?
+                } else {
+                    db.0.execute(update, params![vector, model, id, text])?
+                };
             }
         }
         Ok(count)

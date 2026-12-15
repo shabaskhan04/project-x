@@ -149,12 +149,20 @@ impl Store {
             return Ok(None);
         };
         let expires = now.saturating_add(lease_seconds);
+        let mut attempt = [0u8; 16];
+        getrandom::fill(&mut attempt).map_err(|_| Error::Unavailable)?;
+        let attempt_id = hash(&attempt);
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let fence: i64 = tx.query_row(
+            "select worker_fence+1 from tasks where id=?",
+            [task.id],
+            |r| r.get(0),
+        )?;
         let changed = tx.execute(
-            "update tasks set status='running', next_action='leased to worker', updated_at=? where id=? and status in ('queued','running')",
-            params![now, task.id],
+            "update tasks set status='running', next_action='leased to worker', worker_fence=?, updated_at=? where id=? and status in ('queued','running')",
+            params![fence, now, task.id],
         )?;
         if changed != 1 {
             tx.commit()?;
@@ -165,8 +173,8 @@ impl Store {
             params![task.id, now, "running", "leased to worker"],
         )?;
         tx.execute(
-            "insert or replace into worker_leases(task_id,worker_id,leased_at,expires_at) values(?,?,?,?)",
-            params![task.id, worker_id, now, expires],
+            "insert or replace into worker_leases(task_id,worker_id,leased_at,expires_at,attempt_id,fence) values(?,?,?,?,?,?)",
+            params![task.id, worker_id, now, expires, attempt_id, fence],
         )?;
         tx.execute(
             "update workers set status='busy', last_seen=?, lease_task=?, lease_expires=? where id=?",
@@ -174,6 +182,128 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(Some(self.task(task.id)?.ok_or(Error::Invalid)?))
+    }
+
+    /// Lease metadata for the worker that currently owns a task.
+    pub fn worker_lease_info(&self, task_id: i64) -> Result<Option<(String, i64, i64)>> {
+        Ok(self
+            .0
+            .query_row(
+                "select coalesce(attempt_id,''),fence,expires_at from worker_leases where task_id=?",
+                [task_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?)
+    }
+
+    /// Extend a live lease and refresh the worker heartbeat. Returns the
+    /// attempt id and fence when the caller still owns the lease.
+    pub fn worker_renew(
+        &mut self,
+        name: &str,
+        task_id: i64,
+        lease_seconds: i64,
+        now: i64,
+    ) -> Result<Option<(String, i64, i64)>> {
+        if !(5..=600).contains(&lease_seconds) {
+            return Err(Error::Invalid);
+        }
+        let name = worker_name(name)?;
+        let expires = now.saturating_add(lease_seconds);
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "update worker_leases set expires_at=? where task_id=? and expires_at>? and worker_id=(select id from workers where name=?)",
+            params![expires, task_id, now, name],
+        )?;
+        if changed != 1 {
+            tx.commit()?;
+            return Ok(None);
+        }
+        tx.execute(
+            "update workers set last_seen=?,lease_expires=? where name=?",
+            params![now, expires, name],
+        )?;
+        let info: (String, i64) = tx.query_row(
+            "select coalesce(attempt_id,''),fence from worker_leases where task_id=?",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        tx.commit()?;
+        Ok(Some((info.0, info.1, expires)))
+    }
+
+    /// Record bounded progress from the worker that owns the lease.
+    pub fn worker_progress(
+        &mut self,
+        name: &str,
+        task_id: i64,
+        note: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let name = worker_name(name)?;
+        if note.trim().is_empty() || note.len() > 512 || note.chars().any(char::is_control) {
+            return Err(Error::Invalid);
+        }
+        if self.contains_secret(note)? {
+            return Err(Error::Invalid);
+        }
+        let owned: bool = self.0.query_row(
+            "select exists(select 1 from worker_leases l join workers w on w.id=l.worker_id where l.task_id=? and w.name=? and l.expires_at>?)",
+            params![task_id, name, now],
+            |r| r.get(0),
+        )?;
+        if !owned {
+            return Ok(false);
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "update tasks set checkpoint=?,next_action='worker progress',updated_at=? where id=? and status='running'",
+            params![note, now, task_id],
+        )?;
+        tx.execute(
+            "insert into task_events(task_id,ts,status,note) values(?,?,?,?)",
+            params![task_id, now, "running", note],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// True when the owner asked to cancel the leased task.
+    pub fn worker_cancel_requested(&self, name: &str, task_id: i64, now: i64) -> Result<bool> {
+        let name = worker_name(name)?;
+        Ok(self.0.query_row(
+            "select exists(select 1 from worker_leases l join workers w on w.id=l.worker_id join tasks t on t.id=l.task_id where l.task_id=? and w.name=? and l.expires_at>? and t.cancel_requested=1)",
+            params![task_id, name, now],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Graceful release: requeue the task and free the worker.
+    pub fn worker_release(&mut self, name: &str, task_id: i64, now: i64) -> Result<bool> {
+        let name = worker_name(name)?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "delete from worker_leases where task_id=? and worker_id=(select id from workers where name=?)",
+            params![task_id, name],
+        )?;
+        if changed == 1 {
+            tx.execute(
+                "update tasks set status='queued',next_action='released by worker',updated_at=? where id=? and status='running'",
+                params![now, task_id],
+            )?;
+            tx.execute(
+                "update workers set status='idle',lease_task=null,lease_expires=null,last_seen=? where name=?",
+                params![now, name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
     }
 
     /// Complete a leased coding task. Returns false when the lease is missing,
@@ -186,6 +316,23 @@ impl Store {
         result: Option<&str>,
         patch: Option<&str>,
         now: i64,
+    ) -> Result<bool> {
+        self.worker_complete_fenced(name, task_id, status, result, patch, now, None, None)
+    }
+
+    /// Fenced completion. A stale attempt id or an older fence is rejected, so
+    /// a worker that lost its lease cannot overwrite newer work.
+    #[allow(clippy::too_many_arguments)]
+    pub fn worker_complete_fenced(
+        &mut self,
+        name: &str,
+        task_id: i64,
+        status: &str,
+        result: Option<&str>,
+        patch: Option<&str>,
+        now: i64,
+        attempt_id: Option<&str>,
+        fence: Option<i64>,
     ) -> Result<bool> {
         if task_id <= 0 || !matches!(status, "done" | "failed") {
             return Err(Error::Invalid);
@@ -207,19 +354,23 @@ impl Store {
                 return Err(Error::Invalid);
             }
         }
-        let lease: Option<(i64, i64)> = self
+        let lease: Option<(i64, i64, String, i64)> = self
             .0
             .query_row(
-                "select w.id, l.expires_at from worker_leases l join workers w on w.id=l.worker_id where l.task_id=? and w.name=?",
+                "select w.id, l.expires_at, coalesce(l.attempt_id,''), l.fence from worker_leases l join workers w on w.id=l.worker_id where l.task_id=? and w.name=?",
                 params![task_id, name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((worker_id, expires_at)) = lease else {
+        let Some((worker_id, expires_at, lease_attempt, lease_fence)) = lease else {
             return Ok(false);
         };
         if expires_at <= now {
             self.worker_release_expired(now)?;
+            return Ok(false);
+        }
+        if attempt_id.is_some_and(|a| a != lease_attempt) || fence.is_some_and(|f| f != lease_fence)
+        {
             return Ok(false);
         }
         if !self.task_update(

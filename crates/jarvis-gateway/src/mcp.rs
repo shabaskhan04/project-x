@@ -179,8 +179,11 @@ json!({"name":name,"inputSchema":{"type":"object","properties":props,"required":
                                 force_emergency: true,
                                 ..Default::default()
                             };
+                            let embedder = providers::GatewayEmbedder {
+                                runtime: self.runtime.clone(),
+                            };
                             if let Answer::Pack(body) =
-                                store(self.db.retrieve(q, &config, &Offline))?
+                                store(self.db.retrieve(q, &config, &embedder))?
                             {
                                 check(&body)?;
                                 Ok(json!({"text":body}))

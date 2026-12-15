@@ -2,6 +2,16 @@
 import { useEffect, useState } from "react";
 import { derive, seal, openBox } from "./crypto";
 import Vault from "./vault";
+import {
+  Backup,
+  Embeddings,
+  Google,
+  Models,
+  Providers,
+  Reminders,
+  Routing,
+  SettingsPanel,
+} from "./control";
 
 type Device = { device_id: string; name: string };
 type Session = { token: string; devices: Device[]; expires: number };
@@ -15,23 +25,28 @@ type Snapshot = { revision: number; ts: string; full_snapshot: boolean };
 type Report = Record<string, string[]>;
 type Api = (path: string, body?: unknown) => Promise<any>;
 const pages = [
-  "Home",
-  "Status",
-  "Tasks",
+  "Overview",
   "Chat",
-  "Memory",
-  "Vault",
-  "Reminders / Schedules",
-  "Jobs / Agents",
-  "Nodes",
-  "Backups",
+  "Tasks",
   "Approvals",
-  "Calendar",
+  "Progress",
+  "Memory",
+  "Decisions",
+  "Reminders",
+  "Providers",
+  "Routing",
+  "Local models",
+  "Embeddings",
+  "Google",
+  "MCP",
+  "Telegram",
+  "Voice",
   "Workers",
-  "Integrations",
-  "Models",
+  "Patches",
+  "Backup",
   "Device",
-  "Settings",
+  "Privacy",
+  "Vault",
 ];
 const groups: Record<string, string[]> = {
   Status: ["Health", "Queues", "Errors"],
@@ -129,6 +144,13 @@ export default function Dashboard({
                   devices,
                   expires: auth.expires_at * 1000,
                 });
+                // Direct mode does not need an encrypted device report. When
+                // no report-producing device is paired, open the live gateway
+                // views immediately instead of blocking on a relay.
+                if (!devices.length) {
+                  select("direct");
+                  unlock(new Uint8Array(32));
+                }
               } catch {
                 fail("Access denied");
               } finally {
@@ -220,7 +242,7 @@ function Room({
   secret: Uint8Array;
   token: string;
 }) {
-  const [page, go] = useState("Home");
+  const [page, go] = useState("Overview");
   const [report, setReport] = useState<Report>({});
   const [stamp, date] = useState("");
   const [heartbeat, beat] = useState("");
@@ -339,7 +361,7 @@ function Room({
         <p>Waiting for an encrypted device report. Requests are disabled.</p>
       )}
       {offline && <output>Refresh failed. Displayed data may be stale.</output>}
-      {page === "Home" && (
+      {page === "Overview" && (
         <section>
           <h2>Live gateway</h2>
           <Direct token={token} path="/v1/status" />
@@ -367,37 +389,41 @@ function Room({
       )}
       {page === "Tasks" && <Tasks token={token} />}
       {page === "Approvals" && <Tasks token={token} status="waiting_approval" />}
-      {page === "Calendar" && <Tasks token={token} kind="calendar" />}
+      {page === "Progress" && <Tasks token={token} finished />}
       {page === "Workers" && <Workers token={token} />}
-      {page === "Integrations" && (
-        <Direct token={token} path="/v1/integrations" />
-      )}
-      {page === "Models" && <Direct token={token} path="/v1/status" />}
-      {page === "Device" && <Direct token={token} path="/v1/nodes" />}
-      {page === "Vault" && <Vault device={device} />}
-      {page === "Backups" && (
+      {page === "Patches" && <Workers token={token} patchesOnly />}
+      {page === "MCP" && <Direct token={token} path="/v1/integrations" />}
+      {page === "Providers" && <Providers token={token} />}
+      {page === "Routing" && <Routing token={token} />}
+      {page === "Local models" && <Models token={token} />}
+      {page === "Embeddings" && <Embeddings token={token} />}
+      {page === "Google" && <Google token={token} />}
+      {page === "Reminders" && <Reminders token={token} />}
+      {page === "Decisions" && (
         <>
-          <p>
-            On a trusted host, configure the recovery environment and a fresh
-            database path. Run{" "}
-            <code>JARVIS_DB=fresh.db jarvis restore --from supabase</code>.
-            Verify before switching databases.
-          </p>
-          {snapshots.length === 0 && "No snapshots listed"}
-          {snapshots.map((s) => (
-            <article key={s.revision}>
-              #{s.revision} · {s.full_snapshot ? "Full" : "Incremental"} ·{" "}
-              {s.ts}
-            </article>
-          ))}
+          <Direct token={token} path="/v1/decisions" />
+          <Direct token={token} path="/v1/conflicts" />
         </>
       )}
+      {page === "Backup" && <Backup token={token} />}
+      {page === "Device" && (
+        <>
+          <Direct token={token} path="/v1/status" />
+          <Direct token={token} path="/v1/nodes" />
+        </>
+      )}
+      {page === "Telegram" && <SettingsPanel token={token} />}
+      {page === "Voice" && <SettingsPanel token={token} />}
+      {page === "Privacy" && <SettingsPanel token={token} />}
+      {page === "Vault" && <Vault device={device} />}
+
       {page === "Chat" && (
         <Chat token={token} relay={send} canRelay={!!stamp} />
       )}
       {page === "Memory" && (
         <>
           <MemoryTools token={token} />
+          <Direct token={token} path="/v1/decisions" />
           <Direct token={token} path="/v1/conflicts" />
           <label>
             Search memory
@@ -409,7 +435,7 @@ function Room({
           </label>
         </>
       )}
-      {page === "Settings" && <Direct token={token} path="/v1/status" />}
+
       {groups[page]?.map((group) => {
         const entries = report[group] ?? [];
         return (
@@ -495,10 +521,12 @@ function Tasks({
   token,
   status,
   kind,
+  finished,
 }: {
   token: string;
   status?: string;
   kind?: string;
+  finished?: boolean;
 }) {
   const [items, setItems] = useState<Task[]>([]);
   const [note, tell] = useState("");
@@ -567,7 +595,10 @@ function Tasks({
       {!items.length && "No tasks reported"}
       {items
         .filter(
-          (t) => (!status || t.status === status) && (!kind || t.kind === kind),
+          (t) =>
+            (!status || t.status === status) &&
+            (!kind || t.kind === kind) &&
+            (!finished || ["done", "failed", "cancelled", "unknown"].includes(t.status)),
         )
         .map((t) => (
         <article key={t.id}>
@@ -612,7 +643,7 @@ type Patch = {
 };
 
 // Direct mode reads workers and proposed patches from the phone gateway.
-function Workers({ token }: { token: string }) {
+function Workers({ token, patchesOnly }: { token: string; patchesOnly?: boolean }) {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [patches, setPatches] = useState<Patch[]>([]);
   const [note, tell] = useState("");
@@ -678,9 +709,9 @@ function Workers({ token }: { token: string }) {
   }, [token]);
   return (
     <section>
-      <h2>Workers</h2>
-      {!workers.length && "No workers registered"}
-      {workers.map((w) => (
+      {!patchesOnly && <h2>Workers</h2>}
+      {!patchesOnly && !workers.length && "No workers registered"}
+      {!patchesOnly && workers.map((w) => (
         <article key={w.id}>
           <strong>{w.name}</strong> · {w.status}
           <p>

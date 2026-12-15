@@ -279,7 +279,7 @@ pub(crate) fn invoke(
         authorize(cfg, tool, true, confirmed, cloud_agent)?;
         safe(db, cfg)?;
         let key = if cfg.get("oauth").is_some() {
-            super::oauth::access_token(server, cfg)?
+            super::oauth::access_token_with_state(server, cfg, state)?
         } else {
             Secret::new(match cfg.get("auth_env") {
                 Some(_) => std::env::var(field(cfg, "auth_env")?).map_err(|_| DENY)?,

@@ -200,7 +200,7 @@ fn migration_and_private_snapshot() -> Result<()> {
     let mut db = memory();
     let schema = count(&db, "pragma schema_version");
     migrate(&mut db.0)?;
-    assert_eq!(count(&db, "pragma user_version"), 11);
+    assert_eq!(count(&db, "pragma user_version"), 14);
     assert_eq!(count(&db, "pragma schema_version"), schema);
     assert_eq!(count(&db, "pragma foreign_keys"), 1);
     assert_eq!(count(&db, "pragma cache_size"), -4096);
@@ -360,7 +360,7 @@ fn task_payload_migrates_from_version_three() -> Result<()> {
         s.0.execute_batch("alter table tasks drop column payload; pragma user_version=3;")?;
     }
     let s = Store::open(p)?;
-    assert_eq!(count(&s, "pragma user_version"), 11);
+    assert_eq!(count(&s, "pragma user_version"), 14);
     let t = s.task(1)?.unwrap();
     assert_eq!(
         (t.title.as_str(), t.result.as_deref(), t.payload),
@@ -503,5 +503,61 @@ fn approval_digest_binds_exact_arguments() -> Result<()> {
     )?;
     let t = s.task(id)?.unwrap();
     assert!(!s.task_approved_exact(&t));
+    Ok(())
+}
+
+#[test]
+fn worker_renew_progress_cancel_and_fencing() -> Result<()> {
+    let mut s = memory();
+    s.worker_register("w1", 200)?;
+    let task = s.task_create("coding", "fenced job", "api", 200)?;
+    let leased = s.worker_lease("w1", 201, 30)?.unwrap();
+    assert_eq!(leased.id, task);
+    let (attempt, fence, _) = s.worker_lease_info(task)?.unwrap();
+    assert!(!attempt.is_empty() && fence > 0);
+    let renewed = s.worker_renew("w1", task, 60, 210)?.unwrap();
+    assert_eq!(renewed.0, attempt);
+    assert_eq!(renewed.1, fence);
+    assert!(s.worker_progress("w1", task, "half done", 211)?);
+    assert!(!s.worker_cancel_requested("w1", task, 212)?);
+    assert!(s.task_request_cancel(task, 213)?);
+    assert!(s.worker_cancel_requested("w1", task, 214)?);
+    // A stale attempt or fence cannot complete the task.
+    assert!(!s.worker_complete_fenced(
+        "w1",
+        task,
+        "failed",
+        Some("cancelled"),
+        None,
+        215,
+        Some("wrong"),
+        Some(fence)
+    )?);
+    assert!(!s.worker_complete_fenced(
+        "w1",
+        task,
+        "failed",
+        Some("cancelled"),
+        None,
+        215,
+        Some(&attempt),
+        Some(fence + 1)
+    )?);
+    assert!(s.worker_complete_fenced(
+        "w1",
+        task,
+        "failed",
+        Some("cancelled by owner"),
+        None,
+        216,
+        Some(&attempt),
+        Some(fence)
+    )?);
+    // Graceful release requeues the task for another worker.
+    let task2 = s.task_create("coding", "release job", "api", 220)?;
+    s.worker_lease("w1", 221, 30)?.unwrap();
+    assert!(s.worker_release("w1", task2, 222)?);
+    assert_eq!(s.task(task2)?.unwrap().status, "queued");
+    assert!(s.worker_lease_info(task2)?.is_none());
     Ok(())
 }

@@ -22,7 +22,7 @@ import argparse
 import json
 import os
 import pathlib
-import secrets
+import resource
 import shlex
 import shutil
 import subprocess
@@ -34,6 +34,33 @@ MAX_OUTPUT = 64 * 1024
 MAX_PATCH = 512 * 1024
 MAX_TASK = 4000
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+LIMITS = {}
+
+
+def set_limits(limits):
+    """Apply optional per-child resource limits. Zero means no limit."""
+    global LIMITS
+    clean = {}
+    for key, value in (limits or {}).items():
+        if value is None:
+            continue
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise WorkerError("resource limits must be non-negative integers")
+        if value:
+            clean[key] = value
+    LIMITS = clean
+
+
+def _apply_limits():
+    for key, value in LIMITS.items():
+        if key == "memory_mb":
+            resource.setrlimit(resource.RLIMIT_AS, (value * 1024 * 1024, value * 1024 * 1024))
+        elif key == "cpu_seconds":
+            resource.setrlimit(resource.RLIMIT_CPU, (value, value))
+        elif key == "processes":
+            resource.setrlimit(resource.RLIMIT_NPROC, (value, value))
+        elif key == "file_mb":
+            resource.setrlimit(resource.RLIMIT_FSIZE, (value * 1024 * 1024, value * 1024 * 1024))
 
 
 class WorkerError(Exception):
@@ -141,6 +168,7 @@ def bounded_run(argv, cwd, env, timeout, stdin_bytes=None, prefix=None):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
+            preexec_fn=_apply_limits if LIMITS else None,
         )
     except FileNotFoundError:
         return 127, "", "command not found: %s" % argv[0]
@@ -155,7 +183,8 @@ def bounded_run(argv, cwd, env, timeout, stdin_bytes=None, prefix=None):
     )
 
 
-def run_job(job, out_dir):
+def run_job(job, out_dir, limits=None):
+    set_limits(limits)
     spec = validate_job(job)
     deadline = time.monotonic() + spec["timeout_seconds"]
     out = pathlib.Path(out_dir)
@@ -300,13 +329,23 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Project-X isolated Linux coding worker")
     parser.add_argument("--job", required=True, help="path to the job JSON file")
     parser.add_argument("--out", required=True, help="empty directory for patch.diff and report.json")
+    parser.add_argument("--max-memory-mb", type=int, default=0)
+    parser.add_argument("--max-cpu-seconds", type=int, default=0)
+    parser.add_argument("--max-processes", type=int, default=0)
+    parser.add_argument("--max-file-mb", type=int, default=0)
     args = parser.parse_args(argv)
     try:
         raw = pathlib.Path(args.job).read_bytes()
         if len(raw) > 16 * 1024:
             raise WorkerError("job file is too large")
         job = json.loads(raw.decode("utf-8"))
-        report = run_job(job, args.out)
+        limits = {
+            "memory_mb": args.max_memory_mb,
+            "cpu_seconds": args.max_cpu_seconds,
+            "processes": args.max_processes,
+            "file_mb": args.max_file_mb,
+        }
+        report = run_job(job, args.out, limits)
     except (OSError, ValueError, WorkerError) as exc:
         print("worker: %s" % exc, file=sys.stderr)
         return 2

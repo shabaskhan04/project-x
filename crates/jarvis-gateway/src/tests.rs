@@ -39,7 +39,10 @@ async fn contract() {
         let path = path.replace("{subject}", "user").replace("{key}", "name");
         assert_eq!(request(&g, method, &path, "bad", "").await.0, 401);
         if !["chat", "status"].contains(&scope) {
-            assert_eq!(request(&g, method, &path, token.expose(), "").await.0, 403);
+            // One fresh token per probe keeps the per-token rate limit out of
+            // the authorization contract check.
+            let t = g.lock().unwrap().issue("chat,status").unwrap();
+            assert_eq!(request(&g, method, &path, t.expose(), "").await.0, 403);
         }
     }
     let t = token.expose();
@@ -338,9 +341,11 @@ fn calendar_task_waits_for_approval_and_reads_back() {
             Some("get_event") => {
                 let create = seen.borrow().first().unwrap().clone();
                 let start = create["arguments"]["start"].clone();
+                let end = create["arguments"]["end"].clone();
+                let tz = create["arguments"]["time_zone"].clone();
                 assert_eq!(req["arguments"]["id"], "evt-7");
                 Ok(
-                    json!({"untrusted":[{"type":"text","text":json!({"id":"evt-7","title":"Dentist","start":start}).to_string()}]}),
+                    json!({"untrusted":[{"type":"text","text":json!({"id":"evt-7","title":"Dentist","start":start,"end":end,"time_zone":tz}).to_string()}]}),
                 )
             }
             _ => Err(BAD),
@@ -894,8 +899,10 @@ fn calendar_update_cancel_and_availability() {
             }
             Some("get_event") => {
                 let start = seen.borrow()[0]["arguments"]["start"].clone();
+                let end = seen.borrow()[0]["arguments"]["end"].clone();
+                let tz = seen.borrow()[0]["arguments"]["time_zone"].clone();
                 Ok(
-                    json!({"untrusted":[{"type":"text","text":json!({"id":"evt-1","title":"Dentist","start":start}).to_string()}]}),
+                    json!({"untrusted":[{"type":"text","text":json!({"id":"evt-1","title":"Dentist","start":start,"end":end,"time_zone":tz}).to_string()}]}),
                 )
             }
             _ => Err(BAD),
@@ -941,6 +948,108 @@ fn calendar_update_cancel_and_availability() {
     let done = s.task(id).unwrap().unwrap();
     assert_eq!(done.status, "done");
     assert!(done.result.as_deref().unwrap().starts_with("Availability:"));
+}
+
+#[test]
+fn calendar_find_free_creates_approval_bound_absolute_task() {
+    let mut s = Store::open(":memory:").unwrap();
+    let ts = system().unix_seconds().unwrap();
+    let state = Connection::open_in_memory().unwrap();
+    let date = resolve_date("tomorrow", ts).unwrap();
+    let day: jiff::civil::Date = date.parse().unwrap();
+    let z = zone();
+    let busy_start = z
+        .to_ambiguous_timestamp(day.at(10, 0, 0, 0))
+        .earlier()
+        .unwrap()
+        .as_second();
+    let busy_end = z
+        .to_ambiguous_timestamp(day.at(11, 0, 0, 0))
+        .earlier()
+        .unwrap()
+        .as_second();
+    let payload = json!({"server":"calendar","action":"find_free","date":date,"duration":60,"time_zone":"UTC","working_start":540,"working_end":1080}).to_string();
+    let id = s
+        .task_create_payload("calendar", "Khan Designs", "api", Some(&payload), ts)
+        .unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let mut list = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        assert_eq!(req["tool"], "list_events");
+        let text = json!({"items":[
+            {"start":{"dateTime":jiff::Timestamp::from_second(busy_start).unwrap().to_string()},
+             "end":{"dateTime":jiff::Timestamp::from_second(busy_end).unwrap().to_string()}},
+            {"start":{"dateTime":jiff::Timestamp::from_second(busy_end + 1800).unwrap().to_string()},
+             "end":{"dateTime":jiff::Timestamp::from_second(busy_end + 2700).unwrap().to_string()},
+             "status":"cancelled"}
+        ]})
+        .to_string();
+        Ok(json!({"untrusted":[{"type":"text","text":text}]}))
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut list).unwrap();
+    assert_eq!(s.task(id).unwrap().unwrap().status, "done");
+    let child = s.task(2).unwrap().unwrap();
+    assert_eq!(child.status, "waiting_approval");
+    assert_eq!(child.title, "Khan Designs");
+    let cp: Value = serde_json::from_str(child.payload.as_deref().unwrap()).unwrap();
+    let expected = z
+        .to_ambiguous_timestamp(day.at(9, 0, 0, 0))
+        .earlier()
+        .unwrap()
+        .as_second();
+    assert_eq!(
+        cp["start"].as_str().unwrap(),
+        jiff::Timestamp::from_second(expected).unwrap().to_string()
+    );
+    assert_eq!(cp["duration"], 60);
+    assert!(cp.get("when").is_none());
+    // Approval binds the canonical absolute payload.
+    assert!(s.task_approve(child.id, ts).unwrap());
+    let task = s.task(child.id).unwrap().unwrap();
+    assert!(s.task_approved_exact(&task));
+    // Calling create with approved payload succeeds after read-back.
+    let created = std::cell::RefCell::new(Vec::new());
+    let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        created.borrow_mut().push(req.clone());
+        match req["tool"].as_str() {
+            Some("create_event") => {
+                Ok(json!({"untrusted":[{"type":"text","text":json!({"id":"evt-k"}).to_string()}]}))
+            }
+            Some("get_event") => {
+                let a = &created.borrow()[0]["arguments"];
+                Ok(
+                    json!({"untrusted":[{"type":"text","text":json!({"id":"evt-k","title":"Khan Designs","start":a["start"],"end":a["end"],"time_zone":a["time_zone"]}).to_string()}]}),
+                )
+            }
+            _ => Err(BAD),
+        }
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut call).unwrap();
+    assert_eq!(s.task(child.id).unwrap().unwrap().status, "done");
+
+    // Changing the start after approval invalidates the approval digest and
+    // the write does not execute.
+    let payload2 = json!({"server":"calendar","action":"create","start":jiff::Timestamp::from_second(expected + 7200).unwrap().to_string(),"duration":60,"time_zone":"UTC"}).to_string();
+    let id2 = s
+        .task_create_payload("calendar", "Khan Designs", "api", Some(&payload2), ts)
+        .unwrap();
+    s.task_update(id2, "waiting_approval", None, Some("owner approval"), ts)
+        .unwrap();
+    s.task_approve(id2, ts).unwrap();
+    let mut tampered = s.task(id2).unwrap().unwrap();
+    tampered.payload = Some(
+        json!({"server":"calendar","action":"create","start":jiff::Timestamp::from_second(expected + 10800).unwrap().to_string(),"duration":60,"time_zone":"UTC"})
+            .to_string(),
+    );
+    let mut no_call = |_: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        panic!("changed arguments must not execute")
+    };
+    calendar_run(&mut s, &state, &tampered, ts, &mut no_call).unwrap();
+    let after = s.task(id2).unwrap().unwrap();
+    assert_eq!(after.status, "failed");
+    assert!(after
+        .next_action
+        .as_deref()
+        .is_some_and(|s| s.contains("approval arguments changed")));
 }
 
 #[test]
@@ -1084,4 +1193,614 @@ fn workflow_presets_and_approval_run() {
     let done = s.task(id).unwrap().unwrap();
     assert_eq!(done.status, "done");
     assert!(done.result.unwrap().contains("created task 9"));
+}
+
+#[tokio::test]
+async fn google_write_waits_for_approval_and_reads_back() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for body in [
+            r#"{"items":[]}"#,
+            r#"{"id":"ev-9"}"#,
+            r#"{"id":"ev-9","summary":"Khan Designs","start":{"dateTime":"2026-12-16T10:00:00Z"},"end":{"dateTime":"2026-12-16T11:00:00Z"}}"#,
+        ] {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some((head, b)) = text.split_once("\r\n\r\n") {
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if b.len() >= len {
+                        break;
+                    }
+                }
+            }
+            write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    std::env::set_var(
+        "JARVIS_GOOGLE_API_BASE",
+        format!("http://127.0.0.1:{}", addr.port()),
+    );
+    let g = setup();
+    let account = {
+        let gate = g.lock().unwrap();
+        gate.state.execute(
+            "insert into google_accounts(email,scopes,refresh_token,access_token,access_expires,created_at,updated_at) values('owner@example.com','https://www.googleapis.com/auth/calendar',?1,?2,9999999999,1,1)",
+            params![crate::secrets::seal(b"refresh").unwrap(), crate::secrets::seal(b"access").unwrap()],
+        ).unwrap();
+        gate.state
+            .query_row("select last_insert_rowid()", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let token = g.lock().unwrap().issue("admin,tasks").unwrap();
+    let body = json!({"action":"calendar.create","account_id":account,"title":"Khan Designs","args":{"title":"Khan Designs","start":"2026-12-16T10:00:00Z","end":"2026-12-16T11:00:00Z","idempotency_key":"jarvis-task-9"}}).to_string();
+    let (code, text) = request(&g, "POST", "/v1/google/call", token.expose(), &body).await;
+    assert_eq!(code, 200, "{text}");
+    let id = serde_json::from_str::<Value>(&text).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            &format!("/v1/tasks/{id}/approve"),
+            token.expose(),
+            "{}"
+        )
+        .await
+        .0,
+        200
+    );
+    let (code, text) = request(&g, "POST", "/v1/tasks/run", token.expose(), "{}").await;
+    assert_eq!(code, 200, "{text}");
+    let (code, text) = request(&g, "GET", &format!("/v1/tasks/{id}"), token.expose(), "").await;
+    assert_eq!(code, 200);
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["status"], "done", "{task}");
+    assert!(task["result"].as_str().unwrap().contains("ev-9"));
+    assert!(!text.contains("access") && !text.contains("refresh"));
+    server.join().unwrap();
+    std::env::remove_var("JARVIS_GOOGLE_API_BASE");
+}
+
+#[tokio::test]
+async fn provider_routes_keep_keys_sealed_and_refuse_sensitive_cloud() {
+    let g = setup();
+    let token = g.lock().unwrap().issue("admin,status").unwrap();
+    let t = token.expose();
+    let canary = "JARVIS_CANARY_SECRET_7f3a91";
+    let create = json!({
+        "name": "groq",
+        "kind": "groq",
+        "model": "llama-3.1-8b-instant",
+        "api_key": canary,
+        "enabled": true
+    })
+    .to_string();
+    let (code, out) = request(&g, "POST", "/v1/providers", t, &create).await;
+    assert_eq!(code, 200, "{out}");
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    let (code, out) = request(&g, "GET", "/v1/providers", t, "").await;
+    assert_eq!(code, 200, "{out}");
+    assert!(out.contains("has_key") && out.contains("true"));
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    // Sensitive work must never select a cloud provider, even when enabled.
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/route",
+        t,
+        r#"{"role":"conversation","online":true,"sensitive":true}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    assert!(!out.contains("groq"), "{out}");
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/providers/enable",
+        t,
+        r#"{"name":"groq","enabled":false}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/providers/enable",
+            t,
+            r#"{"name":"missing","enabled":true}"#
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/providers",
+            t,
+            r#"{"name":"bad","kind":"unknown","model":"x"}"#
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        request(&g, "POST", "/v1/providers/test", t, r#"{"name":"missing"}"#)
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        request(&g, "DELETE", "/v1/providers", t, r#"{"name":"groq"}"#)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        request(&g, "DELETE", "/v1/providers", t, r#"{"name":"groq"}"#)
+            .await
+            .0,
+        404
+    );
+    let (_, out) = request(&g, "GET", "/v1/providers", t, "").await;
+    assert!(!out.contains("groq"));
+}
+
+#[tokio::test]
+async fn google_routes_never_return_tokens_or_vault_values() {
+    let g = setup();
+    let token = g.lock().unwrap().issue("admin,vault:write").unwrap();
+    let t = token.expose();
+    let canary = "JARVIS_CANARY_SECRET_7f3a91";
+    {
+        let gate = g.lock().unwrap();
+        gate.db
+            .vault("door", &[], &Secret::new(canary.as_bytes().to_vec()), 1)
+            .unwrap();
+        gate.state
+            .execute(
+                "insert into google_accounts(email,scopes,refresh_token,access_token,access_expires,created_at,updated_at) values('owner@example.com','https://www.googleapis.com/auth/calendar',?1,?2,9999999999,1,1)",
+                params![
+                    crate::secrets::seal(canary.as_bytes()).unwrap(),
+                    crate::secrets::seal(canary.as_bytes()).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    let (code, out) = request(&g, "GET", "/v1/google/accounts", t, "").await;
+    assert_eq!(code, 200, "{out}");
+    assert!(out.contains("owner@example.com"));
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    let auth = json!({
+        "client_id": "cid.apps.googleusercontent.com",
+        "redirect_uri": "http://127.0.0.1:8766/callback",
+        "scopes": "openid email https://www.googleapis.com/auth/calendar.readonly"
+    })
+    .to_string();
+    let (code, out) = request(&g, "POST", "/v1/google/authorize", t, &auth).await;
+    assert_eq!(code, 200, "{out}");
+    assert!(out.contains("code_challenge_method=S256"));
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/google/authorize",
+            t,
+            r#"{"client_id":"cid"}"#
+        )
+        .await
+        .0,
+        400
+    );
+    // A vault value must be refused before a Google write task is created.
+    let write = json!({
+        "action": "calendar.create",
+        "account_id": 1,
+        "title": "Khan Designs",
+        "args": {
+            "title": "Khan Designs",
+            "start": "2026-12-16T10:00:00Z",
+            "end": "2026-12-16T11:00:00Z",
+            "note": canary
+        }
+    })
+    .to_string();
+    let (code, out) = request(&g, "POST", "/v1/google/call", t, &write).await;
+    assert_eq!(code, 403, "{out}");
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    assert_eq!(
+        g.lock()
+            .unwrap()
+            .db
+            .tasks(20)
+            .unwrap()
+            .iter()
+            .filter(|x| x.kind == "google")
+            .count(),
+        0
+    );
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/google/call",
+            t,
+            r#"{"action":"unknown","account_id":1}"#
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/google/call",
+            t,
+            r#"{"action":"calendar.list","account_id":0}"#
+        )
+        .await
+        .0,
+        400
+    );
+    let (code, out) = request(&g, "POST", "/v1/google/disconnect", t, r#"{"id":1}"#).await;
+    assert_eq!(code, 200, "{out}");
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    let (code, out) = request(&g, "GET", "/v1/google/accounts", t, "").await;
+    assert_eq!(code, 200, "{out}");
+    assert!(out.contains("revoked"));
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    assert_eq!(
+        request(&g, "POST", "/v1/google/disconnect", t, r#"{"id":999}"#)
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        request(&g, "POST", "/v1/google/disconnect", t, r#"{"id":0}"#)
+            .await
+            .0,
+        400
+    );
+}
+
+#[tokio::test]
+async fn indexing_routes_create_activate_step_stale_and_delete() {
+    let g = setup();
+    let token = g.lock().unwrap().issue("admin").unwrap();
+    let t = token.expose();
+    let (code, out) = request(&g, "GET", "/v1/indexing", t, "").await;
+    assert_eq!(code, 200, "{out}");
+    let before: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(before["items"].as_array().unwrap().len(), 0);
+    let (code, out) = request(
+        &g,
+        "PUT",
+        "/v1/embedding",
+        t,
+        r#"{"provider":"local","model":"mini","enabled":true}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    let create = json!({
+        "action": "create",
+        "provider": "local",
+        "model": "local:mini",
+        "revision": "v1",
+        "dimensions": 8
+    })
+    .to_string();
+    let (code, out) = request(&g, "POST", "/v1/indexing", t, &create).await;
+    assert_eq!(code, 200, "{out}");
+    let id = serde_json::from_str::<Value>(&out).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/indexing",
+            t,
+            &json!({"action":"activate","id":id}).to_string()
+        )
+        .await
+        .0,
+        200
+    );
+    let (code, out) = request(&g, "GET", "/v1/indexing", t, "").await;
+    assert_eq!(code, 200, "{out}");
+    let listed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(listed["items"][0]["model"], "local:mini");
+    assert_eq!(listed["items"][0]["active"], true);
+    assert_eq!(listed["storage"]["vectors"], 0);
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/indexing",
+        t,
+        &json!({"action":"step","id":id}).to_string(),
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["written"], 0);
+    let (code, out) = request(&g, "POST", "/v1/indexing", t, r#"{"action":"stale"}"#).await;
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["stale"], 1);
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/indexing",
+            t,
+            &json!({"action":"rebuild","id":id}).to_string()
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        request(&g, "POST", "/v1/indexing", t, r#"{"action":"bogus"}"#)
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/indexing",
+            t,
+            r#"{"action":"activate","id":999}"#
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/indexing",
+            t,
+            &json!({"action":"delete","id":id}).to_string()
+        )
+        .await
+        .0,
+        200
+    );
+    let (_, out) = request(&g, "GET", "/v1/indexing", t, "").await;
+    let after: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(after["items"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn settings_and_backup_status_routes_report_real_state_without_secrets() {
+    let g = setup();
+    let token = g.lock().unwrap().issue("admin,status").unwrap();
+    let t = token.expose();
+    let canary = "JARVIS_CANARY_SECRET_7f3a91";
+    let create = json!({
+        "name": "groq",
+        "kind": "groq",
+        "model": "llama-3.1-8b-instant",
+        "api_key": canary,
+        "enabled": true
+    })
+    .to_string();
+    assert_eq!(
+        request(&g, "POST", "/v1/providers", t, &create).await.0,
+        200
+    );
+    {
+        let gate = g.lock().unwrap();
+        gate.state
+            .execute(
+                "insert into google_accounts(email,scopes,refresh_token,access_token,access_expires,created_at,updated_at) values('owner@example.com','https://www.googleapis.com/auth/calendar',?1,?2,9999999999,1,1)",
+                params![
+                    crate::secrets::seal(canary.as_bytes()).unwrap(),
+                    crate::secrets::seal(canary.as_bytes()).unwrap()
+                ],
+            )
+            .unwrap();
+        gate.state
+            .execute(
+                "update sync_status set last_attempt=120,last_success=110,ok=1,error=null,attempts=3 where id=1",
+                [],
+            )
+            .unwrap();
+    }
+    let (code, out) = request(&g, "GET", "/v1/settings", t, "").await;
+    assert_eq!(code, 200, "{out}");
+    let settings: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(settings["providers"], 1);
+    assert_eq!(settings["google_accounts"], 1);
+    assert_eq!(settings["privacy"]["vault_cloud"], false);
+    assert_eq!(settings["privacy"]["credentials_returned"], false);
+    assert!(settings["embedding"].is_object());
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    let (code, out) = request(&g, "GET", "/v1/backup/status", t, "").await;
+    assert_eq!(code, 200, "{out}");
+    let backup: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(backup["last_attempt"], 120);
+    assert_eq!(backup["last_success"], 110);
+    assert_eq!(backup["ok"], true);
+    assert_eq!(backup["attempts"], 3);
+    assert!(backup["pending_ops"].as_i64().unwrap() >= 0);
+    assert_eq!(backup["configured"], false);
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+}
+
+#[tokio::test]
+async fn worker_routes_lease_renew_progress_cancel_complete_and_release() {
+    let g = setup();
+    let token = g.lock().unwrap().issue("worker,status").unwrap();
+    let t = token.expose();
+    let canary = "JARVIS_CANARY_SECRET_7f3a91";
+    let first = {
+        let mut gate = g.lock().unwrap();
+        gate.db
+            .vault("door", &[], &Secret::new(canary.as_bytes().to_vec()), 1)
+            .unwrap();
+        gate.db
+            .task_create("coding", "fenced job", "api", 1)
+            .unwrap()
+    };
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/workers/register",
+            t,
+            r#"{"name":"laptop"}"#
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/workers/heartbeat",
+            t,
+            r#"{"name":"laptop"}"#
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            "/v1/workers/heartbeat",
+            t,
+            r#"{"name":"missing"}"#
+        )
+        .await
+        .0,
+        404
+    );
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/workers/lease",
+        t,
+        r#"{"name":"laptop","lease_seconds":60}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    let lease: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(lease["task"]["id"], first);
+    let attempt = lease["attempt_id"].as_str().unwrap().to_string();
+    let fence = lease["fence"].as_i64().unwrap();
+    assert!(!attempt.is_empty() && fence > 0);
+    let (_, out) = request(
+        &g,
+        "POST",
+        "/v1/workers/lease",
+        t,
+        r#"{"name":"laptop","lease_seconds":60}"#,
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["task"],
+        Value::Null
+    );
+    let renew = json!({"name":"laptop","task_id":first,"lease_seconds":60}).to_string();
+    let (code, out) = request(&g, "POST", "/v1/workers/renew", t, &renew).await;
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["attempt_id"],
+        attempt
+    );
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["fence"], fence);
+    let progress = json!({"name":"laptop","task_id":first,"note":"half done"}).to_string();
+    let (code, out) = request(&g, "POST", "/v1/workers/progress", t, &progress).await;
+    assert_eq!(code, 200, "{out}");
+    let leak = json!({"name":"laptop","task_id":first,"note":canary}).to_string();
+    let (code, out) = request(&g, "POST", "/v1/workers/progress", t, &leak).await;
+    assert_eq!(code, 400, "{out}");
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
+    {
+        let mut gate = g.lock().unwrap();
+        gate.db.task_request_cancel(first, 1).unwrap();
+    }
+    let cancel = json!({"name":"laptop","task_id":first}).to_string();
+    let (code, out) = request(&g, "POST", "/v1/workers/cancel", t, &cancel).await;
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["cancel"], true);
+    let wrong = json!({
+        "name": "laptop",
+        "task_id": first,
+        "status": "failed",
+        "result": "cancelled by owner",
+        "attempt_id": "wrong",
+        "fence": fence
+    })
+    .to_string();
+    assert_eq!(
+        request(&g, "POST", "/v1/workers/complete", t, &wrong)
+            .await
+            .0,
+        409
+    );
+    let done = json!({
+        "name": "laptop",
+        "task_id": first,
+        "status": "failed",
+        "result": "cancelled by owner",
+        "attempt_id": attempt,
+        "fence": fence
+    })
+    .to_string();
+    let (code, out) = request(&g, "POST", "/v1/workers/complete", t, &done).await;
+    assert_eq!(code, 200, "{out}");
+    // A second coding task is leased and then released for another worker.
+    let second = {
+        let mut gate = g.lock().unwrap();
+        gate.db
+            .task_create("coding", "release job", "api", 2)
+            .unwrap()
+    };
+    let (_, out) = request(
+        &g,
+        "POST",
+        "/v1/workers/lease",
+        t,
+        r#"{"name":"laptop","lease_seconds":60}"#,
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["task"]["id"],
+        second
+    );
+    let release = json!({"name":"laptop","task_id":second}).to_string();
+    let (code, out) = request(&g, "POST", "/v1/workers/release", t, &release).await;
+    assert_eq!(code, 200, "{out}");
+    let (code, out) = request(&g, "GET", "/v1/workers", t, "").await;
+    assert_eq!(code, 200, "{out}");
+    assert!(out.contains("laptop"));
+    assert!(!out.contains(canary) && !out.contains("CANARY"));
 }

@@ -6,6 +6,8 @@ export const dynamic = "force-dynamic";
 const LIMIT = 65536;
 const GET_PATHS = new Set([
   "/v1/status",
+  "/v1/doctor",
+  "/v1/settings",
   "/v1/nodes",
   "/v1/jobs",
   "/v1/workers",
@@ -14,7 +16,50 @@ const GET_PATHS = new Set([
   "/v1/conflicts",
   "/v1/integrations",
   "/v1/tasks",
+  "/v1/providers",
+  "/v1/routing",
+  "/v1/embedding",
+  "/v1/models",
+  "/v1/google/accounts",
+  "/v1/indexing",
+  "/v1/reminders",
+  "/v1/schedules",
+  "/v1/brief",
+  "/v1/workflows",
+  "/v1/backup/status",
 ]);
+
+const POST_PATHS = new Set([
+  "/v1/chat",
+  "/v1/tasks",
+  "/v1/tasks/run",
+  "/v1/tasks/prune",
+  "/v1/providers",
+  "/v1/providers/test",
+  "/v1/providers/enable",
+  "/v1/routing",
+  "/v1/route",
+  "/v1/models",
+  "/v1/models/enable",
+  "/v1/models/test",
+  "/v1/embedding",
+  "/v1/indexing",
+  "/v1/google/authorize",
+  "/v1/google/complete",
+  "/v1/google/disconnect",
+  "/v1/google/call",
+  "/v1/reminders",
+  "/v1/schedules",
+  "/v1/brief",
+  "/v1/patches/decide",
+  "/v1/admin/sync",
+  "/v1/admin/backup",
+  "/v1/admin/restore",
+]);
+
+function taskAction(path: string): boolean {
+  return /^\/v1\/tasks\/\d+\/(cancel|resume|approve|checkpoint)$/.test(path);
+}
 
 async function isOwner(token: string): Promise<boolean> {
   const url = process.env.SUPABASE_URL;
@@ -44,7 +89,7 @@ function gateway(): { url: string; token: string } | null {
 
 async function call(
   path: string,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   body?: unknown,
 ): Promise<Response> {
   const g = gateway();
@@ -104,6 +149,8 @@ export async function POST(request: Request) {
     id?: unknown;
     action?: unknown;
     path?: unknown;
+    method?: unknown;
+    body?: unknown;
     text?: unknown;
     key?: unknown;
   };
@@ -111,6 +158,13 @@ export async function POST(request: Request) {
     body = await request.json();
   } catch {
     return Response.json({ error: "bad request" }, { status: 400 });
+  }
+  if (typeof body.path === "string" && body.path !== "/v1/chat" && body.path !== "/v1/facts/delete") {
+    const method = body.method === "PUT" ? "PUT" : body.method === "DELETE" ? "DELETE" : "POST";
+    if (!POST_PATHS.has(body.path) && !taskAction(body.path)) {
+      return Response.json({ error: "bad request" }, { status: 400 });
+    }
+    return call(body.path, method, body.body);
   }
   if (body.path === "/v1/chat") {
     const text = typeof body.text === "string" ? body.text.trim() : "";

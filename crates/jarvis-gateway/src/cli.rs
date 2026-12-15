@@ -36,6 +36,10 @@ pub fn cli(args: &[&str]) -> Result<Command> {
             "/v1/tasks",
             json!({"kind":"calendar","title":title,"when":when}),
         ),
+        ["task", "add", "free", title, when] => post(
+            "/v1/tasks",
+            json!({"kind":"calendar","action":"find_free","title":title,"when":when,"duration_minutes":60}),
+        ),
         ["task", id] => get(&format!(
             "/v1/tasks/{}",
             id.parse::<i64>().map_err(|_| BAD)?
@@ -88,7 +92,151 @@ pub fn cli(args: &[&str]) -> Result<Command> {
             format!("/v1/{}", args[0]),
             json!({"id":id.parse::<i64>().map_err(|_|BAD)?}),
         )),
-        ["models"] | ["models", "list"] => get("/local/models"),
+        ["models"] | ["models", "list"] => get("/v1/models"),
+        ["models", "add", name, path, rest @ ..] if rest.len() <= 14 => {
+            let mut body = json!({"name":name,"path":path});
+            let mut i = 0;
+            while i < rest.len() {
+                let flag = rest[i];
+                let value = rest.get(i + 1).ok_or(BAD)?;
+                match flag {
+                    "--sha256" => body["sha256"] = json!(value),
+                    "--context" => {
+                        body["context"] = json!(value.parse::<i64>().map_err(|_| BAD)?)
+                    }
+                    "--threads" => {
+                        body["threads"] = json!(value.parse::<i64>().map_err(|_| BAD)?)
+                    }
+                    "--required-mb" => {
+                        body["required_mb"] = json!(value.parse::<i64>().map_err(|_| BAD)?)
+                    }
+                    "--command" => body["command"] = json!(value),
+                    "--endpoint" => body["endpoint"] = json!(value),
+                    _ => return Err(BAD),
+                }
+                i += 2;
+            }
+            post("/v1/models", body)
+        }
+        ["models", "enable", name] => {
+            post("/v1/models/enable", json!({"name":name,"enabled":true}))
+        }
+        ["models", "disable", name] => {
+            post("/v1/models/enable", json!({"name":name,"enabled":false}))
+        }
+        ["models", "test", name] => post("/v1/models/test", json!({"name":name})),
+        ["models", "remove", name] => {
+            Ok(("DELETE".into(), "/v1/models".into(), json!({"name":name})))
+        }
+        ["providers"] | ["providers", "list"] => get("/v1/providers"),
+        ["providers", "add", name, kind, model, rest @ ..] if rest.len() <= 2 => {
+            let mut body = json!({"name":name,"kind":kind,"model":model,"enabled":true});
+            for item in rest {
+                if *item == "--key" {
+                    body["api_key"] = json!("__stdin__");
+                } else {
+                    body["endpoint"] = json!(item);
+                }
+            }
+            post("/v1/providers", body)
+        }
+        ["providers", "enable", name] => {
+            post("/v1/providers/enable", json!({"name":name,"enabled":true}))
+        }
+        ["providers", "disable", name] => {
+            post("/v1/providers/enable", json!({"name":name,"enabled":false}))
+        }
+        ["providers", "test", name] => post("/v1/providers/test", json!({"name":name})),
+        ["providers", "remove", name] => Ok((
+            "DELETE".into(),
+            "/v1/providers".into(),
+            json!({"name":name}),
+        )),
+        ["google", "accounts"] => get("/v1/google/accounts"),
+        ["google", "call", action, account, input] => post(
+            "/v1/google/call",
+            json!({"action":action,"account_id":account.parse::<i64>().map_err(|_| BAD)?,"args":serde_json::from_str::<Value>(input).map_err(|_| BAD)?}),
+        ),
+        ["google", "write", action, account, title, input] => post(
+            "/v1/google/call",
+            json!({"action":action,"account_id":account.parse::<i64>().map_err(|_| BAD)?,"title":title,"args":serde_json::from_str::<Value>(input).map_err(|_| BAD)?}),
+        ),
+        ["task", "add", "google", title, action, account, input] => post(
+            "/v1/tasks",
+            json!({"kind":"google","title":title,"action":action,"account_id":account.parse::<i64>().map_err(|_| BAD)?,"args":serde_json::from_str::<Value>(input).map_err(|_| BAD)?}),
+        ),
+        ["google", "authorize", client_id, redirect_uri, scopes] => post(
+            "/v1/google/authorize",
+            json!({"client_id":client_id,"redirect_uri":redirect_uri,"scopes":scopes}),
+        ),
+        ["google", "complete", code, state, client_id]
+        | ["google", "complete", code, state, client_id, "--secret"] => {
+            let mut body = json!({"code":code,"state":state,"client_id":client_id});
+            if args.len() == 6 {
+                body["client_secret"] = json!("__stdin__");
+            }
+            post("/v1/google/complete", body)
+        }
+        ["google", "disconnect", id] => post(
+            "/v1/google/disconnect",
+            json!({"id":id.parse::<i64>().map_err(|_| BAD)?}),
+        ),
+        ["routing"] => get("/v1/routing"),
+        ["routing", "resolve", role] => post("/v1/route", json!({"role":role})),
+        ["routing", "set", mode, rest @ ..] if rest.len() <= 8 => {
+            let mut roles = serde_json::Map::new();
+            for pair in rest {
+                let (role, provider) = pair.split_once('=').ok_or(BAD)?;
+                roles.insert(role.to_string(), json!(provider));
+            }
+            post(
+                "/v1/routing",
+                json!({"mode":mode,"roles":Value::Object(roles)}),
+            )
+        }
+        ["indexing"] | ["indexing", "list"] => get("/v1/indexing"),
+        ["indexing", "create", provider, model] => post(
+            "/v1/indexing",
+            json!({"action":"create","provider":provider,"model":model}),
+        ),
+        ["indexing", "create", provider, model, revision] => post(
+            "/v1/indexing",
+            json!({"action":"create","provider":provider,"model":model,"revision":revision}),
+        ),
+        ["indexing", "activate", id] => post(
+            "/v1/indexing",
+            json!({"action":"activate","id":id.parse::<i64>().map_err(|_| BAD)?}),
+        ),
+        ["indexing", "rebuild", id] => post(
+            "/v1/indexing",
+            json!({"action":"rebuild","id":id.parse::<i64>().map_err(|_| BAD)?}),
+        ),
+        ["indexing", "delete", id] => post(
+            "/v1/indexing",
+            json!({"action":"delete","id":id.parse::<i64>().map_err(|_| BAD)?}),
+        ),
+        ["indexing", "step"] => post("/v1/indexing", json!({"action":"step"})),
+        ["indexing", "step", id] => post(
+            "/v1/indexing",
+            json!({"action":"step","id":id.parse::<i64>().map_err(|_| BAD)?}),
+        ),
+        ["embedding"] => get("/v1/embedding"),
+        ["embedding", "off"] => Ok((
+            "PUT".into(),
+            "/v1/embedding".into(),
+            json!({"provider":"disabled","enabled":false}),
+        )),
+        ["embedding", "set", provider, model, rest @ ..] if rest.len() <= 2 => {
+            let mut body = json!({"provider":provider,"model":model,"enabled":true});
+            for item in rest {
+                if *item == "--key" {
+                    body["api_key"] = json!("__stdin__");
+                } else {
+                    body["endpoint"] = json!(item);
+                }
+            }
+            Ok(("PUT".into(), "/v1/embedding".into(), body))
+        }
         ["sync"] | ["sync", "now"] => post("/v1/admin/sync", json!({})),
         ["export"] => post("/local/export", json!({})),
         ["purge", "--confirm"] => post("/local/purge", json!({"confirm":true})),
@@ -191,6 +339,9 @@ pub async fn run(args: &[&str]) -> Result<()> {
         "/v1/vault/item" => Some("value"),
         "/local/pair" => Some("pin"),
         "/v1/vault/get" if cmd.2["grant"] != true => Some("pin"),
+        "/v1/providers" if cmd.2["api_key"] == "__stdin__" => Some("api_key"),
+        "/v1/embedding" if cmd.2["api_key"] == "__stdin__" => Some("api_key"),
+        "/v1/google/complete" if cmd.2["client_secret"] == "__stdin__" => Some("client_secret"),
         _ => None,
     };
     if let Some(k) = key {
@@ -255,6 +406,22 @@ async fn serve() -> Result<()> {
             }
         })
         .map_err(|_| DOWN)?;
+    let index_gate = gate.clone();
+    std::thread::Builder::new()
+        .name("indexing".into())
+        .spawn(move || loop {
+            system().sleep_ms(60_000);
+            let Some(ts) = system().unix_seconds() else {
+                continue;
+            };
+            let Ok(mut guard) = index_gate.lock() else {
+                break;
+            };
+            if guard.index_tick(ts).is_err() {
+                eprintln!("Indexing loop unavailable")
+            }
+        })
+        .map_err(|_| DOWN)?;
     let reminder_gate = gate.clone();
     std::thread::Builder::new()
         .name("reminders".into())
@@ -270,6 +437,22 @@ async fn serve() -> Result<()> {
             }
         })
         .map_err(|_| DOWN)?;
+    if std::env::var("SUPABASE_URL").is_ok_and(|v| !v.is_empty()) {
+        let interval = std::env::var("JARVIS_SYNC_INTERVAL")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(900)
+            .clamp(60, 86400);
+        std::thread::Builder::new()
+            .name("sync".into())
+            .spawn(move || loop {
+                system().sleep_ms(interval * 1000);
+                if let Some(ts) = system().unix_seconds() {
+                    super::start_sync(ts);
+                }
+            })
+            .map_err(|_| DOWN)?;
+    }
     super::cloud::start()?;
     super::voice::start(gate.clone());
     if let Ok(token) = std::env::var("JARVIS_BOT_TOKEN") {
