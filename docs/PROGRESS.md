@@ -1,6 +1,19 @@
 # PROGRESS
 Stage 16 packaging and host checks implemented. Release sign-off pending the long soak and Android verification below.
 
+## Owner test guide and README refresh · 2026-12-15
+
+Added:
+- `docs/OWNER_TEST.md`: step-by-step owner checklist with commands,
+  expected results, tick boxes, final sign-off table and clean-up steps.
+- `docs/assets/logo.svg` and `docs/assets/banner.svg`: local Project-X logos.
+- `README.md`: banner, logo, badges, table of contents, system, request and
+  task lifecycle flowcharts, tech stack table, owner test link and updated
+  documentation map.
+
+Next action: run the steps in `docs/OWNER_TEST.md` on Linux and the real A10.
+Do not mark A10 or live-service checks passed until measured.
+
 ## Project-X remaining software checkpoint · 2026-12-15
 
 Implemented on the host and covered by tests:

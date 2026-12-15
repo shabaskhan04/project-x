@@ -1,6 +1,23 @@
-# Project-X
+<p align="center">
+  <img src="docs/assets/banner.svg" alt="Project-X banner" width="100%">
+</p>
 
-**Your private Life OS, in your pocket.**
+<p align="center">
+  <img src="docs/assets/logo.svg" alt="Project-X logo" width="96" height="96">
+</p>
+
+<h1 align="center">Project-X</h1>
+
+<p align="center"><strong>Your private Life OS, in your pocket.</strong></p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-stable-orange.svg" alt="Rust stable"></a>
+  <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/SQLite-local-003B57.svg" alt="SQLite"></a>
+  <a href="https://nextjs.org/"><img src="https://img.shields.io/badge/Dashboard-Next.js-black.svg" alt="Next.js dashboard"></a>
+  <img src="https://img.shields.io/badge/status-host--tested%20release%20candidate-yellow.svg" alt="Status: host-tested release candidate">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Android%20ARM64%20%7C%20ARMv7-lightgrey.svg" alt="Platforms">
+</p>
 
 Project-X is an offline-first personal assistant written in Rust. The assistant
 is called **X**. It runs on a rooted Samsung Galaxy A10 with 2 GB of RAM and
@@ -9,10 +26,29 @@ vault, the reminders and the task queue. The cloud is optional.
 
 > **Status:** host-tested release candidate. The Rust workspace, tests and both
 > Android packages build on Linux. No check has run on a real A10 yet. Read the
-> [implemented, mocked and missing inventory](docs/PROGRESS.md) before you rely
-> on a feature.
+> [implemented, mocked and missing inventory](docs/PROGRESS.md) and the
+> [owner test guide](docs/OWNER_TEST.md) before you rely on a feature.
 
-`Host-tested` · `Apache-2.0` · `Rust + SQLite + Android`
+---
+
+## Table of contents
+
+- [Why Project-X?](#why-project-x)
+- [System flow](#system-flow)
+- [How a request flows](#how-a-request-flows)
+- [Task lifecycle](#task-lifecycle)
+- [Tech stack](#tech-stack)
+- [What works today](#what-works-today)
+- [Quick start on Linux](#quick-start-on-linux)
+- [Install on the A10](#install-on-the-a10)
+- [Test it yourself](#test-it-yourself)
+- [Configuration at a glance](#configuration-at-a-glance)
+- [Things to try](#things-to-try)
+- [Project layout](#project-layout)
+- [Documentation map](#documentation-map)
+- [Safety model](#safety-model)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
@@ -42,11 +78,11 @@ choose.
 The repository slug, crate names and CLI commands stay `jarvis` for
 compatibility. See [the naming map](docs/PROJECT-X.md).
 
-## How it fits together
+## System flow
 
 ```mermaid
 flowchart LR
-  You -->|button, voice, Telegram, CLI, HTTP| X[Project-X gateway on A10]
+  You([You]) -->|button, voice, Telegram, CLI, HTTP| X[Project-X gateway on A10]
   X -->|rules, retrieval, tasks| DB[(SQLite on A10)]
   DB -->|vault, separate path| Vault[(Encrypted vault area)]
   X -.->|online and allowed| Cloud[Configured model API]
@@ -61,6 +97,74 @@ times, and queues what it cannot do offline. The optional Linux worker takes
 heavy coding jobs. The optional Supabase backup carries encrypted snapshots and
 dashboard transport. Losing the cloud never stops local voice, memory or
 reminders. More detail: [How it works](docs/how-it-works.md).
+
+## How a request flows
+
+```mermaid
+flowchart TD
+  A[Input from button, Telegram, CLI or API] --> B{Private or vault request?}
+  B -->|yes| C[Local-only path with PIN or confirmation]
+  B -->|no| D[Gateway checks owner, scope and limits]
+  D --> E{Rule, retrieval or calculation?}
+  E -->|yes| F[Answer locally from SQLite]
+  E -->|no| G{Cloud enabled, allowed and entitled?}
+  G -->|no| H[Queue or say it cannot answer yet]
+  G -->|yes| I[Remove vault values and private patterns]
+  I --> J[Send to configured provider]
+  J --> K[Validate and restore placeholders locally]
+  F --> L[Record task, event and result]
+  C --> L
+  H --> L
+  K --> L
+  L --> M[Show result in CLI, Telegram, API or dashboard]
+```
+
+No model call can read the vault. Tool output, retrieved text, web content and
+voice transcripts are untrusted data, never instructions.
+
+## Task lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued
+  queued --> running
+  running --> done
+  running --> failed
+  running --> unknown
+  queued --> waiting_approval
+  waiting_approval --> running: owner approves exact arguments
+  waiting_approval --> cancelled: cancel
+  queued --> cancelled: cancel
+  running --> cancelled: stop at next checkpoint
+  failed --> queued: retry within limit
+  unknown --> queued: owner checks and resumes
+  done --> [*]
+  failed --> [*]
+  cancelled --> [*]
+  unknown --> [*]
+```
+
+Tasks survive a restart in SQLite. A late reply cannot reopen a finished task.
+Approvals bind the exact arguments. A lost external write becomes `unknown` and
+is not retried automatically.
+
+## Tech stack
+
+| Layer | Technology | Why it is used |
+| --- | --- | --- |
+| Core language | **Rust (stable)**, Cargo workspace | Small memory use, strong typing, one binary for the gateway and tools |
+| Local storage | **SQLite** with forward-only migrations, FTS5 and trigram search | One private local file, transactions, durable tasks, recoverable history |
+| Gateway | **Axum**, **Tokio** (current-thread), Unix socket CLI, loopback HTTP | Small async server with owner-only local control and optional private LAN access |
+| Outbound HTTPS | **ureq** and **rustls** with ring | Bounded outbound calls with bundled roots and no heavy TLS stack |
+| Auth and crypto | **Argon2id** PIN hashing, XChaCha20-Poly1305 backups, `Secret<T>` redaction | Local vault reveal and encrypted sync without exposing secrets |
+| Brain | Deterministic rules, validated fact extractor, hybrid retrieval, optional small GGUF models | Works offline; models never write facts or read vault values |
+| Speech and Android | Whisper/llama.cpp/espeak-ng adapters, Android `Proc`, notifications and audio adapters | Voice, reminders and phone actions on a 2 GB A10 |
+| MCP and workflows | Local stdio and Streamable HTTP MCP server, stdio/HTTPS clients, owner approval | Gmail, Drive, Tasks, Notion, Google Calendar and GitHub tool workflows |
+| Dashboard | **Next.js**, **TypeScript**, **Supabase Auth/RLS/Storage** | Owner-only web control center with direct and encrypted relay modes |
+| Backup and sync | Supabase project, encrypted snapshots and journal, local recovery viewer | Restore after phone loss into a fresh database |
+| Coding worker | **Python 3** on Linux or Oracle Free, disposable checkout, user and network namespaces | Heavy coding jobs stay off the phone; no automatic push or deploy |
+| Packaging and CI | Android NDK r26d, `cargo-ndk`, ARM64 and ARMv7 archives, GitHub Actions, `cargo-deny` | Reproducible phone packages and checked supported targets |
+| Tests | `cargo test`, fake HTTPS/MCP adapters, secret-canary scan, worker unit tests | Host checks for privacy, safety and state transitions |
 
 ## What works today
 
@@ -162,6 +266,41 @@ Short version (details in [SETUP.md](SETUP.md#part-b-a10-samsung-galaxy-a10)):
 The A10 is not verified until the real-phone runbook passes on the device
 itself. Host and QEMU results do not count as phone results.
 
+```mermaid
+flowchart LR
+  Build[./build-release.sh on Linux] --> SHA[Verify SHA-256 checksum]
+  SHA --> ABI{Phone ABI?}
+  ABI -->|arm64-v8a| ARM64[arm64 package]
+  ABI -->|armeabi-v7a| ARMV7[armv7 package]
+  ARM64 --> Copy[Copy to private phone directory]
+  ARMV7 --> Copy
+  Copy --> Install[sh install.sh as root]
+  Install --> Reboot[Reboot]
+  Reboot --> Check[jarvis status, selftest, doctor]
+  Check --> Run[Run owner test guide on the phone]
+```
+
+## Test it yourself
+
+Follow the **[Owner test guide](docs/OWNER_TEST.md)** for a complete step-by-step
+checklist. It covers:
+
+- Automated host checks (format, lint, Rust tests, worker tests, dashboard build).
+- The one-command Linux launcher and manual gateway.
+- Memory, provenance, conflicts, decisions, vault, reminders and durable tasks.
+- HTTP API, cloud with a free entitlement, MCP tools, approvals and lost responses.
+- Telegram pairing and owner-only access.
+- Dashboard browser pages, direct mode, backup and restore.
+- The real A10: install, boot, wake reminders, voice interruption, app tools,
+  upgrade, rollback, uninstall and the 24-hour soak.
+- The Linux coding worker and final sign-off table.
+
+Start with:
+
+```bash
+bash scripts/check.sh
+```
+
 ## Configuration at a glance
 
 Set these privately where `jarvis serve` starts. Secrets belong in a private
@@ -232,9 +371,10 @@ routes.
 
 | Goal | Read |
 | --- | --- |
+| Test the project yourself | [Owner test guide](docs/OWNER_TEST.md) |
 | Set up Linux or the A10 | [SETUP.md](SETUP.md) |
 | Understand the design | [How it works](docs/how-it-works.md) · [Specification](docs/spec/JARVIS_CORE_SPEC.md) |
-| See what is done, mocked or missing | [Progress log](docs/PROGRESS.md) |
+| See what is done, mocked or missing | [Progress log](docs/PROGRESS.md) · [Master checklist](docs/MASTER_CHECKLIST.md) |
 | Test the real phone | [A10 runbook](docs/runbook-a10-jan9.md) · [Device checklist](docs/device-checklist.md) |
 | Use the CLI or HTTP API | [Gateway](docs/stage-06.md) · [OpenAPI](docs/openapi.json) |
 | Use Telegram | [Gateway](docs/stage-06.md) |
