@@ -69,6 +69,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/tasks/prune", "tasks"),
     ("POST", "/v1/tasks/run", "tasks"),
     ("GET", "/v1/tasks/{id}", "tasks"),
+    ("GET", "/v1/tasks/{id}/events", "tasks"),
+    ("POST", "/v1/tasks/{id}/checkpoint", "tasks"),
     ("POST", "/v1/tasks/{id}/cancel", "tasks"),
     ("POST", "/v1/tasks/{id}/resume", "tasks"),
     ("POST", "/v1/tasks/{id}/approve", "tasks"),
@@ -109,6 +111,7 @@ pub fn schema() -> String {
                 ("POST", "/v1/tasks") => &["title"],
                 ("POST", "/v1/context/packet") => &["query", "provider"],
                 ("POST", "/v1/brief") => &["action"],
+                ("POST", "/v1/tasks/{id}/checkpoint") => &["checkpoint"],
                 (_, "/v1/vault/get") => &["label", "pin", "confirm"],
                 (_, "/v1/vault/item") => &["label", "value"],
                 ("PUT", _) => &["value"],
@@ -180,13 +183,24 @@ fn task_json(t: &jarvis_storage::Task) -> Value {
     json!({
         "id":t.id,"kind":t.kind,"title":t.title,"status":t.status,
         "channel":t.channel,"result":t.result,"next_action":t.next_action,
-        "approvals":t.approvals,"created_at":t.created_at,"updated_at":t.updated_at
+        "approvals":t.approvals,"created_at":t.created_at,"updated_at":t.updated_at,
+        "priority":t.priority,"depends_on":t.depends_on,"retries":t.retries,
+        "max_retries":t.max_retries,"next_retry_at":t.next_retry_at,
+        "checkpoint":t.checkpoint
     })
 }
 struct CalendarSpec {
     server: String,
-    when: String,
+    action: String,
+    event_id: Option<String>,
+    when: Option<String>,
     duration: i64,
+}
+fn valid_event_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-@.".contains(&b))
 }
 fn calendar_spec(payload: &str) -> Result<CalendarSpec> {
     if payload.len() > 1024 {
@@ -202,44 +216,78 @@ fn calendar_spec(payload: &str) -> Result<CalendarSpec> {
                     .all(|b| b.is_ascii_alphanumeric() || b"@._-".contains(&b))
         })
         .ok_or(BAD)?;
-    let when = v["when"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
-        .ok_or(BAD)?;
+    let action = v["action"].as_str().unwrap_or("create");
+    if !matches!(action, "create" | "update" | "cancel" | "availability") {
+        return Err(BAD);
+    }
+    let event_id = v["event_id"].as_str().map(String::from);
+    if matches!(action, "update" | "cancel") && !event_id.as_deref().is_some_and(valid_event_id) {
+        return Err(BAD);
+    }
+    let when = match v["when"].as_str() {
+        Some(s) if !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control) => {
+            Some(s.to_string())
+        }
+        _ => None,
+    };
+    if matches!(action, "create" | "update" | "availability") && when.is_none() {
+        return Err(BAD);
+    }
     let duration = v["duration"].as_i64().unwrap_or(30);
     if !(15..=480).contains(&duration) {
         return Err(BAD);
     }
     Ok(CalendarSpec {
         server: server.into(),
-        when: when.into(),
+        action: action.into(),
+        event_id,
+        when,
         duration,
     })
 }
 fn calendar_request(id: i64, title: &str, spec: &CalendarSpec, ts: i64) -> Result<(Value, String)> {
-    let plan = store(jarvis_storage::time::parse(&spec.when, &system(), &zone()))?;
-    if plan.cron.is_some() || plan.due < ts {
-        return Err(BAD);
-    }
-    let start = jiff::Timestamp::from_second(plan.due)
-        .map_err(|_| BAD)?
-        .to_string();
-    let end = jiff::Timestamp::from_second(plan.due.saturating_add(spec.duration * 60))
-        .map_err(|_| BAD)?
-        .to_string();
-    Ok((
-        json!({
-            "server":spec.server,
-            "tool":"create_event",
-            "arguments":{
-                "title":title,
-                "start":start,
-                "end":end,
-                "idempotency_key":format!("jarvis-task-{id}")
-            }
+    let key = format!("jarvis-task-{id}");
+    let start = if let Some(when) = &spec.when {
+        let plan = store(jarvis_storage::time::parse(when, &system(), &zone()))?;
+        if plan.cron.is_some() || plan.due < ts {
+            return Err(BAD);
+        }
+        jiff::Timestamp::from_second(plan.due)
+            .map_err(|_| BAD)?
+            .to_string()
+    } else {
+        String::new()
+    };
+    let end = if start.is_empty() {
+        String::new()
+    } else {
+        let seconds = start
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| BAD)?
+            .as_second();
+        jiff::Timestamp::from_second(seconds.saturating_add(spec.duration * 60))
+            .map_err(|_| BAD)?
+            .to_string()
+    };
+    let req = match spec.action.as_str() {
+        "update" => json!({
+            "server":spec.server,"tool":"update_event",
+            "arguments":{"id":spec.event_id,"title":title,"start":start,"end":end,"idempotency_key":key}
         }),
-        start,
-    ))
+        "cancel" => json!({
+            "server":spec.server,"tool":"delete_event",
+            "arguments":{"id":spec.event_id,"idempotency_key":key}
+        }),
+        "availability" => json!({
+            "server":spec.server,"tool":"list_events",
+            "arguments":{"time_min":start,"time_max":end}
+        }),
+        _ => json!({
+            "server":spec.server,"tool":"create_event",
+            "arguments":{"title":title,"start":start,"end":end,"idempotency_key":key}
+        }),
+    };
+    Ok((req, start))
 }
 fn mcp_text(v: &Value) -> Result<String> {
     v["untrusted"]
@@ -262,13 +310,48 @@ fn calendar_run(
     call: &mut dyn FnMut(&Value, &Store, &Connection) -> Result<Value>,
 ) -> Result<()> {
     let spec = calendar_spec(task.payload.as_deref().ok_or(BAD)?)?;
-    let (create, start) = calendar_request(task.id, &task.title, &spec, ts)?;
-    if task.status == "queued"
-        && !store(db.task_update(task.id, "running", None, Some("calendar write"), ts))?
+    let (request, start) = calendar_request(task.id, &task.title, &spec, ts)?;
+    let note = if spec.action == "availability" {
+        "calendar read"
+    } else {
+        "calendar write"
+    };
+    if task.status == "queued" && !store(db.task_update(task.id, "running", None, Some(note), ts))?
     {
         return Err(CONFLICT);
     }
-    let created = call(&create, db, state);
+    // Availability is a read: return the bounded text and finish.
+    if spec.action == "availability" {
+        return match call(&request, db, state) {
+            Ok(v) => {
+                let text = mcp_text(&v)?;
+                let excerpt: String = text.chars().take(4096).collect();
+                let result = format!("Availability: {excerpt}");
+                if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
+                    Err(CONFLICT)
+                } else {
+                    Ok(())
+                }
+            }
+            Err(e) => calendar_write_error(db, task.id, e, ts),
+        };
+    }
+    // Cancel needs only the delete acknowledgement.
+    if spec.action == "cancel" {
+        return match call(&request, db, state) {
+            Ok(_) => {
+                let event_id = spec.event_id.as_deref().unwrap_or("");
+                let result = format!("Event {event_id} cancelled");
+                if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
+                    Err(CONFLICT)
+                } else {
+                    Ok(())
+                }
+            }
+            Err(e) => calendar_write_error(db, task.id, e, ts),
+        };
+    }
+    let created = call(&request, db, state);
     let event_id = match created {
         Ok(v) => mcp_text(&v)
             .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|_| BAD))
@@ -322,7 +405,12 @@ fn calendar_run(
             })
     });
     if verified {
-        let result = format!("Event {event_id} created and read back for {start}");
+        let verb = if spec.action == "update" {
+            "updated"
+        } else {
+            "created"
+        };
+        let result = format!("Event {event_id} {verb} and read back for {start}");
         if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {
             return Err(CONFLICT);
         }
@@ -332,6 +420,20 @@ fn calendar_run(
             "unknown",
             None,
             Some("event may exist; check calendar before resuming"),
+            ts,
+        ))?;
+    }
+    Ok(())
+}
+fn calendar_write_error(db: &mut Store, id: i64, e: Code, ts: i64) -> Result<()> {
+    if matches!(e, DENY | BAD | MISS | Code::PRECONDITION_REQUIRED) {
+        store(db.task_update(id, "failed", None, Some("calendar access denied"), ts))?;
+    } else {
+        store(db.task_update(
+            id,
+            "unknown",
+            None,
+            Some("check calendar before resuming"),
             ts,
         ))?;
     }
@@ -501,6 +603,11 @@ impl Gateway {
                     self.db
                         .task_update(id, "failed", None, Some("retry the request"), ts),
                 )?;
+                if let Some(t) = store(self.db.task(id))? {
+                    if t.retries < t.max_retries {
+                        store(self.db.task_retry(id, ts, ts + retry_backoff(t.retries)))?;
+                    }
+                }
             }
         }
         Ok(())
@@ -577,6 +684,10 @@ impl Gateway {
             }
         }
     }
+}
+/// Exponential backoff in seconds: 60, 120, 240, 480, 960, 1920.
+fn retry_backoff(retries: i64) -> i64 {
+    60 * (1i64 << retries.clamp(0, 5))
 }
 fn zone() -> jiff::tz::TimeZone {
     jarvis_storage::time::timezone(None, &system())
@@ -722,7 +833,9 @@ impl Gateway {
                 .filter(|id| *id > 0)
                 .and_then(|id| match action {
                     None => Some((id, None)),
-                    Some("cancel" | "resume" | "approve") => Some((id, action)),
+                    Some("cancel" | "resume" | "approve" | "events" | "checkpoint") => {
+                        Some((id, action))
+                    }
                     Some(_) => None,
                 })
         });
@@ -732,6 +845,8 @@ impl Gateway {
             match task {
                 Some((_, Some("cancel"))) => "/v1/tasks/{id}/cancel",
                 Some((_, Some("resume"))) => "/v1/tasks/{id}/resume",
+                Some((_, Some("events"))) => "/v1/tasks/{id}/events",
+                Some((_, Some("checkpoint"))) => "/v1/tasks/{id}/checkpoint",
                 _ => "/v1/tasks/{id}/approve",
             }
         } else if task.is_some() {
@@ -833,24 +948,37 @@ impl Gateway {
                 let kind = v["kind"].as_str().unwrap_or("task");
                 safe(title)?;
                 let (payload, approval) = if kind == "calendar" {
-                    let when = field(&v, "when")?;
+                    let action = v["action"].as_str().unwrap_or("create");
+                    if !matches!(action, "create" | "update" | "cancel" | "availability") {
+                        return Err(BAD);
+                    }
+                    let when = v["when"].as_str();
+                    if matches!(action, "create" | "update" | "availability")
+                        && when.filter(|s| !s.trim().is_empty()).is_none()
+                    {
+                        return Err(BAD);
+                    }
                     let duration = v["duration_minutes"].as_i64().unwrap_or(30);
                     let server = v["server"].as_str().unwrap_or("calendar");
+                    let event_id = v["event_id"].as_str();
                     if !(15..=480).contains(&duration)
                         || server.is_empty()
                         || server.len() > 100
                         || !server
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || b"@._-".contains(&b))
+                        || (matches!(action, "update" | "cancel")
+                            && !event_id.is_some_and(valid_event_id))
                     {
                         return Err(BAD);
                     }
                     let payload = json!({
-                        "server":server,"when":when,"duration":duration
+                        "server":server,"action":action,"event_id":event_id,
+                        "when":when,"duration":duration
                     })
                     .to_string();
-                    // A calendar write always waits for the owner.
-                    (Some(payload), true)
+                    // Calendar writes always wait for the owner; availability is a read.
+                    (Some(payload), action != "availability")
                 } else if kind == "brief" {
                     (brief::payload_from(&v)?, false)
                 } else {
@@ -865,13 +993,13 @@ impl Gateway {
                 let depends_on = v["depends_on"].as_str();
                 let max_retries = v["max_retries"].as_i64();
                 if priority.is_some() || depends_on.is_some() || max_retries.is_some() {
-                    let _ = store(self.db.task_configure(
+                    store(self.db.task_configure(
                         id,
                         priority,
                         depends_on.map(Some),
                         max_retries,
                         ts,
-                    ));
+                    ))?;
                 }
                 if approval
                     && !store(self.db.task_update(
@@ -1003,6 +1131,24 @@ impl Gateway {
                     ("GET", None) => {
                         let t = store(self.db.task(id))?.ok_or(MISS)?;
                         Ok(task_json(&t))
+                    }
+                    ("GET", Some("events")) => {
+                        if store(self.db.task(id))?.is_none() {
+                            return Err(MISS);
+                        }
+                        let events = store(self.db.task_events(id))?;
+                        Ok(json!({"id":id,"events":events}))
+                    }
+                    ("POST", Some("checkpoint")) => {
+                        let value = field(&v, "checkpoint")?;
+                        safe(value)?;
+                        if store(self.db.task_checkpoint(id, Some(value), ts))? {
+                            Ok(done)
+                        } else if store(self.db.task(id))?.is_none() {
+                            Err(MISS)
+                        } else {
+                            Err(CONFLICT)
+                        }
                     }
                     ("POST", Some("cancel")) => {
                         if store(self.db.task(id))?.is_none() {

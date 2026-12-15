@@ -30,6 +30,7 @@ pub struct Task {
     pub retries: i64,
     pub max_retries: i64,
     pub next_retry_at: Option<i64>,
+    pub checkpoint: Option<String>,
 }
 
 fn text(s: &str) -> Result<&str> {
@@ -73,11 +74,12 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         retries: r.get(13)?,
         max_retries: r.get(14)?,
         next_retry_at: r.get(15)?,
+        checkpoint: r.get(16)?,
     })
 }
 
 const COLUMNS: &str =
-    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload,priority,depends_on,retries,max_retries,next_retry_at";
+    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload,priority,depends_on,retries,max_retries,next_retry_at,checkpoint";
 
 impl Store {
     /// Create a task and its first event in one transaction.
@@ -266,8 +268,6 @@ impl Store {
             }
         }
         // Apply each provided field with its own statement.
-        let _ = (priority, depends_on, max_retries, now);
-        // Apply each provided field with its own statement.
         if let Some(p) = priority {
             self.0.execute(
                 "update tasks set priority=?, updated_at=? where id=?",
@@ -308,6 +308,66 @@ impl Store {
             }
         }
         true
+    }
+
+    /// Save a bounded progress checkpoint for a long-running task. Finished
+    /// tasks cannot be changed. The checkpoint is checked for vault bytes.
+    pub fn task_checkpoint(&mut self, id: i64, text_value: Option<&str>, now: i64) -> Result<bool> {
+        if id <= 0 {
+            return Err(Error::Invalid);
+        }
+        if let Some(t) = text_value {
+            text(t)?;
+            if self.contains_secret(t)? {
+                return Err(Error::Invalid);
+            }
+        }
+        let Some(current) = self.task(id)? else {
+            return Ok(false);
+        };
+        if matches!(current.status.as_str(), "done" | "failed" | "cancelled") {
+            return Ok(false);
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "update tasks set checkpoint=?, updated_at=? where id=?",
+            params![text_value, now, id],
+        )?;
+        tx.execute(
+            "insert into task_events(task_id,ts,status,note) values(?,?,?,?)",
+            params![id, now, current.status.as_str(), "checkpoint saved"],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Requeue a failed task when it still has retry budget. `next_retry_at`
+    /// holds the backoff deadline; the scheduler skips it until then.
+    pub fn task_retry(&mut self, id: i64, now: i64, next_retry_at: i64) -> Result<bool> {
+        if id <= 0 {
+            return Err(Error::Invalid);
+        }
+        let current = self.task(id)?.ok_or(Error::Invalid)?;
+        if current.status != "failed" || current.retries >= current.max_retries {
+            return Ok(false);
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "update tasks set status='queued', retries=retries+1, next_retry_at=?, next_action=?, updated_at=? where id=? and status='failed' and retries<max_retries",
+            params![next_retry_at, "retry scheduled", now, id],
+        )?;
+        if changed == 1 {
+            tx.execute(
+                "insert into task_events(task_id,ts,status,note) values(?,?,?,?)",
+                params![id, now, "queued", "retry scheduled"],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed == 1)
     }
 
     /// Like task_open but only retries that are due at `now`.

@@ -865,3 +865,77 @@ async fn one_pipeline_and_tasks_survive_restart() {
     drop(g);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn calendar_update_cancel_and_availability() {
+    let mut s = Store::open(":memory:").unwrap();
+    let ts = system().unix_seconds().unwrap();
+    let state = Connection::open_in_memory().unwrap();
+
+    // update: update_event then get_event read-back
+    let payload = json!({"server":"calendar","action":"update","event_id":"evt-1","when":"in 1 hour","duration":30}).to_string();
+    let id = s
+        .task_create_payload("calendar", "Dentist", "api", Some(&payload), ts)
+        .unwrap();
+    s.task_update(id, "waiting_approval", None, Some("owner approval"), ts)
+        .unwrap();
+    s.task_approve(id, ts).unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        seen.borrow_mut().push(req.clone());
+        match req["tool"].as_str() {
+            Some("update_event") => {
+                assert_eq!(req["arguments"]["id"], "evt-1");
+                Ok(json!({"untrusted":[{"type":"text","text":json!({"id":"evt-1"}).to_string()}]}))
+            }
+            Some("get_event") => {
+                let start = seen.borrow()[0]["arguments"]["start"].clone();
+                Ok(
+                    json!({"untrusted":[{"type":"text","text":json!({"id":"evt-1","title":"Dentist","start":start}).to_string()}]}),
+                )
+            }
+            _ => Err(BAD),
+        }
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut call).unwrap();
+    let done = s.task(id).unwrap().unwrap();
+    assert_eq!(done.status, "done");
+    assert!(done.result.as_deref().unwrap().contains("updated"));
+
+    // cancel: delete_event acknowledgement
+    let payload = json!({"server":"calendar","action":"cancel","event_id":"evt-2"}).to_string();
+    let id = s
+        .task_create_payload("calendar", "Call", "api", Some(&payload), ts)
+        .unwrap();
+    s.task_update(id, "waiting_approval", None, Some("owner approval"), ts)
+        .unwrap();
+    s.task_approve(id, ts).unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let mut cancel = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        assert_eq!(req["tool"], "delete_event");
+        assert_eq!(req["arguments"]["id"], "evt-2");
+        Ok(json!({"untrusted":[{"type":"text","text":"ok"}]}))
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut cancel).unwrap();
+    let done = s.task(id).unwrap().unwrap();
+    assert_eq!(done.status, "done");
+    assert!(done.result.as_deref().unwrap().contains("cancelled"));
+
+    // availability: read-only list_events, no approval needed
+    let payload =
+        json!({"server":"calendar","action":"availability","when":"in 1 hour","duration":30})
+            .to_string();
+    let id = s
+        .task_create_payload("calendar", "Slot", "api", Some(&payload), ts)
+        .unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let mut avail = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        assert_eq!(req["tool"], "list_events");
+        Ok(json!({"untrusted":[{"type":"text","text":"[\"free\"]"}]}))
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut avail).unwrap();
+    let done = s.task(id).unwrap().unwrap();
+    assert_eq!(done.status, "done");
+    assert!(done.result.as_deref().unwrap().starts_with("Availability:"));
+}

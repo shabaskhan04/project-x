@@ -34,7 +34,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 
 | # | Requirement | Status | Files | Tests |
 |---|---|---|---|---|
-| C1 | Google Calendar availability/create/update/cancel/verify | Partial | crates/jarvis-gateway/src/lib.rs (calendar_run), crates/jarvis-gateway/src/mcp.rs | calendar_task_* tests (fake adapter) |
+| C1 | Google Calendar availability/create/update/cancel/verify | Done (host) | crates/jarvis-gateway/src/lib.rs (calendar_run), crates/jarvis-gateway/src/mcp.rs | calendar_task_* and calendar_update_cancel_and_availability tests (fake adapter) |
 | C2 | GitHub issues/PRs/repo info/CI status | Partial (read-only guide) | docs/stage-09.md, crates/jarvis-gateway/src/mcp.rs | host tests |
 | C3 | Gmail search/summarize/draft | Open | - | - |
 | C4 | Google Drive find/retrieve | Open | - | - |
@@ -58,12 +58,12 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 |---|---|---|---|---|
 | D1 | State machine Created→...→Completed/verified | Done (host) | crates/jarvis-storage/src/tasks.rs | tasks_survive_restart |
 | D2 | Multi-step task dependencies | Done (host) | crates/jarvis-storage/src/tasks.rs (depends_on, task_dependencies_done), crates/jarvis-gateway/src/lib.rs | cargo test workspace |
-| D3 | Checkpoints for long-running work | Open | - | - |
+| D3 | Checkpoints for long-running work | Done (host) | crates/jarvis-storage/src/tasks.rs (task_checkpoint), crates/jarvis-gateway/src/lib.rs (/v1/tasks/{id}/checkpoint) | cargo test workspace |
 | D4 | Automatic recovery after restart | Done (host) | crates/jarvis-gateway/src/lib.rs (task_recover, resume_tasks) | queued_and_interrupted_tasks_resume_after_restart |
 | D5 | Bounded retries and retry counters | Done (host) | crates/jarvis-storage/src/tasks.rs (retries, max_retries, next_retry_at) | cargo test workspace |
 | D6 | Cancellation during execution | Partial | cancel edge exists | - |
 | D7 | Priority scheduling | Done (host) | crates/jarvis-storage/src/tasks.rs (priority, task_open_ready ordering) | cargo test workspace |
-| D8 | Progress reporting | Partial | task_events, next_action | - |
+| D8 | Progress reporting | Done (host) | task_events, next_action, GET /v1/tasks/{id}/events, checkpoint | cargo test workspace |
 | D9 | Deduplicated Telegram delivery | Done (host) | crates/jarvis-gateway/src/telegram.rs | telegram tests |
 | D10 | Persistent task results and execution history | Done (host) | task_events table | tasks_survive_restart |
 
@@ -170,10 +170,9 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
 
 ## Unblocked next actions
-1. Implement contradiction handling for facts (Milestone A8).
-2. Implement task dependencies, priority, retries/backoff (Milestone D2/D5/D7).
-3. Connect coding worker to gateway (Milestone F).
-4. Add dashboard pages for approvals/calendar/workers/integrations/models/device/backups/settings (Milestone G).
-5. Expand morning brief into full proactive assistant (Milestone H1).
-6. Run scripts/check.sh and cargo test before each commit.
-7. Do not claim A10 results without physical device evidence.
+1. Connect coding worker to gateway (Milestone F: auth, registration, leasing, failover, allowlists, patch review).
+2. Add dashboard pages for approvals/calendar/workers/integrations/models/device/backups/settings (Milestone G).
+3. Expand morning brief into full proactive assistant (Milestone H1: evenings, weekly review, conflicts, follow-ups).
+4. Add Gmail/Drive/Tasks/Notion MCP workflows and OAuth token renewal (Milestone C).
+5. Run scripts/check.sh and cargo test before each commit.
+6. Do not claim A10 results without physical device evidence.

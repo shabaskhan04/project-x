@@ -491,3 +491,28 @@ Implemented:
 - Gateway `POST /v1/tasks` accepts priority, depends_on, max_retries.
 
 Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Task retry wiring, checkpoints, progress and full calendar workflow · 2026-12-15
+
+Implemented:
+- Gateway `run_task` retries failed chat tasks with exponential backoff
+  (60s, 120s, ..., 1920s) while `retries < max_retries`; otherwise the task
+  stays `failed`.
+- `Store::task_retry` requeues a failed task with `next_retry_at`; the
+  scheduler skips it until that time.
+- Migration 008 (conditional ALTER): nullable `tasks.checkpoint` column.
+- `Store::task_checkpoint` saves a progress checkpoint, refuses vault bytes and
+  finished tasks, and records an event.
+- Gateway routes `GET /v1/tasks/{id}/events` and
+  `POST /v1/tasks/{id}/checkpoint`; task JSON now exposes priority, depends_on,
+  retries, max_retries, next_retry_at and checkpoint.
+- Calendar MCP workflow supports `create`, `update`, `cancel` and
+  `availability` actions. Update reads the event back. Availability is a
+  read-only `list_events` call and needs no approval. Writes still wait for the
+  owner.
+- OpenAPI regenerated; docs/MASTER_CHECKLIST.md updated.
+
+New tests: `task_dependencies_priority_and_retry_backoff` (storage),
+`calendar_update_cancel_and_availability` (gateway).
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).

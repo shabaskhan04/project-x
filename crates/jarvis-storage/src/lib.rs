@@ -123,6 +123,7 @@ fn add_task_enhancements(tx: &rusqlite::Transaction<'_>) -> Result<()> {
             "next_retry_at",
             "ALTER TABLE tasks ADD COLUMN next_retry_at INTEGER",
         ),
+        ("checkpoint", "ALTER TABLE tasks ADD COLUMN checkpoint TEXT"),
     ] {
         let exists: bool = tx.query_row(
             "select exists(select 1 from pragma_table_info('tasks') where name=?1)",
@@ -135,7 +136,7 @@ fn add_task_enhancements(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     }
     tx.execute_batch("CREATE INDEX IF NOT EXISTS tasks_priority ON tasks(priority)")?;
     tx.execute_batch("CREATE INDEX IF NOT EXISTS tasks_next_retry ON tasks(next_retry_at)")?;
-    tx.execute_batch("pragma user_version=7")?;
+    tx.execute_batch("pragma user_version=8")?;
     Ok(())
 }
 
@@ -156,7 +157,12 @@ fn add_task_payload(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 fn migrate(c: &mut Connection) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))? {
-        7 => return Ok(()),
+        8 => return Ok(()),
+        7 => {
+            add_task_enhancements(&tx)?;
+            tx.commit()?;
+            return Ok(());
+        }
         6 => {
             add_task_enhancements(&tx)?;
             tx.commit()?;
@@ -553,9 +559,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let out = rows
             .into_iter()
-            .filter(|c| {
-                subject.is_none_or(|s| c.subject == s) && key.is_none_or(|k| c.key == k)
-            })
+            .filter(|c| subject.is_none_or(|s| c.subject == s) && key.is_none_or(|k| c.key == k))
             .collect();
         Ok(out)
     }
