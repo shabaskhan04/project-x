@@ -76,7 +76,8 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
     pub fn set_cloud(&mut self, on: bool) {
         self.cloud = on;
     }
-    fn complex(&self, s: &str) -> bool {
+    /// True when a complexity threshold is set and the input reaches it.
+    pub fn routes_complex(&self, s: &str) -> bool {
         self.route_complexity
             .is_some_and(|n| s.split_whitespace().count() >= n)
     }
@@ -559,7 +560,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             || lower.starts_with("summarise ")
             || lower.starts_with("summarize ")
         {
-            let task = if self.route_complexity.is_some() && self.cloud && self.complex(s) {
+            let task = if self.cloud && self.routes_complex(s) {
                 Task::Cloud
             } else {
                 Task::Chat
@@ -608,7 +609,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 let cloud = self.cloud
                     && ctx.online
                     && ctx.synthesis
-                    && (self.route_complexity.is_none() || self.complex(q));
+                    && (self.route_complexity.is_none() || self.routes_complex(q));
                 let prepare = |s: &str| {
                     if cloud {
                         redact(s, &c.known_people)

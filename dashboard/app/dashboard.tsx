@@ -393,7 +393,7 @@ function Room({
         </>
       )}
       {page === "Chat" && (
-        <Chat token={token} relay={send} canRelay={!!stamp} busy={busy} />
+        <Chat token={token} relay={send} canRelay={!!stamp} />
       )}
       {page === "Memory" && (
         <>
@@ -760,16 +760,15 @@ function Chat({
   token,
   relay,
   canRelay,
-  busy,
 }: {
   token: string;
   relay: (kind: string, payload: unknown) => Promise<boolean>;
   canRelay: boolean;
-  busy: boolean;
 }) {
   const [direct, setDirect] = useState<boolean | null>(null);
   const [items, setItems] = useState<Task[]>([]);
   const [note, tell] = useState("");
+  const [busy, wait] = useState(false);
   async function load() {
     try {
       const response = await fetch("/api/direct?path=/v1/tasks", {
@@ -790,13 +789,14 @@ function Chat({
       );
       setDirect(true);
     } catch {
-      setDirect(false);
+      setDirect((known) => known ?? false);
     }
   }
   async function ask(text: string): Promise<boolean> {
     tell("");
-    if (!direct) return relay("ask", text);
+    wait(true);
     try {
+      if (!direct) return await relay("ask", text);
       const response = await fetch("/api/direct", {
         method: "POST",
         headers: {
@@ -815,6 +815,8 @@ function Chat({
     } catch {
       tell("Request failed.");
       return false;
+    } finally {
+      wait(false);
     }
   }
   useEffect(() => {
@@ -857,7 +859,7 @@ function Chat({
       >
         <label>
           Question
-          <textarea required name="question" maxLength={2000} />
+          <textarea required name="question" maxLength={1000} />
         </label>
         <p>Keep vault values and credentials out of requests.</p>
         <button disabled={busy || (!direct && !canRelay)}>Send</button>

@@ -482,7 +482,6 @@ pub struct Gateway {
     platform: System,
     brain: Brain<Offline, System, Offline>,
     delay: i64,
-    route_complexity: Option<usize>,
 }
 impl Gateway {
     pub fn open(path: &str, state: &str, delay: i64) -> Result<Shared> {
@@ -525,7 +524,6 @@ impl Gateway {
             device: Default::default(),
             platform: system(),
             delay,
-            route_complexity: complexity,
         };
         // A restart can interrupt a task between "running" and its result.
         // Recover those rows, then run ready chat tasks in a bounded batch.
@@ -580,12 +578,6 @@ impl Gateway {
             Err(DENY)
         }
     }
-    #[cfg(test)]
-    fn set_route_complexity(&mut self, words: Option<usize>) {
-        let words = words.filter(|n| (1..=64).contains(n));
-        self.route_complexity = words;
-        self.brain.set_route_complexity(words);
-    }
     fn talk(&mut self, text: &str, channel: Channel) -> Result<String> {
         let (cloud, _) = store(self.db.cloud_control())?;
         let policy_ok = !matches!(std::env::var("JARVIS_CLOUD_POLICY").as_deref(), Ok("never"));
@@ -604,9 +596,6 @@ impl Gateway {
             Reply::Text(s) => s,
             Reply::Vault(_) => return Err(DENY),
         };
-        let complex = self
-            .route_complexity
-            .is_some_and(|n| text.split_whitespace().count() >= n);
         let question = text.trim_end().ends_with('?')
             || matches!(
                 text.split_whitespace()
@@ -627,7 +616,7 @@ impl Gateway {
                         | "tell"
                 )
             );
-        if ready && complex && question && reply == "Could you clarify?" {
+        if ready && question && reply == "Could you clarify?" && self.brain.routes_complex(text) {
             store(self.db.queue_question(text, now()?))?;
             return Ok("I don't know offline. I've queued it.".into());
         }

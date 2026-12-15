@@ -712,3 +712,14 @@ quota_cooldown_survives_restart.
 Checks: cargo fmt, clippy with -D warnings, cargo test --workspace (0 failures)
 and dashboard npm run build all pass. UI was not viewed in a browser. Live
 Supabase, gateway and device paths were not tested.
+
+## Review of gateway routing and dashboard components · 2026-12-15
+
+- Removed the duplicate complexity threshold state from Gateway. The brain now
+  owns the threshold and exposes routes_complex; the gateway fallback uses it.
+- Chat page uses its own busy state, keeps a known direct mode on a temporary
+  poll error, and limits questions to the direct API limit.
+- Checks pass: cargo fmt, clippy -D warnings, cargo test (0 failures),
+  dashboard npm run build. Next server returned HTTP 200 for the sign-in page.
+- Browser UI verification was not possible: no Chromium binary and no
+  .env.fixture for the local Supabase test data.

@@ -945,7 +945,7 @@ fn gateway_complexity_routing_queues_only_complex_unknowns() {
     let g = Gateway::open(":memory:", ":memory:", 30).unwrap();
     let mut gate = g.lock().unwrap();
     gate.db.set_cloud(true).unwrap();
-    gate.set_route_complexity(Some(2));
+    gate.brain.set_route_complexity(Some(2));
     let reply = gate
         .talk("what is the capital of France?", Channel::Api)
         .unwrap();
