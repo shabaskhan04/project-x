@@ -7,7 +7,18 @@ insert or ignore into bot(id) values(1);
 create table if not exists outbox(id integer primary key, body text, message integer,due integer, temporary integer,tries integer default 0);
 create table if not exists mcp_audit(id integer primary key,ts integer,tool text,code integer);
 create trigger if not exists trim_mcp after insert on mcp_audit begin delete from mcp_audit where id<=new.id-4096; end;
-create table if not exists brief_control(id integer primary key check(id=1), paused integer not null default 1);
+create table if not exists brief_control(
+  id integer primary key check(id=1),
+  paused integer not null default 1,
+  enabled integer not null default 0,
+  hour integer not null default 8,
+  minute integer not null default 0,
+  timezone text not null default '',
+  quiet_start integer not null default 1320,
+  quiet_end integer not null default 420,
+  last_run text not null default '',
+  last_status text not null default ''
+);
 insert or ignore into brief_control(id,paused) values(1,1);
 create table if not exists brief_seen(key text primary key, seen_at integer not null);
 

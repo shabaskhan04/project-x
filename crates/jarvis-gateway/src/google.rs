@@ -34,6 +34,7 @@ pub const ACTIONS: &[(&str, &str, bool)] = &[
     ("gmail.search", GMAIL_R, false),
     ("gmail.get", GMAIL_R, false),
     ("gmail.draft", GMAIL_M, true),
+    ("gmail.reply", GMAIL_M, true),
     ("gmail.send", GMAIL_M, true),
     ("drive.search", DRIVE_R, false),
     ("drive.get", DRIVE_R, false),
@@ -439,6 +440,104 @@ fn call_action(
                 t,
             )
         }
+        "gmail.reply" => {
+            // Draft a reply to the latest message matching an optional query.
+            // The recipient, subject and thread come from the real message.
+            let q = opt_text(args, "query", 512)?.unwrap_or_else(|| "in:inbox".into());
+            let list = request(
+                base,
+                "GET",
+                &format!("/gmail/v1/users/me/messages?q={}&maxResults=1", enc(&q)),
+                &token,
+                None,
+                t,
+            )?;
+            let message = list["messages"][0]["id"].as_str().ok_or(MISS)?;
+            let meta = request(
+                base,
+                "GET",
+                &format!(
+                    "/gmail/v1/users/me/messages/{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject",
+                    enc(message)
+                ),
+                &token,
+                None,
+                t,
+            )?;
+            let header = |name: &str| -> Option<String> {
+                meta["payload"]["headers"].as_array()?.iter().find_map(|h| {
+                    h["name"]
+                        .as_str()
+                        .filter(|n| n.eq_ignore_ascii_case(name))
+                        .and_then(|_| h["value"].as_str())
+                        .map(String::from)
+                })
+            };
+            let from = header("From").ok_or(MISS)?;
+            let to = from
+                .split('<')
+                .nth(1)
+                .and_then(|s| s.split('>').next())
+                .unwrap_or(from.as_str())
+                .trim()
+                .to_string();
+            if to.is_empty()
+                || to.len() > 254
+                || to
+                    .contains(|c: char| c.is_control() || c.is_whitespace() || c == '>' || c == '<')
+            {
+                return Err(BAD);
+            }
+            let subject = header("Subject").unwrap_or_default();
+            let subject: String = subject.chars().take(256).collect();
+            if subject.chars().any(char::is_control) {
+                return Err(BAD);
+            }
+            let subject = if subject.to_ascii_lowercase().starts_with("re:") {
+                subject
+            } else {
+                format!("Re: {subject}")
+            };
+            let body = match args.get("body").and_then(|b| b.as_str()) {
+                Some(_b) => text(args, "body", 64 * 1024)?,
+                None => "Thanks for your email. I will review it and get back to you shortly."
+                    .to_string(),
+            };
+            let thread = meta["threadId"].as_str();
+            let mime = format!(
+                "To: {to}\r\nSubject: {subject}\r\nIn-Reply-To: {message}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n{body}"
+            );
+            let mut draft = json!({"message":{"raw":URL_SAFE_NO_PAD.encode(mime.as_bytes())}});
+            if let Some(tid) = thread.filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 256
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-@.".contains(&b))
+            }) {
+                draft["message"]["threadId"] = json!(tid);
+            }
+            let created = request(
+                base,
+                "POST",
+                "/gmail/v1/users/me/drafts",
+                &token,
+                Some(&draft),
+                t,
+            )?;
+            let draft_id = created["id"].as_str().ok_or(DOWN)?;
+            let read = request(
+                base,
+                "GET",
+                &format!(
+                    "/gmail/v1/users/me/drafts/{}?format=metadata",
+                    enc(draft_id)
+                ),
+                &token,
+                None,
+                t,
+            )?;
+            Ok(json!({"id":draft_id,"replied_to":message,"draft":read}))
+        }
         "gmail.send" => {
             let raw = gmail_raw(args)?;
             let body = json!({"raw":raw});
@@ -833,6 +932,11 @@ pub fn verified(action: &str, args: &Value, data: &Value) -> bool {
         "calendar.delete" => data["deleted"].as_str().is_some(),
         "gmail.send" => data["message"]["id"].as_str().is_some(),
         "gmail.draft" => data["id"].as_str().is_some(),
+        "gmail.reply" => {
+            data["id"].as_str().is_some()
+                && data["replied_to"].as_str().is_some()
+                && data["draft"]["id"].as_str().is_some()
+        }
         "drive.create" => data["id"].as_str().is_some(),
         "docs.update" => data["document"]["documentId"].as_str().is_some(),
         "sheets.update" | "sheets.append" => data["values"]["values"].is_array(),

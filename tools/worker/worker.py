@@ -25,9 +25,11 @@ import pathlib
 import resource
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 MAX_OUTPUT = 64 * 1024
@@ -155,32 +157,79 @@ def network_prefix():
 
 
 def bounded_run(argv, cwd, env, timeout, stdin_bytes=None, prefix=None):
+    """Run one child with bounded captured output and reliable termination.
+
+    Output is read by two threads and capped at MAX_OUTPUT bytes per stream, so
+    a noisy child cannot exhaust memory. A timeout kills the whole process
+    group, including children the backend started.
+    """
     if timeout <= 0:
         raise WorkerError("timeout reached")
     cmd = (prefix or []) + argv
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             cwd=cwd,
             env=env,
-            input=stdin_bytes,
-            stdin=None if stdin_bytes is not None else subprocess.DEVNULL,
+            stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=timeout,
+            start_new_session=True,
             preexec_fn=_apply_limits if LIMITS else None,
         )
     except FileNotFoundError:
         return 127, "", "command not found: %s" % argv[0]
-    except subprocess.TimeoutExpired as exc:
-        out = (exc.stdout or b"")[:MAX_OUTPUT].decode("utf-8", "replace")
-        err = (exc.stderr or b"")[:MAX_OUTPUT].decode("utf-8", "replace")
-        return 124, out, err + "\ntimeout"
-    return (
-        proc.returncode,
-        proc.stdout[:MAX_OUTPUT].decode("utf-8", "replace"),
-        proc.stderr[:MAX_OUTPUT].decode("utf-8", "replace"),
-    )
+
+    def reader(stream):
+        chunks = []
+        size = 0
+        while True:
+            data = stream.read(4096)
+            if not data:
+                break
+            if size < MAX_OUTPUT:
+                keep = data[: MAX_OUTPUT - size]
+                chunks.append(keep)
+                size += len(keep)
+        try:
+            stream.close()
+        except OSError:
+            pass
+        return b"".join(chunks)
+
+    results = [b"", b""]
+
+    def read_into(stream, index):
+        results[index] = reader(stream)
+
+    out_threads = []
+    for index, stream in enumerate((proc.stdout, proc.stderr)):
+        t = threading.Thread(target=read_into, args=(stream, index), daemon=True)
+        t.start()
+        out_threads.append(t)
+    if stdin_bytes is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(stdin_bytes)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        proc.wait()
+    for t in out_threads:
+        t.join(timeout=5)
+    stdout = results[0].decode("utf-8", "replace")
+    stderr = results[1].decode("utf-8", "replace")
+    if timed_out:
+        return 124, stdout, stderr + "\ntimeout"
+    return proc.returncode, stdout, stderr
 
 
 def run_job(job, out_dir, limits=None):

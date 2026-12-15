@@ -1170,6 +1170,12 @@ impl Model for LocalModel {
         if !valid_endpoint("local", &cfg.endpoint) {
             return None;
         }
+        // One shared heavy slot with speech recognition and embeddings. A
+        // failed memory check never starts a process.
+        let Some(_heavy) = jarvis_core::heavy::acquire(cfg.required_mb) else {
+            stop_child(None);
+            return None;
+        };
         if !ensure_local(&cfg) {
             return None;
         }
@@ -1251,6 +1257,8 @@ impl Embedder for GatewayEmbedder {
             .runtime
             .embed()
             .ok_or(jarvis_storage::Error::Unavailable)?;
+        // Serialize with local model inference and speech recognition.
+        let _heavy = jarvis_core::heavy::acquire(0).ok_or(jarvis_storage::Error::Unavailable)?;
         if text.len() > 65536 || !valid_endpoint(&cfg.provider, &cfg.endpoint) {
             return Err(jarvis_storage::Error::Invalid);
         }

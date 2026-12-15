@@ -22,6 +22,150 @@ pub(crate) fn set_paused(state: &Connection, value: bool) -> Result<()> {
     Ok(())
 }
 
+/// Add the schedule columns to a pre-upgrade brief_control table.
+pub(crate) fn migrate(state: &Connection) -> Result<()> {
+    let mut stmt = sql(state.prepare("pragma table_info(brief_control)"))?;
+    let rows = sql(stmt.query_map([], |r| r.get::<_, String>(1)))?;
+    let mut names = vec![];
+    for row in rows {
+        names.push(sql(row)?);
+    }
+    for (name, ddl) in [
+        ("enabled", "integer not null default 0"),
+        ("hour", "integer not null default 8"),
+        ("minute", "integer not null default 0"),
+        ("timezone", "text not null default ''"),
+        ("quiet_start", "integer not null default 1320"),
+        ("quiet_end", "integer not null default 420"),
+        ("last_run", "text not null default ''"),
+        ("last_status", "text not null default ''"),
+    ] {
+        if !names.iter().any(|n| n == name) {
+            sql(state.execute(
+                &format!("alter table brief_control add column {name} {ddl}"),
+                [],
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn schedule(state: &Connection) -> Result<Value> {
+    let (enabled, hour, minute, timezone, quiet_start, quiet_end, last_run, last_status): (
+        bool,
+        i64,
+        i64,
+        String,
+        i64,
+        i64,
+        String,
+        String,
+    ) = sql(state.query_row(
+        "select enabled,hour,minute,timezone,quiet_start,quiet_end,last_run,last_status from brief_control where id=1",
+        [],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        },
+    ))?;
+    Ok(json!({
+        "enabled":enabled,"hour":hour,"minute":minute,"timezone":timezone,
+        "quiet_start":quiet_start,"quiet_end":quiet_end,
+        "last_run":last_run,"last_status":last_status
+    }))
+}
+
+/// Update the opt-in schedule. Time zone is an IANA name or empty for UTC.
+pub(crate) fn set_schedule(state: &Connection, v: &Value) -> Result<Value> {
+    let enabled = v["enabled"] == true;
+    let hour = v["hour"].as_i64().unwrap_or(8);
+    let minute = v["minute"].as_i64().unwrap_or(0);
+    let timezone = v["timezone"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let quiet_start = v["quiet_start"].as_i64().unwrap_or(1320);
+    let quiet_end = v["quiet_end"].as_i64().unwrap_or(420);
+    if !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=1439).contains(&quiet_start)
+        || !(0..=1439).contains(&quiet_end)
+        || timezone.len() > 64
+        || (!timezone.is_empty() && jiff::tz::TimeZone::get(&timezone).is_err())
+    {
+        return Err(BAD);
+    }
+    sql(state.execute(
+        "update brief_control set enabled=?,hour=?,minute=?,timezone=?,quiet_start=?,quiet_end=? where id=1",
+        params![enabled, hour, minute, timezone, quiet_start, quiet_end],
+    ))?;
+    schedule(state)
+}
+
+/// Decide whether a scheduled brief is due now. It runs at or after the chosen
+/// local time on a day with no completed or queued run. Quiet hours skip the
+/// run, and a gateway that starts after the scheduled time catches up once.
+pub(crate) fn due(state: &Connection, ts: i64) -> Result<Option<String>> {
+    if paused(state)? {
+        return Ok(None);
+    }
+    let (enabled, hour, minute, timezone, quiet_start, quiet_end, last_run): (
+        bool,
+        i64,
+        i64,
+        String,
+        i64,
+        i64,
+        String,
+    ) = sql(state.query_row(
+        "select enabled,hour,minute,timezone,quiet_start,quiet_end,last_run from brief_control where id=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+    ))?;
+    if !enabled {
+        return Ok(None);
+    }
+    let tz = if timezone.is_empty() {
+        jiff::tz::TimeZone::UTC
+    } else {
+        jiff::tz::TimeZone::get(&timezone).map_err(|_| BAD)?
+    };
+    let now = jiff::Timestamp::from_second(ts)
+        .map_err(|_| BAD)?
+        .to_zoned(tz);
+    let date = now.date().to_string();
+    if last_run == date {
+        return Ok(None);
+    }
+    let total = i64::from(now.hour()) * 60 + i64::from(now.minute());
+    let quiet = if quiet_start > quiet_end {
+        total >= quiet_start || total < quiet_end
+    } else {
+        total >= quiet_start && total < quiet_end
+    };
+    if quiet || total < hour * 60 + minute {
+        return Ok(None);
+    }
+    Ok(Some(date))
+}
+
+pub(crate) fn mark_run(state: &Connection, date: &str, status: &str) -> Result<()> {
+    sql(state.execute(
+        "update brief_control set last_run=?,last_status=? where id=1",
+        params![date, status],
+    ))?;
+    Ok(())
+}
+
 fn safe_name(v: &Value, key: &str) -> Result<String> {
     let s = field(v, key)?;
     if s.len() > 100
@@ -370,5 +514,54 @@ mod tests {
         assert!(result.starts_with("Evening summary:"));
         assert!(result.contains("Conflict: user drink"));
         assert!(result.contains("Wrap up"));
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+
+    fn ts(text: &str) -> i64 {
+        text.parse::<jiff::Timestamp>().unwrap().as_second()
+    }
+
+    #[test]
+    fn schedule_runs_once_after_time_skips_quiet_hours_and_catches_up() {
+        let state = Connection::open_in_memory().unwrap();
+        state.execute_batch(include_str!("state.sql")).unwrap();
+        migrate(&state).unwrap();
+        set_paused(&state, false).unwrap();
+        let s = set_schedule(
+            &state,
+            &json!({"enabled":true,"hour":7,"minute":30,"timezone":"UTC","quiet_start":1320,"quiet_end":420}),
+        )
+        .unwrap();
+        assert_eq!(s["enabled"], true);
+        // Before the chosen time: not due.
+        assert_eq!(due(&state, ts("2026-12-15T07:29:00Z")).unwrap(), None);
+        // At the chosen time: due once.
+        assert_eq!(
+            due(&state, ts("2026-12-15T07:30:00Z")).unwrap().as_deref(),
+            Some("2026-12-15")
+        );
+        mark_run(&state, "2026-12-15", "queued").unwrap();
+        assert_eq!(due(&state, ts("2026-12-15T09:00:00Z")).unwrap(), None);
+        // Quiet hours on the next day block the run.
+        assert_eq!(due(&state, ts("2026-12-15T23:00:00Z")).unwrap(), None);
+        assert_eq!(due(&state, ts("2026-12-16T06:59:00Z")).unwrap(), None);
+        // After quiet hours the next day is due. A late start catches up once.
+        assert_eq!(
+            due(&state, ts("2026-12-16T10:15:00Z")).unwrap().as_deref(),
+            Some("2026-12-16")
+        );
+        // Pause and disable both stop the schedule.
+        set_paused(&state, true).unwrap();
+        assert_eq!(due(&state, ts("2026-12-16T10:15:00Z")).unwrap(), None);
+        set_paused(&state, false).unwrap();
+        set_schedule(&state, &json!({"enabled":false})).unwrap();
+        assert_eq!(due(&state, ts("2026-12-17T10:15:00Z")).unwrap(), None);
+        // Invalid zone or time is refused.
+        assert!(set_schedule(&state, &json!({"enabled":true,"timezone":"Not/AZone"})).is_err());
+        assert!(set_schedule(&state, &json!({"enabled":true,"hour":25})).is_err());
     }
 }

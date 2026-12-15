@@ -32,6 +32,18 @@ pub fn cli(args: &[&str]) -> Result<Command> {
         ["brief", action @ ("pause" | "resume" | "run")] => {
             post("/v1/brief", json!({"action":action}))
         }
+        ["brief", "schedule", "off"] => {
+            post("/v1/brief", json!({"action":"schedule","enabled":false}))
+        }
+        ["brief", "schedule", "on", time, zone] => {
+            let (hour, minute) = time.split_once(':').ok_or(BAD)?;
+            let hour = hour.parse::<i64>().map_err(|_| BAD)?;
+            let minute = minute.parse::<i64>().map_err(|_| BAD)?;
+            post(
+                "/v1/brief",
+                json!({"action":"schedule","enabled":true,"hour":hour,"minute":minute,"timezone":zone}),
+            )
+        }
         ["task", "add", "calendar", title, when] => post(
             "/v1/tasks",
             json!({"kind":"calendar","title":title,"when":when}),
@@ -403,6 +415,9 @@ async fn serve() -> Result<()> {
             };
             if guard.resume_tasks(ts).is_err() {
                 eprintln!("Task loop unavailable")
+            }
+            if guard.brief_tick(ts).is_err() {
+                eprintln!("Brief schedule unavailable")
             }
         })
         .map_err(|_| DOWN)?;

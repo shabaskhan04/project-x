@@ -69,6 +69,9 @@ build_jarvis() {
   say "== Building the gateway =="
   (cd "$REPO" && cargo build --locked -p jarvis-gateway --bin jarvis)
   [ -x "$JARVIS" ] || die "Build did not produce $JARVIS"
+  # Mark the built binary newer than the sources so later commands do not
+  # print the build banner again when cargo has nothing to rebuild.
+  touch "$JARVIS"
 }
 
 # Pick an available Groq chat model when the API is reachable.

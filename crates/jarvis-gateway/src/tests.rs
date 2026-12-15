@@ -63,7 +63,7 @@ async fn contract() {
         403
     );
     let gate = g.lock().unwrap();
-    for _ in 0..60 {
+    for _ in 0..120 {
         assert!(gate.authorize(t, "status", 60).is_ok());
     }
     assert_eq!(gate.authorize(t, "status", 119).err(), Some(LIMIT));
@@ -1196,9 +1196,11 @@ fn workflow_presets_and_approval_run() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn google_write_waits_for_approval_and_reads_back() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    let _env = GOOGLE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
@@ -1803,4 +1805,352 @@ async fn worker_routes_lease_renew_progress_cancel_complete_and_release() {
     assert_eq!(code, 200, "{out}");
     assert!(out.contains("laptop"));
     assert!(!out.contains(canary) && !out.contains("CANARY"));
+}
+
+static GOOGLE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static WORKER_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn sse_json(body: &str) -> Value {
+    let line = body
+        .lines()
+        .find(|l| l.starts_with("data:"))
+        .expect("sse data line");
+    serde_json::from_str(line.trim_start_matches("data:").trim()).unwrap()
+}
+
+/// Natural-language requests must select and invoke the same durable gateway
+/// tasks as explicit API calls. Reads run at once through a Google fixture.
+/// Writes wait for owner approval, then run and read back.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn natural_language_requests_use_the_gateway_tool_pipeline() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let _env = GOOGLE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _worker_env = WORKER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let responses = [
+        r#"{"messages":[{"id":"m1"}]}"#,
+        r#"{"files":[{"id":"f1","name":"Khan Designs proposal"}]}"#,
+        r#"{"results":[{"person":{"names":[{"displayName":"Khan Designs"}]}}]}"#,
+        r#"{"messages":[{"id":"m9"}]}"#,
+        r#"{"id":"m9","threadId":"th9","payload":{"headers":[{"name":"From","value":"Client <client@example.com>"},{"name":"Subject","value":"Invoice question"}]}}"#,
+        r#"{"id":"d1"}"#,
+        r#"{"id":"d1","message":{"id":"m9"}}"#,
+        r#"{"id":"t1"}"#,
+        r#"{"id":"t1","title":"Follow up with the client on Friday","status":"needsAction"}"#,
+    ];
+    let server = std::thread::spawn(move || {
+        let mut seen = vec![];
+        for body in responses {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some((head, b)) = text.split_once("\r\n\r\n") {
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if b.len() >= len {
+                        break;
+                    }
+                }
+            }
+            seen.push(
+                String::from_utf8_lossy(&raw)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+            );
+            write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+        seen
+    });
+    std::env::set_var(
+        "JARVIS_GOOGLE_API_BASE",
+        format!("http://127.0.0.1:{}", addr.port()),
+    );
+    let marker = std::env::temp_dir().join(format!("jarvis-approved-{}", std::process::id()));
+    std::env::set_var("JARVIS_WORKER_REPOS", &marker);
+    let g = setup();
+    {
+        let gate = g.lock().unwrap();
+        gate.state
+            .execute(
+                "insert into google_accounts(email,scopes,refresh_token,access_token,access_expires,created_at,updated_at) values('owner@example.com',?1,?2,?3,9999999999,1,1)",
+                params![
+                    "https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/tasks https://www.googleapis.com/auth/contacts.readonly",
+                    crate::secrets::seal(b"refresh").unwrap(),
+                    crate::secrets::seal(b"access").unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    let token = g
+        .lock()
+        .unwrap()
+        .issue("admin,tasks,status,time,memory:read,memory:write,chat")
+        .unwrap()
+        .expose()
+        .to_string();
+    let chat = |text: &str| {
+        let g = g.clone();
+        let token = token.clone();
+        let text = text.to_string();
+        async move {
+            let body = json!({"text":text}).to_string();
+            let (code, out) = request(&g, "POST", "/v1/chat", &token, &body).await;
+            assert_eq!(code, 200, "{out}");
+            sse_json(&out)
+        }
+    };
+    // Read-only Google requests run immediately and return the fixture data.
+    let invoice = chat("Find my latest invoice in Gmail.").await;
+    assert!(
+        invoice["reply"].as_str().unwrap().contains("m1"),
+        "{invoice}"
+    );
+    let drive = chat("Find the Khan Designs proposal in Google Drive.").await;
+    assert!(drive["reply"].as_str().unwrap().contains("f1"), "{drive}");
+    let contact = chat("Find an authorized contact.").await;
+    assert!(
+        contact["reply"].as_str().unwrap().contains("Khan Designs"),
+        "{contact}"
+    );
+    // Write requests wait for approval, then run once with read-back.
+    let draft = chat("Draft a reply to the latest client email.").await;
+    let draft_id = draft["id"].as_i64().unwrap();
+    let (code, text) = request(&g, "GET", &format!("/v1/tasks/{draft_id}"), &token, "").await;
+    assert_eq!(code, 200);
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["kind"], "google");
+    assert_eq!(task["status"], "waiting_approval");
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            &format!("/v1/tasks/{draft_id}/approve"),
+            &token,
+            ""
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        request(&g, "POST", "/v1/tasks/run", &token, "{}").await.0,
+        200
+    );
+    let (_, text) = request(&g, "GET", &format!("/v1/tasks/{draft_id}"), &token, "").await;
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["status"], "done", "{task}");
+    assert!(task["result"].as_str().unwrap().contains("d1"), "{task}");
+    let add = chat("Add a task to follow up with the client on Friday.").await;
+    let add_id = add["id"].as_i64().unwrap();
+    let (_, text) = request(&g, "GET", &format!("/v1/tasks/{add_id}"), &token, "").await;
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["status"], "waiting_approval");
+    assert!(
+        task["title"]
+            .as_str()
+            .unwrap()
+            .contains("Follow up with the client"),
+        "{task}"
+    );
+    assert_eq!(
+        request(
+            &g,
+            "POST",
+            &format!("/v1/tasks/{add_id}/approve"),
+            &token,
+            ""
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        request(&g, "POST", "/v1/tasks/run", &token, "{}").await.0,
+        200
+    );
+    let (_, text) = request(&g, "GET", &format!("/v1/tasks/{add_id}"), &token, "").await;
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["status"], "done", "{task}");
+    // Calendar free slot is queued with an absolute date and the project title.
+    let free = chat("Find a free hour tomorrow and block it for Khan Designs.").await;
+    let free_id = free["id"].as_i64().unwrap();
+    let (_, text) = request(&g, "GET", &format!("/v1/tasks/{free_id}"), &token, "").await;
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["kind"], "calendar");
+    assert_eq!(task["title"], "Khan Designs");
+    let payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["action"], "find_free");
+    assert!(payload["date"].as_str().is_some_and(|d| d.len() == 10));
+    // GitHub reads select read-only workflows with an explicit repository.
+    let issues = chat("Summarize my open GitHub issues for shabaskhan04/project-x.").await;
+    let issues_id = issues["id"].as_i64().unwrap();
+    let (_, text) = request(&g, "GET", &format!("/v1/tasks/{issues_id}"), &token, "").await;
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["kind"], "workflow");
+    let payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["name"], "github_issues");
+    assert_eq!(payload["request"]["tool"], "list_issues");
+    assert_eq!(
+        payload["request"]["arguments"]["repo"],
+        "shabaskhan04/project-x"
+    );
+    let ci = chat("Check why my latest GitHub workflow failed for shabaskhan04/project-x.").await;
+    let ci_id = ci["id"].as_i64().unwrap();
+    let (_, text) = request(&g, "GET", &format!("/v1/tasks/{ci_id}"), &token, "").await;
+    let task: Value = serde_json::from_str(&text).unwrap();
+    let payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["name"], "github_ci");
+    assert_eq!(payload["request"]["tool"], "get_workflow_runs");
+    // Coding request needs owner approval and an approved repository path.
+    let review = chat("Review my approved repository and return a patch.").await;
+    let review_id = review["id"].as_i64().unwrap();
+    let (_, text) = request(&g, "GET", &format!("/v1/tasks/{review_id}"), &token, "").await;
+    let task: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(task["kind"], "coding");
+    assert_eq!(task["status"], "waiting_approval");
+    let payload: Value = serde_json::from_str(task["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["job"]["repo"], marker.to_str().unwrap());
+    // Natural-language reminder stays in the brain and creates a real reminder.
+    let remind = chat("Remind me tomorrow morning to contact the client.").await;
+    assert!(remind["reply"].as_str().is_some(), "{remind}");
+    let seen = server.join().unwrap();
+    assert_eq!(seen.len(), 9, "{seen:?}");
+    assert!(seen[1]
+        .starts_with("GET /drive/v3/files?q=name%20contains%20%27Khan%20Designs%20proposal%27"));
+    std::env::remove_var("JARVIS_GOOGLE_API_BASE");
+    std::env::remove_var("JARVIS_WORKER_REPOS");
+}
+
+/// Normal chat records personal facts, decisions, corrections and a future
+/// reminder. Provenance stays intact, and all of it survives a gateway restart
+/// and a reasoning-provider routing change.
+#[tokio::test]
+async fn personal_memory_chat_survives_restart_and_provider_switch() {
+    let dir = std::env::temp_dir().join(format!("jarvis-gw-memory-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("jarvis.db");
+    let state = dir.join("state.db");
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(&state);
+    let (p, st) = (
+        db.to_str().unwrap().to_string(),
+        state.to_str().unwrap().to_string(),
+    );
+    let g = Gateway::open(&p, &st, 30).unwrap();
+    let token = g
+        .lock()
+        .unwrap()
+        .issue("admin,tasks,status,time,memory:read,memory:write,chat")
+        .unwrap()
+        .expose()
+        .to_string();
+    let chat = |g: &Shared, token: &str, text: &str| {
+        let g = g.clone();
+        let token = token.to_string();
+        let text = text.to_string();
+        async move {
+            let body = json!({"text":text}).to_string();
+            let (code, out) = request(&g, "POST", "/v1/chat", &token, &body).await;
+            assert_eq!(code, 200, "{out}");
+            sse_json(&out)["reply"].as_str().unwrap_or("").to_string()
+        }
+    };
+    // Remember a fact, then recall it with different wording.
+    assert_eq!(chat(&g, &token, "i live in Pune").await, "Got it.");
+    assert!(chat(&g, &token, "what is my city?").await.contains("Pune"));
+    // Record a decision and its reason, then recall why.
+    assert_eq!(
+        chat(
+            &g,
+            &token,
+            "decide database for project-x because it must work offline"
+        )
+        .await,
+        "Decision recorded."
+    );
+    let why = chat(&g, &token, "why did I decide database?").await;
+    assert!(why.contains("offline"), "{why}");
+    // Correct the fact, see the current value and the original source.
+    assert_eq!(
+        chat(&g, &token, "correct my city to Mumbai").await,
+        "Corrected."
+    );
+    assert!(chat(&g, &token, "what is my city?")
+        .await
+        .contains("Mumbai"));
+    let source = chat(&g, &token, "where did you learn my city?").await;
+    assert!(
+        source.contains("Mumbai") && source.contains("Source:"),
+        "{source}"
+    );
+    // A future reminder is pending, not completed.
+    let reminder = chat(&g, &token, "remind tomorrow at 9 | contact the client").await;
+    assert!(!reminder.is_empty(), "reminder reply");
+    let (code, list) = request(&g, "GET", "/v1/reminders", &token, "").await;
+    assert_eq!(code, 200);
+    assert!(list.contains("contact the client"), "{list}");
+    // Restart on the same files and switch the reasoning route.
+    drop(g);
+    let g = Gateway::open(&p, &st, 30).unwrap();
+    let token = g
+        .lock()
+        .unwrap()
+        .issue("admin,tasks,status,time,memory:read,memory:write,chat")
+        .unwrap()
+        .expose()
+        .to_string();
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/providers",
+        &token,
+        r#"{"name":"fake","kind":"custom","model":"fake-model","endpoint":"https://example.invalid/v1"}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/routing",
+        &token,
+        r#"{"mode":"manual","roles":{"conversation":"fake"}}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    assert!(chat(&g, &token, "what is my city?")
+        .await
+        .contains("Mumbai"));
+    let why = chat(&g, &token, "why did I decide database?").await;
+    assert!(why.contains("offline"), "{why}");
+    let source = chat(&g, &token, "where did you learn my city?").await;
+    assert!(
+        source.contains("Mumbai") && source.contains("Source:"),
+        "{source}"
+    );
+    let (_, list) = request(&g, "GET", "/v1/reminders", &token, "").await;
+    assert!(list.contains("contact the client"), "{list}");
+    // History still holds the prior value with its provenance.
+    let (code, text) = request(&g, "GET", "/v1/facts/user/city", &token, "").await;
+    assert_eq!(code, 200);
+    let fact: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(fact["value"], "Mumbai");
+    drop(g);
+    let _ = std::fs::remove_dir_all(&dir);
 }
