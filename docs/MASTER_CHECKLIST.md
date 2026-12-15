@@ -166,7 +166,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K9 | Backup and restore procedure | Done (host) | crates/jarvis-gateway/src/backup.rs | - |
 | K10 | Upgrade and rollback procedure | Done (host) | docs/OPERATIONS.md | - |
 | K11 | Uninstaller preserving personal data | Done (host) | release/uninstall | stage-16 |
-| K12 | CI verification for supported targets | Done (host) | .github/workflows/ci.yml (cargo-deny install, host check plus NDK/cargo-ndk checks for aarch64 and armv7 Android) | GitHub Actions ci run 49523099497 success |
+| K12 | CI verification for supported targets | Done (host) | .github/workflows/ci.yml and check.yml (cargo-deny, NDK/cargo-ndk Android checks, locomo package fix) | GitHub Actions ci run 49525779751 and Stage 00 run 49525779557 success on 8fa21ac |
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
 
 ## Unblocked next actions

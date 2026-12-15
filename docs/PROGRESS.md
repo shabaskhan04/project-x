@@ -756,3 +756,7 @@ the runner is executing gets cancel_requested and stops at its next checkpoint.
 Added cancel_executing_task_sets_checkpoint_flag; kept the pause/resume flow in
 one_pipeline_and_tasks_survive_restart. ci/locomo.sh now names the jarvis-storage
 package because two binaries are named jarvis.
+
+Verified CI on 8fa21ac: ci run 49525779751 passed and Stage 00 run
+49525779557 passed (NDK setup, locomo package name, Android builds, probe
+emulation).
