@@ -441,6 +441,7 @@ fn find_free_slot(
     window_end: i64,
     duration: i64,
     z: &jiff::tz::TimeZone,
+    exclude_id: Option<&str>,
 ) -> Result<Option<i64>> {
     let v: Value = serde_json::from_str(text).map_err(|_| DOWN)?;
     let items = match &v {
@@ -476,6 +477,7 @@ fn find_free_slot(
     for item in items {
         if item["status"].as_str() == Some("cancelled")
             || item["transparency"].as_str() == Some("transparent")
+            || exclude_id.is_some_and(|id| item["id"].as_str() == Some(id))
         {
             continue;
         }
@@ -574,7 +576,7 @@ fn calendar_run(
         let Ok(text) = mcp_text(&value) else {
             return fallback(db);
         };
-        let Ok(slot) = find_free_slot(&text, w_start, w_end, spec.duration, &z) else {
+        let Ok(slot) = find_free_slot(&text, w_start, w_end, spec.duration, &z, None) else {
             return fallback(db);
         };
         let Some(slot) = slot else {
@@ -661,6 +663,158 @@ fn calendar_run(
             }
             Err(e) => calendar_write_error(db, task.id, e, ts),
         };
+    }
+    // Recheck availability immediately before create/update. Approval binds
+    // the exact arguments; if another event now occupies the slot, do not
+    // write. Propose a fresh approval task for an available slot instead.
+    if matches!(spec.action.as_str(), "create" | "update") {
+        let check = json!({
+            "server": spec.server,
+            "tool": "list_events",
+            "arguments": {"time_min": start.clone(), "time_max": end.clone()}
+        });
+        let text = match call(&check, db, state) {
+            Ok(v) => match mcp_text(&v) {
+                Ok(text) => text,
+                Err(e) => {
+                    calendar_write_error(db, task.id, e, ts)?;
+                    return Ok(());
+                }
+            },
+            Err(e) => {
+                calendar_write_error(db, task.id, e, ts)?;
+                return Ok(());
+            }
+        };
+        let start_sec = start
+            .parse::<jiff::Timestamp>()
+            .map_err(|_| BAD)?
+            .as_second();
+        let end_sec = end.parse::<jiff::Timestamp>().map_err(|_| BAD)?.as_second();
+        let tz = spec
+            .time_zone
+            .as_deref()
+            .and_then(|z| jiff::tz::TimeZone::get(z).ok())
+            .unwrap_or_else(zone);
+        let exclude = if spec.action == "update" {
+            spec.event_id.as_deref()
+        } else {
+            None
+        };
+        let free = match find_free_slot(&text, start_sec, end_sec, spec.duration, &tz, exclude) {
+            Ok(free) => free,
+            Err(_) => {
+                store(db.task_update(
+                    task.id,
+                    "failed",
+                    None,
+                    Some("calendar availability check failed"),
+                    ts,
+                ))?;
+                return Ok(());
+            }
+        };
+        if free.is_none() {
+            // Look for an alternative inside the same local working day.
+            let mut fallback_alt = || -> Result<Option<i64>> {
+                let date = jiff::Timestamp::from_second(start_sec)
+                    .map_err(|_| BAD)?
+                    .to_zoned(tz.clone())
+                    .date();
+                let local = |h: i8, m: i8| -> Option<i64> {
+                    tz.to_ambiguous_timestamp(date.at(h, m, 0, 0))
+                        .earlier()
+                        .ok()
+                        .map(|t| t.as_second())
+                };
+                let (Some(w_start), Some(w_end)) = (local(9, 0), local(18, 0)) else {
+                    return Ok(None);
+                };
+                let request = json!({
+                    "server": spec.server,
+                    "tool": "list_events",
+                    "arguments": {
+                        "time_min": jiff::Timestamp::from_second(w_start).map_err(|_| BAD)?.to_string(),
+                        "time_max": jiff::Timestamp::from_second(w_end).map_err(|_| BAD)?.to_string()
+                    }
+                });
+                let Ok(value) = call(&request, db, state) else {
+                    return Ok(None);
+                };
+                let Ok(text) = mcp_text(&value) else {
+                    return Ok(None);
+                };
+                let slot = find_free_slot(&text, w_start, w_end, spec.duration, &tz, exclude)
+                    .ok()
+                    .flatten();
+                Ok(slot.filter(|slot| {
+                    *slot != start_sec
+                        && !(*slot < end_sec && *slot + spec.duration * 60 > start_sec)
+                }))
+            };
+            let alternative = fallback_alt()?;
+            let tz_name = spec
+                .time_zone
+                .clone()
+                .unwrap_or_else(|| tz.iana_name().unwrap_or("UTC").to_string());
+            if let Some(slot) = alternative {
+                let new_start = jiff::Timestamp::from_second(slot)
+                    .map_err(|_| BAD)?
+                    .to_string();
+                let new_end = jiff::Timestamp::from_second(slot.saturating_add(spec.duration * 60))
+                    .map_err(|_| BAD)?
+                    .to_string();
+                let mut proposal = json!({
+                    "server": spec.server,
+                    "action": spec.action,
+                    "start": new_start,
+                    "duration": spec.duration,
+                    "time_zone": tz_name,
+                    "parent_id": task.id
+                });
+                if let Some(event_id) = &spec.event_id {
+                    proposal["event_id"] = json!(event_id);
+                }
+                let child = store(db.task_create_payload(
+                    "calendar",
+                    &task.title,
+                    &task.channel,
+                    Some(&proposal.to_string()),
+                    ts,
+                ))?;
+                if !store(db.task_update(
+                    child,
+                    "waiting_approval",
+                    None,
+                    Some("owner approval"),
+                    ts,
+                ))? {
+                    return Err(CONFLICT);
+                }
+                let result = format!(
+                    "Requested slot {start} is no longer free. Proposed {new_start} to {new_end} as approval task {child}."
+                );
+                store(db.task_update(
+                    task.id,
+                    "failed",
+                    Some(&result),
+                    Some("slot occupied; fresh approval required"),
+                    ts,
+                ))?;
+            } else {
+                let result = format!(
+                    "Requested slot {start} is no longer free. No alternative slot found; check the calendar."
+                );
+                store(db.task_update(
+                    task.id,
+                    "failed",
+                    Some(&result),
+                    Some("slot occupied; fresh approval required"),
+                    ts,
+                ))?;
+            }
+            return Ok(());
+        }
     }
     let created = call(&request, db, state);
     let event_id = match created {
@@ -887,7 +1041,10 @@ impl Gateway {
     fn talk_confirmed(&mut self, text: &str, channel: Channel, confirmed: bool) -> Result<String> {
         let (cloud, _) = store(self.db.cloud_control())?;
         let policy_ok = !matches!(std::env::var("JARVIS_CLOUD_POLICY").as_deref(), Ok("never"));
-        let ready = cloud && policy_ok;
+        let offline_only = providers::load_routing(&self.state)
+            .map(|(mode, _)| mode == "offline_only")
+            .unwrap_or(true);
+        let ready = cloud && policy_ok && !offline_only;
         self.brain.set_cloud(ready);
         let ctx = Context {
             config: Config {
@@ -1102,7 +1259,17 @@ impl Gateway {
                 }
             }
             Err(e) => {
-                if write && !matches!(e, DENY | BAD | MISS | LIMIT) {
+                if write && e == CONFLICT {
+                    // The pre-write availability check found a conflicting
+                    // event; no external write happened.
+                    store(self.db.task_update(
+                        task.id,
+                        "failed",
+                        Some("Slot is no longer free. Choose a new time and approve a fresh task."),
+                        Some("slot occupied; fresh approval required"),
+                        ts,
+                    ))?;
+                } else if write && !matches!(e, DENY | BAD | MISS | LIMIT) {
                     store(self.db.task_update(
                         task.id,
                         "unknown",
@@ -1522,6 +1689,14 @@ impl Gateway {
             }
             ("POST", "/local/export") if local => {
                 serde_json::from_slice(&store(self.db.export())?).map_err(|_| DOWN)
+            }
+            ("POST", "/local/migrate/export") if local => {
+                serde_json::from_slice(&store(self.db.migration_export())?).map_err(|_| DOWN)
+            }
+            ("POST", "/local/migrate/import") if local && v["confirm"] == true => {
+                let data = serde_json::to_vec(&v["bundle"]).map_err(|_| BAD)?;
+                store(self.db.migration_import(&data))?;
+                Ok(done)
             }
             ("POST", "/local/purge") if local && v["confirm"] == true => {
                 sql(self.state.execute_batch("begin;delete from tokens;delete from bot;delete from outbox;delete from audit;delete from mcp_audit;insert into bot(id) values(1);commit;"))?;

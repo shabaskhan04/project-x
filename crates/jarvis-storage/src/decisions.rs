@@ -112,7 +112,11 @@ impl Store {
         Ok(out)
     }
 
-    /// Search live decisions by substring across key, choice and reason.
+    /// Search live decisions by concept tokens across key, choice and reason.
+    /// Stop words are ignored and a small synonym set lets a query such as
+    /// "memory-efficient programming language" find "Rust ... limited RAM".
+    /// The best matching decision is returned first; unrelated queries return
+    /// no rows.
     pub fn decision_search(&self, query: &str) -> Result<Vec<Decision>> {
         let q = query.trim().to_lowercase();
         if q.is_empty() || q.len() > 1024 {
@@ -121,22 +125,107 @@ impl Store {
         if self.contains_secret(query)? {
             return Err(Error::Invalid);
         }
+        fn tokens(s: &str) -> Vec<String> {
+            s.split(|c: char| !c.is_alphanumeric())
+                .map(str::to_lowercase)
+                .filter(|w| !w.is_empty())
+                .collect()
+        }
+        fn synonym(w: &str) -> &'static [&'static str] {
+            match w {
+                "memory" | "ram" => &["ram", "memory"],
+                "efficient" | "efficiency" => &["small", "limited", "lightweight"],
+                "small" => &["efficient", "limited", "lightweight"],
+                "lightweight" => &["small", "efficient", "limited"],
+                "limited" => &["small", "efficient", "lightweight"],
+                "binary" => &["small", "size"],
+                "size" => &["small", "binary"],
+                _ => &[],
+            }
+        }
+        const STOP: &[&str] = &[
+            "why",
+            "what",
+            "when",
+            "where",
+            "who",
+            "which",
+            "did",
+            "do",
+            "does",
+            "i",
+            "you",
+            "me",
+            "my",
+            "we",
+            "a",
+            "an",
+            "the",
+            "to",
+            "for",
+            "of",
+            "on",
+            "in",
+            "that",
+            "this",
+            "it",
+            "was",
+            "were",
+            "is",
+            "are",
+            "choose",
+            "chose",
+            "choosing",
+            "pick",
+            "picked",
+            "decide",
+            "decided",
+            "reason",
+            "reasons",
+            "originally",
+            "tell",
+            "told",
+            "about",
+            "and",
+            "or",
+        ];
+        let query_tokens: Vec<String> = tokens(&q)
+            .into_iter()
+            .filter(|w| !STOP.contains(&w.as_str()))
+            .collect();
+        if query_tokens.is_empty() {
+            return Ok(vec![]);
+        }
         let mut stmt = self.0.prepare(&format!(
             "select {COLUMNS} from decisions where superseded_by is null and deleted=0 order by decided_at desc, id desc"
         ))?;
         let rows = stmt
             .query_map([], row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let out: Vec<Decision> = rows
+        let mut scored: Vec<(usize, Decision)> = rows
             .into_iter()
-            .filter(|d| {
-                d.key.to_lowercase().contains(&q)
-                    || d.choice.to_lowercase().contains(&q)
-                    || d.reason.to_lowercase().contains(&q)
-                    || q.contains(&d.key.to_lowercase())
+            .filter_map(|d| {
+                let stored: Vec<String> = tokens(&format!(
+                    "{} {} {} {}",
+                    d.subject, d.key, d.choice, d.reason
+                ));
+                let mut score = 0usize;
+                for qt in &query_tokens {
+                    if stored.iter().any(|w| w == qt) {
+                        score += 2;
+                    } else if synonym(qt).iter().any(|s| stored.iter().any(|w| w == s)) {
+                        score += 1;
+                    }
+                }
+                (score > 0).then_some((score, d))
             })
             .collect();
-        Ok(out)
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.decided_at.cmp(&a.1.decided_at))
+                .then_with(|| b.1.id.cmp(&a.1.id))
+        });
+        Ok(scored.into_iter().map(|(_, d)| d).collect())
     }
 
     /// Remove a decision and its history rows for the given id.

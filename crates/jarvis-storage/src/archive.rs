@@ -152,6 +152,37 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Allow restore into a freshly installed database by clearing only the
+        // exact bootstrap self-test footprint (one done calculation plus its
+        // two redacted API messages). Any real user data is still refused.
+        let bootstrap_tasks: i64 = tx.query_row(
+            "select count(*) from tasks where not (channel='api' and kind='chat' \
+             and status='done' and result='168' and title='calculate 24 * 7')",
+            [],
+            |r| r.get(0),
+        )?;
+        if bootstrap_tasks != 0 {
+            return Err(Error::Invalid);
+        }
+        let task_count: i64 = tx.query_row("select count(*) from tasks", [], |r| r.get(0))?;
+        let message_count: i64 = tx.query_row("select count(*) from messages", [], |r| r.get(0))?;
+        let bad_messages: i64 = if task_count > 0 && message_count <= 2 {
+            tx.query_row(
+                "select count(*) from messages where not (channel='api' and redacted=1 \
+                 and role in ('user','assistant') \
+                 and ts=(select min(created_at) from tasks))",
+                [],
+                |r| r.get(0),
+            )?
+        } else {
+            message_count
+        };
+        if bad_messages != 0 {
+            return Err(Error::Invalid);
+        }
+        tx.execute("delete from messages", [])?;
+        tx.execute("delete from task_events", [])?;
+        tx.execute("delete from tasks", [])?;
         for table in TABLES {
             if tx.query_row(&format!("select exists(select 1 from {table})"), [], |r| {
                 r.get::<_, bool>(0)

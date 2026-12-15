@@ -67,6 +67,7 @@ pub fn cli(args: &[&str]) -> Result<Command> {
         ["say", s] => post("/v1/voice/say", json!({"text":s})),
         ["token", "new", "--scope", s] => post("/local/token", json!({"scope":s})),
         ["pair"] => post("/local/pair", json!({})),
+        ["decisions"] | ["decisions", "list"] => get("/v1/decisions"),
         ["memory", "add", s] => post("/v1/memory/add", json!({"text":s})),
         ["memory", "search", s] => {
             let q = s
@@ -251,6 +252,35 @@ pub fn cli(args: &[&str]) -> Result<Command> {
         }
         ["sync"] | ["sync", "now"] => post("/v1/admin/sync", json!({})),
         ["export"] => post("/local/export", json!({})),
+        ["migrate-export"] => post("/local/migrate/export", json!({})),
+        ["migrate-import", path] => {
+            if path.is_empty() || path.len() > 512 || path.chars().any(char::is_control) {
+                return Err(BAD);
+            }
+            let bytes = std::fs::read(path).map_err(|_| BAD)?;
+            if bytes.len() > 16 * 1024 * 1024 {
+                return Err(LARGE);
+            }
+            let bundle: Value = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
+            post(
+                "/local/migrate/import",
+                json!({"bundle":bundle,"confirm":true}),
+            )
+        }
+        ["import", path] => {
+            if path.is_empty() || path.len() > 512 || path.chars().any(char::is_control) {
+                return Err(BAD);
+            }
+            let bytes = std::fs::read(path).map_err(|_| BAD)?;
+            if bytes.len() > 16 * 1024 * 1024 {
+                return Err(LARGE);
+            }
+            let archive: Value = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
+            post(
+                "/v1/admin/restore",
+                json!({"archive":archive,"confirm":true}),
+            )
+        }
         ["purge", "--confirm"] => post("/local/purge", json!({"confirm":true})),
         ["selftest"] => get("/local/selftest"),
         _ => Err(BAD),

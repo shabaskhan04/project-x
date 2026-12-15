@@ -773,6 +773,7 @@ pub mod retrieval;
 
 mod brain;
 mod cloud;
+mod migration;
 pub use cloud::CloudJob;
 pub mod scheduler;
 #[cfg(test)]

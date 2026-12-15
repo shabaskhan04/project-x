@@ -55,19 +55,23 @@ class WorkerTest(unittest.TestCase):
         return proc, report, out
 
     def backend(self, body):
-        path = self.tmp / "backend.py"
-        path.write_text(body)
-        return [sys.executable, str(path)]
+        return [sys.executable, "-c", body]
 
     def test_patch_tests_and_cleared_credentials(self):
+        host_secret = self.tmp / "host-secret.txt"
+        host_secret.write_text("unrelated host file\n")
         backend = self.backend(
             "import os, pathlib, sys\n"
             "assert 'SUPABASE_TOKEN' not in os.environ\n"
             "assert 'JARVIS_BOT_TOKEN' not in os.environ\n"
+            "assert not os.path.exists(%r)\n"
+            "assert os.getcwd() == '/work'\n"
+            "assert os.environ['HOME'] == '/tmp/home'\n"
             "sys.stdin.read()\n"
             "p = pathlib.Path('app.txt')\n"
             "p.write_text(p.read_text() + 'changed\\n')\n"
             "pathlib.Path('new.txt').write_text('new\\n')\n"
+            % str(host_secret)
         )
         env_backup = os.environ.get("SUPABASE_TOKEN")
         os.environ["SUPABASE_TOKEN"] = "must-not-leak"
@@ -122,6 +126,36 @@ class WorkerTest(unittest.TestCase):
         self.assertIn("test failed", report["error"])
         self.assertEqual(report["tests"][0]["returncode"], 3)
         self.assertTrue((out / "report.json").exists())
+
+    def test_network_denied_by_default_and_filesystem_isolated(self):
+        sentinel = self.tmp / "host-only.txt"
+        sentinel.write_text("unrelated host file\n")
+        backend = self.backend(
+            "import os, pathlib, socket\n"
+            "assert not os.path.exists(%r)\n"
+            "assert not os.path.exists('/workspace')\n"
+            "s = socket.socket(); s.settimeout(1)\n"
+            "try:\n"
+            "    s.connect(('1.1.1.1', 80))\n"
+            "    raise AssertionError('network reachable')\n"
+            "except OSError:\n"
+            "    pass\n"
+            "finally:\n"
+            "    s.close()\n"
+            "pathlib.Path('app.txt').write_text('offline\\n')\n"
+            % str(sentinel)
+        )
+        proc, report, _ = self.run_worker(
+            {
+                "repo": str(self.repo),
+                "task": "offline sandbox check",
+                "backend": backend,
+                "tests": [[sys.executable, "-c", "assert open('app.txt').read().strip() == 'offline'"]],
+            }
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual((self.repo / "app.txt").read_text(), "hello\n")
 
     def test_rejects_bad_job_and_network_without_isolation(self):
         proc, report, _ = self.run_worker({"repo": "relative", "task": "x"})

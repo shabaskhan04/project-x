@@ -69,3 +69,93 @@ Use `current/fetch-models chat.gguf "$public_https_url" "$trusted_sha256"` from 
 Use stage-12.md for encrypted sync setup, recovery key custody and charger checks. Run `current/jarvis snapshot jarvis.db` and restore with `JARVIS_DB=fresh.db current/jarvis restore --from supabase` into a private fresh target. Verify integrity before switching. Rotate provider tokens by issuing replacements, updating the private launcher, restarting and verifying connectivity, then revoking old grants. Revoke compromised tokens immediately. For a lost secondary remove its trust entry on A, provision a new identity and repeat stage-11.md pairing. For a lost primary revoke access, restore to a clean node, rotate credentials and re-pair peers before enabling jobs.
 
 For the quantisation comparison use a disposable node with other engines stopped and port 18094 free. Supply three independently verified files under models named Q4_K_M.gguf, Q4_0.gguf and Q5_K_M.gguf for the same base. Run `current/bench-quant.sh` on charger while monitoring available memory and thermal limits. Compare median tokens/s and peak KiB alongside the quality evaluation. The script makes no automatic selection.
+
+## Linux quick start and lifecycle
+
+No-root install from a fresh checkout or an extracted Linux release package:
+
+```bash
+bash scripts/install-linux.sh
+xcore start
+xcore status
+xcore diagnose
+xcore chat "calculate 24 * 7"
+xcore stop
+```
+
+Lifecycle commands: `xcore install`/`configure`, `start`, `stop`, `restart`, `status`,
+`chat "..."`, `diagnose` (alias `doctor`), `backup`, `restore FILE`, `update` and
+`uninstall` (`--purge` removes personal data). Data lives in
+`$XCORE_HOME` (default `~/.local/share/project-x`, mode 700). `xcore backup` writes
+a private mode-600 bundle of approved personal data with no vault values or
+credentials; `xcore restore` accepts that bundle into a fresh install and keeps
+pending tasks/reminders as neutralized history. See
+[LINUX_OWNER_TESTING.md](LINUX_OWNER_TESTING.md) and
+[LINUX_TO_A10_MIGRATION.md](LINUX_TO_A10_MIGRATION.md).
+
+## Final Qwen2.5-0.5B-Instruct fine-tune installation
+
+Basic installation does not download models. After the fine-tuned/merged GGUF is
+available and its checksum is trusted:
+
+```bash
+models_dir="${XCORE_HOME:-$HOME/.local/share/project-x}/models"
+mkdir -p "$models_dir"
+chmod 700 "$models_dir"
+cp /path/to/qwen2.5-0.5b-instruct-x-v1.gguf "$models_dir/x-qwen-v1.gguf"
+sha=$(sha256sum "$models_dir/x-qwen-v1.gguf" | awk '{print $1}')
+# Start the local inference server on loopback (or let jarvisd supervise it).
+llama-server --host 127.0.0.1 --port 8080 -m "$models_dir/x-qwen-v1.gguf" -c 2048 -t 2 &
+xcore models add x-qwen "$models_dir/x-qwen-v1.gguf" \
+  --sha256 "$sha" --endpoint http://127.0.0.1:8080/v1/chat/completions \
+  --context 2048 --threads 2 --required-mb 700
+xcore models enable x-qwen
+xcore models test x-qwen
+xcore models
+```
+
+To roll back, enable the previous model (or `xcore models disable x-qwen`) and
+restart; keep the old GGUF and manifest untouched. `jarvis`/`xcore models test`
+only checks registration and endpoint readiness; real inference must be checked
+with a chat under offline-only mode and in logs. For the A10 package use the
+same registration on the phone with `models/chat.gguf` and the verified manifest.
+
+Local embeddings use a separate llama.cpp-compatible endpoint:
+
+```bash
+llama-server --host 127.0.0.1 --port 8081 --embedding -m "$models_dir/embed.gguf"
+xcore embedding set local all-MiniLM-L6-v2 http://127.0.0.1:8081/v1/embeddings
+xcore indexing create local all-MiniLM-L6-v2
+xcore indexing step
+```
+
+Semantic retrieval is optional; exact and full-text search stay available if the
+embedding endpoint is absent. Use independent model/revision indexes and delete
+or rebuild after changing the embedding model.
+
+## Stage 14 model evaluation and packaging
+
+From the repository root with the Stage 14 Python environment active and matching
+llama.cpp source/binaries on PATH (see [training-runbook.md](training-runbook.md)):
+
+```bash
+python training/gen_dataset.py "$data"
+scripts/kaggle_train.sh --full
+# Download the task folder, then export the adapters/merged GGUF locally:
+python training/export.py "$run" "$work/llama"
+# Start llama-server on 127.0.0.1:18094 as documented, then run dev evaluation:
+python training/eval_model.py "$data" "$run" --split dev
+python training/benchmark.py
+# Stop the server. Verify dev and only then run the held-out test verification:
+training/verify.sh "$data" "$run" --split dev
+training/verify.sh "$data" "$run"
+python training/manifest.py "$run" "$work/models" v1
+(cd "$work/models/multi/v1" && sha256sum -c SHA256SUMS)
+```
+
+`scripts/exam.sh "$run"` runs the unattended two-pass dev exam and records
+`exam.txt` beside the downloaded files. The smoke test is
+`python training/train_lora.py "$data" "$run" --tiny` followed by export,
+verify and manifest. Always inspect `passed` separately; a failed quality gate
+blocks deployment. The final fine-tuned artifact was not available in this
+session, so no real Qwen inference or evaluation score is claimed.

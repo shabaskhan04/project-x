@@ -287,6 +287,62 @@ fn read_event(base: &str, token: &Secret<String>, calendar: &str, event: &str) -
     )
 }
 
+/// True when a non-cancelled event overlaps the requested interval. An
+/// existing event with `exclude` (the event being updated) is ignored. This is
+/// a pre-write guard; the approval already binds the exact calendar, account,
+/// start, end, time zone, attendees and invitation behavior.
+fn calendar_overlap(
+    base: &str,
+    token: &Secret<String>,
+    calendar: &str,
+    start: &str,
+    end: &str,
+    exclude: Option<&str>,
+) -> Result<bool> {
+    let start_sec = start
+        .parse::<jiff::Timestamp>()
+        .map_err(|_| BAD)?
+        .as_second();
+    let end_sec = end.parse::<jiff::Timestamp>().map_err(|_| BAD)?.as_second();
+    if end_sec <= start_sec {
+        return Err(BAD);
+    }
+    let path = calendar_path(
+        calendar,
+        &format!(
+            "?singleEvents=true&maxResults=100&timeMin={}&timeMax={}",
+            enc(start),
+            enc(end)
+        ),
+    );
+    let data = request(base, "GET", &path, token, None, Duration::from_secs(10))?;
+    if let Some(items) = data["items"].as_array() {
+        for item in items {
+            if item["status"].as_str() == Some("cancelled")
+                || item["transparency"].as_str() == Some("transparent")
+                || exclude.is_some_and(|id| item["id"].as_str() == Some(id))
+            {
+                continue;
+            }
+            let parse = |node: &Value| -> Result<i64> {
+                node["dateTime"]
+                    .as_str()
+                    .or_else(|| node["date"].as_str())
+                    .ok_or(BAD)?
+                    .parse::<jiff::Timestamp>()
+                    .map(|t| t.as_second())
+                    .map_err(|_| BAD)
+            };
+            let s = parse(&item["start"])?;
+            let e = parse(&item["end"])?;
+            if s < end_sec && e > start_sec {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn gmail_raw(args: &Value) -> Result<String> {
     if let Some(raw) = args.get("raw").and_then(|r| r.as_str()) {
         if raw.is_empty()
@@ -360,10 +416,22 @@ fn call_action(
                 }
             }
             let body = event_body(args, key.as_deref())?;
+            let send = match opt_text(args, "send_updates", 16)?.as_deref() {
+                None => "",
+                Some("none") => "?sendUpdates=none",
+                Some("all") => "?sendUpdates=all",
+                Some("externalOnly") => "?sendUpdates=externalOnly",
+                Some(_) => return Err(BAD),
+            };
+            let start = body["start"]["dateTime"].as_str().ok_or(BAD)?;
+            let end = body["end"]["dateTime"].as_str().ok_or(BAD)?;
+            if calendar_overlap(base, &token, &calendar, start, end, None)? {
+                return Err(CONFLICT);
+            }
             let created = request(
                 base,
                 "POST",
-                &calendar_path(&calendar, ""),
+                &calendar_path(&calendar, send),
                 &token,
                 Some(&body),
                 t,
@@ -375,10 +443,22 @@ fn call_action(
         "calendar.update" => {
             let event = id(args, "event_id")?;
             let body = event_body(args, None)?;
+            let send = match opt_text(args, "send_updates", 16)?.as_deref() {
+                None => "",
+                Some("none") => "?sendUpdates=none",
+                Some("all") => "?sendUpdates=all",
+                Some("externalOnly") => "?sendUpdates=externalOnly",
+                Some(_) => return Err(BAD),
+            };
+            let start = body["start"]["dateTime"].as_str().ok_or(BAD)?;
+            let end = body["end"]["dateTime"].as_str().ok_or(BAD)?;
+            if calendar_overlap(base, &token, &calendar, start, end, Some(&event))? {
+                return Err(CONFLICT);
+            }
             request(
                 base,
                 "PATCH",
-                &calendar_path(&calendar, &format!("/{}", enc(&event))),
+                &calendar_path(&calendar, &format!("/{}{send}", enc(&event))),
                 &token,
                 Some(&body),
                 t,
@@ -1022,6 +1102,7 @@ mod tests {
         let id = account(&conn);
         let (base, server) = fixture(vec![
             (200, r#"{"items":[]}"#),
+            (200, r#"{"items":[]}"#),
             (200, r#"{"id":"ev-1"}"#),
             (
                 200,
@@ -1041,7 +1122,31 @@ mod tests {
         assert!(verified("calendar.create", &args, &out["data"]));
         let seen = server.join().unwrap();
         assert!(seen[0].contains("privateExtendedProperty=jarvisTaskId%3Djarvis-task-7"));
-        assert!(seen[1].contains("jarvisTaskId"));
+        assert!(seen[1].contains("timeMin="));
+        assert!(seen[2].contains("jarvisTaskId"));
+    }
+
+    #[test]
+    fn calendar_create_refuses_an_occupied_slot_before_writing() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("state.sql")).unwrap();
+        let id = account(&conn);
+        let (base, server) = fixture(vec![(
+            200,
+            r#"{"items":[{"id":"other","start":{"dateTime":"2026-12-16T10:30:00Z"},"end":{"dateTime":"2026-12-16T10:45:00Z"}}]}"#,
+        )]);
+        let args = json!({"title":"Khan Designs","start":"2026-12-16T10:00:00Z","end":"2026-12-16T11:00:00Z"});
+        let result = call_with(
+            &conn,
+            &json!({"action":"calendar.create","account_id":id,"args":args}),
+            100,
+            &base,
+            true,
+        );
+        assert_eq!(result.err(), Some(CONFLICT));
+        let seen = server.join().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].starts_with("GET ") && seen[0].contains("timeMin="));
     }
 
     #[test]

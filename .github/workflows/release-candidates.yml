@@ -1,0 +1,74 @@
+name: release candidates
+# Builds and uploads downloadable workflow artifacts only. It never creates a
+# GitHub release, tag or public download.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config zstd
+      - run: bash tools/package-linux.sh
+      - run: cd dist && sha256sum jarvis-*-linux-x86_64.tar.zst | tee linux-SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: project-x-linux-x86_64-candidate
+          path: |
+            dist/jarvis-*-linux-x86_64.tar.zst
+            dist/linux-SHA256SUMS
+          if-no-files-found: error
+  android-candidates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: "aarch64-linux-android,armv7-linux-androideabi"
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-ndk }
+      - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config zstd
+      - name: Fetch and verify pinned engine sources
+        run: |
+          mkdir -p target/j16
+          curl -fsSL https://github.com/ggml-org/llama.cpp/archive/refs/tags/b5046.tar.gz -o target/j16/llama.cpp.tar.gz
+          curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.7.5.tar.gz -o target/j16/whisper.cpp.tar.gz
+          curl -fsSL https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz -o target/j16/espeak-ng.tar.gz
+          (cd target/j16 && sha256sum -c ../../tools/sources.sha256)
+          tar -xzf target/j16/llama.cpp.tar.gz -C target/j16 && mv target/j16/llama.cpp-b5046 target/j16/llama.cpp
+          tar -xzf target/j16/whisper.cpp.tar.gz -C target/j16 && mv target/j16/whisper.cpp-1.7.5 target/j16/whisper.cpp
+          tar -xzf target/j16/espeak-ng.tar.gz -C target/j16 && mv target/j16/espeak-ng-1.52.0 target/j16/espeak-ng
+      - name: Build Android helper engines and gateway packages
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          bash tools/build-engines.sh target/j16
+          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+          export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CC_armv7_linux_androideabi="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi28-clang"
+          export AR_armv7_linux_androideabi="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CC_armv7_linux_androideabi"
+          cargo build --release --locked --target aarch64-linux-android -p jarvis-gateway -p jarvis-services --bin jarvis --bin jarvisd
+          cargo build --release --locked --target armv7-linux-androideabi -p jarvis-gateway -p jarvis-services --bin jarvis --bin jarvisd
+          python3 tools/package.py
+          cd dist && sha256sum jarvis-*-aarch64.tar.zst jarvis-*-armv7.tar.zst | tee android-SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: project-x-android-arm-candidates
+          path: |
+            dist/jarvis-*-aarch64.tar.zst
+            dist/jarvis-*-armv7.tar.zst
+            dist/android-SHA256SUMS
+          if-no-files-found: error

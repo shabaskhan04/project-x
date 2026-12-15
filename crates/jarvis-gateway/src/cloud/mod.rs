@@ -51,17 +51,43 @@ pub enum Reply {
     Answer(String),
     Tool(String, Value),
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum Failure {
     Invalid,
     Rate,
     Unknown,
     Budget,
+    /// The owner revoked, disabled or rerouted the provider. The job stays
+    /// queued and is not failed or sent.
+    Paused,
+}
+#[derive(Clone, Debug)]
+pub struct TargetInfo {
+    pub provider: String,
+    pub limits: (i64, i64, i64, i64),
 }
 pub trait Provider {
     fn permitted(&self, db: &Store, prompt: &str) -> bool;
     fn prepare(&self, prompt: &str, tools: bool) -> String;
     fn send(&self, body: &str, timeout: Duration) -> Result<Reply, Failure>;
+    /// Current selected provider and its own limits, if supplied dynamically.
+    fn target(&self) -> Option<TargetInfo> {
+        None
+    }
+    /// True when at least one authorized target is currently ready.
+    fn ready(&self) -> bool {
+        true
+    }
+    /// True when a failed target can move to another configured provider.
+    fn has_fallback(&self) -> bool {
+        false
+    }
+    /// Move to the next target after a provider-specific failure or budget.
+    fn rotate(&self) {}
+    /// Endpoint used only for reachability monitoring of a managed target.
+    fn endpoint(&self) -> Option<String> {
+        None
+    }
 }
 #[derive(PartialEq, Default)]
 pub enum Policy {
@@ -167,6 +193,14 @@ impl<P: Provider> Worker<P> {
             blocked_until: 0,
         }
     }
+    /// True when the provider currently has an authorized, enabled target.
+    pub fn ready(&self) -> bool {
+        self.provider.ready()
+    }
+    /// Current endpoint for reachability monitoring, if managed dynamically.
+    pub fn endpoint(&self) -> Option<String> {
+        self.provider.endpoint()
+    }
     pub fn tick(
         &mut self,
         db: &Store,
@@ -200,16 +234,21 @@ impl<P: Provider> Worker<P> {
             return Ok(None);
         };
         let id = job.id;
+        let provider_name = self
+            .provider
+            .target()
+            .map(|t| t.provider)
+            .unwrap_or_else(|| self.config.provider.clone());
         let result = self.execute(db, c, job);
         let now_ms = c.elapsed_ms();
         let (state, body) = match result {
             Ok(s) => {
                 if !s.is_empty() && s.len() <= 16384 && !db.contains_secret(&s)? {
-                    db.record_provider_health(&self.config.provider, "ok", "", now, None, false)?;
+                    db.record_provider_health(&provider_name, "ok", "", now, None, false)?;
                     ("done", s)
                 } else {
                     db.record_provider_health(
-                        &self.config.provider,
+                        &provider_name,
                         "error",
                         "invalid provider reply",
                         now,
@@ -221,7 +260,7 @@ impl<P: Provider> Worker<P> {
             }
             Err(Failure::Unknown) => {
                 db.record_provider_health(
-                    &self.config.provider,
+                    &provider_name,
                     "degraded",
                     "unknown provider result",
                     now,
@@ -237,7 +276,7 @@ impl<P: Provider> Worker<P> {
                 let wait: i64 = 300;
                 self.blocked_until = now_ms.saturating_add((wait as u128) * 1000);
                 db.record_provider_health(
-                    &self.config.provider,
+                    &provider_name,
                     "quota",
                     "rate limit or quota reached",
                     now,
@@ -248,7 +287,7 @@ impl<P: Provider> Worker<P> {
             }
             Err(Failure::Budget) => {
                 db.record_provider_health(
-                    &self.config.provider,
+                    &provider_name,
                     "budget",
                     "daily budget reached",
                     now,
@@ -257,9 +296,10 @@ impl<P: Provider> Worker<P> {
                 )?;
                 ("queued", String::new())
             }
+            Err(Failure::Paused) => ("queued", String::new()),
             Err(_) => {
                 db.record_provider_health(
-                    &self.config.provider,
+                    &provider_name,
                     "error",
                     "provider rejected the request",
                     now,
@@ -286,7 +326,11 @@ impl<P: Provider> Worker<P> {
         }
         let deadline = c.elapsed_ms().saturating_add(60000);
         let mut left = 32768;
+        let mut last = Failure::Rate;
         let mut call = |prompt: &str| {
+            if !self.provider.ready() {
+                return Err(Failure::Paused);
+            }
             if !self.provider.permitted(db, prompt)
                 || prompt.to_ascii_lowercase().contains("[private]")
                 || db.contains_secret(prompt).unwrap_or(true)
@@ -295,45 +339,76 @@ impl<P: Provider> Worker<P> {
             }
             let mut masks = Masks::default();
             let clean = masks.redact(prompt, &self.config.private)?;
-            let body = self.provider.prepare(&clean, job.agent);
-            if body.len() > 12288
-                || db.contains_secret(&body).unwrap_or(true)
-                || db.contains_secret(&clean).unwrap_or(true)
-            {
+            if db.contains_secret(&clean).unwrap_or(true) {
                 return Err(Failure::Invalid);
             }
-            let tokens = body.len() as i64 + 1024;
             for i in 0..3 {
                 let (enabled, approval) = db.cloud_control().map_err(|_| Failure::Invalid)?;
                 if !enabled || self.config.policy == Policy::Ask && approval != Some(job.id) {
                     return Err(if left == 32768 {
-                        Failure::Budget
+                        Failure::Paused
                     } else {
                         Failure::Invalid
                     });
                 }
+                if !self.provider.ready() {
+                    return Err(Failure::Paused);
+                }
+                let body = self.provider.prepare(&clean, job.agent);
+                if body.len() > 12288
+                    || db.contains_secret(&body).unwrap_or(true)
+                    || db.contains_secret(&clean).unwrap_or(true)
+                {
+                    return Err(Failure::Invalid);
+                }
+                let tokens = body.len() as i64 + 1024;
+                let target = self.provider.target();
+                let timeout_ms = target
+                    .as_ref()
+                    .map(|t| t.limits.3.max(1) as u64)
+                    .unwrap_or(self.config.timeout_ms);
+                let max_call = target
+                    .as_ref()
+                    .map(|t| t.limits.2)
+                    .unwrap_or(self.config.max_call_micros);
+                let daily_tokens = target
+                    .as_ref()
+                    .map(|t| t.limits.0)
+                    .unwrap_or(self.config.daily_tokens);
+                let daily_micros = target
+                    .as_ref()
+                    .map(|t| t.limits.1)
+                    .unwrap_or(self.config.daily_micros);
+                // Revalidate authorization immediately before the outbound
+                // request. A revoked key or disabled provider stops here.
                 if !self.provider.permitted(db, prompt)
                     || db.contains_secret(prompt).unwrap_or(true)
                     || db.contains_secret(&body).unwrap_or(true)
                 {
-                    return Err(Failure::Invalid);
+                    return Err(Failure::Paused);
                 }
                 let remaining = deadline.saturating_sub(c.elapsed_ms()) as u64;
-                let timeout = remaining.min(self.config.timeout_ms);
+                let timeout = remaining.min(timeout_ms);
                 if timeout == 0 || left < tokens {
                     return Err(Failure::Invalid);
                 }
                 let day = c.unix_seconds().ok_or(Failure::Invalid)?.div_euclid(86400);
                 if !db
-                    .reserve_cloud(
-                        day,
-                        tokens,
-                        self.config.max_call_micros,
-                        self.config.daily_tokens,
-                        self.config.daily_micros,
-                    )
+                    .reserve_cloud(day, tokens, max_call, daily_tokens, daily_micros)
                     .map_err(|_| Failure::Invalid)?
                 {
+                    if self.provider.has_fallback() {
+                        self.provider.rotate();
+                        last = Failure::Budget;
+                        let mut jitter = [0];
+                        getrandom::fill(&mut jitter).map_err(|_| Failure::Invalid)?;
+                        let delay = (100 << i) + u64::from(jitter[0]) % 100;
+                        if c.elapsed_ms().saturating_add(delay.into()) >= deadline {
+                            return Err(Failure::Budget);
+                        }
+                        c.sleep_ms(delay);
+                        continue;
+                    }
                     return Err(if left == 32768 {
                         Failure::Budget
                     } else {
@@ -341,6 +416,9 @@ impl<P: Provider> Worker<P> {
                     });
                 }
                 left -= tokens;
+                if !self.provider.ready() {
+                    return Err(Failure::Paused);
+                }
                 match self.provider.send(&body, Duration::from_millis(timeout)) {
                     Ok(r) => {
                         self.failures = 0;
@@ -369,26 +447,38 @@ impl<P: Provider> Worker<P> {
                         };
                     }
                     Err(e) => {
+                        if matches!(e, Failure::Paused) {
+                            return Err(e);
+                        }
                         self.failures = self.failures.saturating_add(1);
                         if self.failures >= 3 {
                             self.failures = 0;
                             self.blocked_until = c.elapsed_ms().saturating_add(60000);
                             return Err(e);
                         }
-                        if !matches!(e, Failure::Rate) {
+                        let retry = matches!(e, Failure::Rate)
+                            || (matches!(e, Failure::Invalid | Failure::Budget)
+                                && self.provider.has_fallback());
+                        if !retry {
                             return Err(e);
                         }
+                        if self.provider.has_fallback()
+                            && matches!(e, Failure::Rate | Failure::Invalid | Failure::Budget)
+                        {
+                            self.provider.rotate();
+                        }
+                        last = e;
                         let mut jitter = [0];
                         getrandom::fill(&mut jitter).map_err(|_| Failure::Invalid)?;
                         let delay = (100 << i) + u64::from(jitter[0]) % 100;
                         if c.elapsed_ms().saturating_add(delay.into()) >= deadline {
-                            return Err(Failure::Rate);
+                            return Err(last);
                         }
                         c.sleep_ms(delay);
                     }
                 }
             }
-            Err(Failure::Rate)
+            Err(last)
         };
         if job.agent {
             let mut runner = AgentRunner::default();

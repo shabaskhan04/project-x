@@ -59,16 +59,16 @@ struct Configured {
     limits: (i64, i64, i64, i64),
 }
 
-/// Load every explicitly enabled provider in routing order. The first entry is
-/// the primary; the rest are fallbacks for connectivity failure, rate limits
-/// and quota exhaustion. No provider is enabled here.
-fn configured_all() -> crate::Result<Vec<Configured>> {
-    let Ok(state) = Connection::open("gateway.db") else {
-        return Ok(vec![]);
-    };
-    let _ = state.execute_batch(include_str!("../state.sql"));
+/// Load every explicitly enabled provider in current routing order. The first
+/// entry is the selected target; the rest are fallbacks. No provider is enabled
+/// here, and nothing from this result is cached across requests.
+fn configured_all(path: &str) -> crate::Result<Vec<Configured>> {
+    let state = Connection::open(path).map_err(|_| DOWN)?;
+    state
+        .execute_batch(include_str!("../state.sql"))
+        .map_err(|_| DOWN)?;
     let mut out = Vec::new();
-    for (row, key, limits) in providers::cloud_providers(&state)? {
+    for (row, key, limits) in providers::cloud_providers(&state, "conversation")? {
         if !valid_endpoint(&row.endpoint) {
             continue;
         }
@@ -92,68 +92,93 @@ fn configured_all() -> crate::Result<Vec<Configured>> {
     Ok(out)
 }
 
-/// Try each configured provider in order. A rate limit, invalid request or
-/// exhausted budget moves to the next provider. An ambiguous network result is
-/// returned unchanged so the caller can mark the job `unknown` and never send
-/// the same external request twice.
-struct Fallback {
-    targets: Vec<Http>,
+/// Live owner-configured providers. Every authorization check, prepare, send
+/// and fallback rotation reloads `gateway.db`, so key replacement, model changes,
+/// routing changes, provider removal and offline-only mode apply immediately
+/// without restarting the gateway. Ambiguous network results are never retried
+/// on another provider because the external request may already have run.
+struct Managed {
+    path: String,
     active: std::sync::Mutex<usize>,
 }
 
-impl Fallback {
-    fn new(targets: Vec<Http>) -> Self {
+impl Managed {
+    fn new(path: String) -> Self {
         Self {
-            targets,
+            path,
             active: std::sync::Mutex::new(0),
         }
     }
+    fn load(&self) -> Vec<Configured> {
+        configured_all(&self.path).unwrap_or_default()
+    }
+    fn selected<'a>(&self, targets: &'a [Configured]) -> Option<&'a Configured> {
+        if targets.is_empty() {
+            return None;
+        }
+        let idx = self.active.lock().map(|i| *i).unwrap_or(0) % targets.len();
+        targets.get(idx).or_else(|| targets.first())
+    }
 }
 
-impl Provider for Fallback {
+impl Provider for Managed {
     fn permitted(&self, db: &Store, prompt: &str) -> bool {
-        self.targets.iter().any(|h| h.permitted(db, prompt))
+        let targets = self.load();
+        if targets.is_empty() {
+            return false;
+        }
+        let start = self.active.lock().map(|i| *i).unwrap_or(0) % targets.len();
+        for step in 0..targets.len() {
+            let at = (start + step) % targets.len();
+            if targets[at].http.permitted(db, prompt) {
+                if at != start {
+                    if let Ok(mut active) = self.active.lock() {
+                        *active = at;
+                    }
+                }
+                return true;
+            }
+        }
+        false
     }
     fn prepare(&self, prompt: &str, tools: bool) -> String {
-        let idx = self.active.lock().map(|i| *i).unwrap_or(0);
-        self.targets
-            .get(idx)
-            .or_else(|| self.targets.first())
-            .map(|h| h.prepare(prompt, tools))
+        let targets = self.load();
+        self.selected(&targets)
+            .map(|c| c.http.prepare(prompt, tools))
             .unwrap_or_default()
     }
     fn send(&self, body: &str, timeout: Duration) -> Result<Reply, Failure> {
-        if self.targets.is_empty() {
-            return Err(Failure::Invalid);
-        }
-        let start = self.active.lock().map(|i| *i).unwrap_or(0) % self.targets.len();
-        let mut last = Failure::Invalid;
-        for step in 0..self.targets.len() {
-            let idx = (start + step) % self.targets.len();
-            let target = &self.targets[idx];
-            // The prepared body names the primary model. Replace it for the
-            // fallback so the provider receives a model it serves.
-            let body = serde_json::from_str::<Value>(body)
-                .ok()
-                .map(|mut v| {
-                    v["model"] = json!(target.model);
-                    v.to_string()
-                })
-                .unwrap_or_else(|| body.to_string());
-            match target.send(&body, timeout) {
-                Ok(reply) => {
-                    if let Ok(mut active) = self.active.lock() {
-                        *active = idx;
-                    }
-                    return Ok(reply);
-                }
-                Err(e @ (Failure::Rate | Failure::Invalid | Failure::Budget)) => {
-                    last = e;
-                }
-                Err(e) => return Err(e),
+        let targets = self.load();
+        let target = self
+            .selected(&targets)
+            .map(|c| c.http.clone())
+            .ok_or(Failure::Paused)?;
+        target.send(body, timeout)
+    }
+    fn target(&self) -> Option<TargetInfo> {
+        let targets = self.load();
+        self.selected(&targets).map(|c| TargetInfo {
+            provider: c.name.clone(),
+            limits: c.limits,
+        })
+    }
+    fn ready(&self) -> bool {
+        !self.load().is_empty()
+    }
+    fn has_fallback(&self) -> bool {
+        self.load().len() > 1
+    }
+    fn rotate(&self) {
+        let len = self.load().len();
+        if len > 1 {
+            if let Ok(mut active) = self.active.lock() {
+                *active = active.wrapping_add(1) % len;
             }
         }
-        Err(last)
+    }
+    fn endpoint(&self) -> Option<String> {
+        let targets = self.load();
+        self.selected(&targets).map(|c| c.endpoint.clone())
     }
 }
 
@@ -161,7 +186,6 @@ fn spawn_loop<P: Provider + Send + 'static>(
     db: Store,
     mut worker: Worker<P>,
     targets: Option<[String; 2]>,
-    endpoint: String,
 ) -> crate::Result<()> {
     std::thread::Builder::new()
         .name("cloud".into())
@@ -169,18 +193,21 @@ fn spawn_loop<P: Provider + Send + 'static>(
             let c = system();
             let mut monitor = Monitor::default();
             loop {
-                let ready = db.cloud_control().ok().is_some_and(|(enabled, _)| {
+                let enabled = db.cloud_control().ok().is_some_and(|(enabled, _)| {
                     enabled
                         && targets.as_ref().is_none_or(|t| {
                             t.iter().all(|url| !db.contains_secret(url).unwrap_or(true))
                         })
                 });
-                if ready {
+                if enabled && worker.ready() {
                     match &targets {
                         Some([a, b]) => {
                             monitor.poll(&Https, [a, b]);
                         }
-                        None => monitor.set_online(reachable_url(&endpoint)),
+                        None => {
+                            let ok = worker.endpoint().is_some_and(|url| reachable_url(&url));
+                            monitor.set_online(ok);
+                        }
                     }
                     if worker.tick(&db, &c, &monitor).is_err() {
                         eprintln!("Cloud queue unavailable")
@@ -213,37 +240,40 @@ pub(crate) fn start() -> crate::Result<()> {
     if private.len() > 64 {
         return Err(BAD);
     }
-    // An owner-configured provider takes priority over the legacy env profile.
-    // The explicit `jarvis cloud on` switch is still required before any call.
-    let configured = configured_all()?;
-    if let Some(cfg) = configured.first() {
-        let (tokens, micros, call, timeout) = cfg.limits;
-        let targets: Vec<Http> = configured.iter().map(|c| c.http.clone()).collect();
+    let probes = match (optional("PROBE_A"), optional("PROBE_B")) {
+        (Some(a), Some(b)) if a != b && a.starts_with("https://") && b.starts_with("https://") => {
+            Some([a, b])
+        }
+        _ => None,
+    };
+    let env_policy = env::var("JARVIS_CLOUD_POLICY").ok();
+    let legacy_requested = optional("PROFILE").is_some()
+        || optional("URL").is_some()
+        || optional("KEY").is_some()
+        || matches!(env_policy.as_deref(), Some("always" | "ask"));
+    // Managed providers are authoritative when configured, and an idle managed
+    // loop stays alive so a provider added through the dashboard later works
+    // without restarting the gateway. The legacy env profile remains supported
+    // when no managed provider exists.
+    let managed_ready = configured_all("gateway.db").is_ok_and(|c| !c.is_empty());
+    if managed_ready || (!legacy_requested && Connection::open("gateway.db").is_ok()) {
         let worker = Worker::new(
-            Fallback::new(targets),
+            Managed::new("gateway.db".into()),
             Config {
-                provider: cfg.name.clone(),
+                provider: "managed".into(),
                 policy: Policy::Always,
                 private,
-                daily_tokens: tokens,
-                daily_micros: micros,
-                max_call_micros: call,
-                timeout_ms: timeout.max(1) as u64,
+                daily_tokens: 50000,
+                daily_micros: 2_000_000,
+                max_call_micros: 250_000,
+                timeout_ms: 20_000,
             },
         );
-        let probes = match (optional("PROBE_A"), optional("PROBE_B")) {
-            (Some(a), Some(b))
-                if a != b && a.starts_with("https://") && b.starts_with("https://") =>
-            {
-                Some([a, b])
-            }
-            _ => None,
-        };
-        return spawn_loop(db, worker, probes, cfg.endpoint.clone());
+        return spawn_loop(db, worker, probes);
     }
-    let policy = match env::var("JARVIS_CLOUD_POLICY").as_deref() {
-        Ok("always") => Policy::Always,
-        Ok("ask") => Policy::Ask,
+    let policy = match env_policy.as_deref() {
+        Some("always") => Policy::Always,
+        Some("ask") => Policy::Ask,
         _ => return Ok(()),
     };
     let get = |key: &str| {
@@ -291,7 +321,7 @@ pub(crate) fn start() -> crate::Result<()> {
             timeout_ms: number("TIMEOUT_MS")? as u64,
         },
     );
-    spawn_loop(db, worker, Some(targets), String::new())
+    spawn_loop(db, worker, Some(targets))
 }
 
 trait Notification {
@@ -332,6 +362,370 @@ fn notify(db: &Store, sink: &impl Notification) -> jarvis_storage::Result<()> {
     }
     Ok(())
 }
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    struct Time(RefCell<u128>);
+    impl Time {
+        fn new() -> Self {
+            Self(RefCell::new(0))
+        }
+    }
+    impl Clock for Time {
+        fn unix_seconds(&self) -> Option<i64> {
+            Some(1000)
+        }
+        fn elapsed_ms(&self) -> u128 {
+            *self.0.borrow()
+        }
+        fn sleep_ms(&self, n: u64) {
+            *self.0.borrow_mut() += u128::from(n);
+        }
+    }
+    struct Probe;
+    impl Reachability for Probe {
+        fn check(&self, _: &str) -> bool {
+            true
+        }
+    }
+    fn online() -> Monitor {
+        let mut m = Monitor::default();
+        let urls = ["https://a", "https://b"];
+        m.poll(&Probe, urls);
+        assert!(matches!(m.poll(&Probe, urls), Some(Event::Online)));
+        m
+    }
+    struct Captured {
+        auth: String,
+        body: String,
+    }
+    fn server(
+        responses: Vec<u16>,
+    ) -> (
+        String,
+        mpsc::Receiver<Captured>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/v1/chat/completions",
+            listener.local_addr().unwrap().port()
+        );
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            for status in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut size = 0;
+                let mut auth = String::new();
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() {
+                        break;
+                    }
+                    let low = line.to_ascii_lowercase();
+                    if let Some(n) = low.strip_prefix("content-length: ") {
+                        size = n.parse().unwrap();
+                    }
+                    if let Some(v) = low.strip_prefix("authorization: ") {
+                        auth = v.trim().to_string();
+                    }
+                }
+                let mut bytes = vec![0; size];
+                reader.read_exact(&mut bytes).unwrap();
+                let body = String::from_utf8(bytes).unwrap();
+                tx.send(Captured {
+                    auth,
+                    body: body.clone(),
+                })
+                .unwrap();
+                if status == 0 {
+                    continue;
+                }
+                let data = if status == 200 {
+                    json!({"choices":[{"message":{"content":"ok"}}]}).to_string()
+                } else {
+                    "{}".to_string()
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                    data.len()
+                )
+                .unwrap();
+            }
+        });
+        (url, rx, handle)
+    }
+    fn temp_db(tag: &str) -> (String, Connection) {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let path = env::temp_dir()
+            .join(format!(
+                "jarvis-live-{tag}-{}-{}",
+                std::process::id(),
+                u64::from_le_bytes(nonce)
+            ))
+            .to_string_lossy()
+            .into_owned();
+        let _ = std::fs::remove_file(&path);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../state.sql")).unwrap();
+        (path, conn)
+    }
+    fn add_provider(
+        conn: &Connection,
+        name: &str,
+        url: &str,
+        model: &str,
+        key: &str,
+        cost: &str,
+        enabled: bool,
+    ) {
+        providers::upsert_provider(
+            conn,
+            &json!({
+                "name": name,
+                "kind": "custom",
+                "endpoint": url,
+                "model": model,
+                "api": "openai",
+                "cost": cost,
+                "api_key": key,
+                "enabled": enabled,
+                "daily_tokens": 100000,
+                "daily_micros": 1000000,
+                "max_call_micros": 100000,
+                "timeout_ms": 2000
+            }),
+            1,
+        )
+        .unwrap();
+    }
+    fn worker(path: &str) -> Worker<Managed> {
+        Worker::new(
+            Managed::new(path.to_string()),
+            Config {
+                provider: "managed".into(),
+                policy: Policy::Always,
+                private: vec![],
+                // Intentionally tiny defaults: each target's own limits must
+                // be used instead of these process defaults.
+                daily_tokens: 1,
+                daily_micros: 1,
+                max_call_micros: 1,
+                timeout_ms: 1,
+            },
+        )
+    }
+    fn state(db: &Store, id: i64) -> String {
+        let prefix = format!("{id} ");
+        db.listing(jarvis_storage::Listing::Jobs)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.starts_with(&prefix))
+            .and_then(|s| s.rsplit(' ').next().map(String::from))
+            .unwrap()
+    }
+
+    #[test]
+    fn key_model_and_routing_changes_apply_without_restart() {
+        let (path, conn) = temp_db("replace");
+        let (url, rx, handle) = server(vec![200, 200]);
+        add_provider(&conn, "primary", &url, "model-one", "key-one", "free", true);
+        providers::set_routing(&conn, &json!({"mode":"cloud_preferred"})).unwrap();
+        let db = Store::open(":memory:").unwrap();
+        db.set_cloud(true).unwrap();
+        db.queue_question("first question", 1).unwrap();
+        let mut w = worker(&path);
+        assert!(w.tick(&db, &Time::new(), &online()).unwrap().is_some());
+        assert_eq!(db.cloud_result(1).unwrap().as_deref(), Some("ok"));
+        let first = rx.recv().unwrap();
+        assert!(first.auth.contains("key-one"), "{}", first.auth);
+        assert!(first.body.contains("model-one"), "{}", first.body);
+
+        // Replace key and model through the same live database.
+        add_provider(&conn, "primary", &url, "model-two", "key-two", "free", true);
+        db.queue_question("second question", 2).unwrap();
+        assert!(w.tick(&db, &Time::new(), &online()).unwrap().is_some());
+        assert_eq!(db.cloud_result(2).unwrap().as_deref(), Some("ok"));
+        let second = rx.recv().unwrap();
+        assert!(second.auth.contains("key-two"), "{}", second.auth);
+        assert!(second.body.contains("model-two"), "{}", second.body);
+        assert!(!second.auth.contains("key-one"));
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn offline_only_pauses_queued_work_and_resumes_after_reauthorization() {
+        let (path, conn) = temp_db("offline");
+        let (url, rx, handle) = server(vec![200]);
+        add_provider(&conn, "primary", &url, "model", "key", "free", true);
+        providers::set_routing(&conn, &json!({"mode":"cloud_preferred"})).unwrap();
+        let db = Store::open(":memory:").unwrap();
+        db.set_cloud(true).unwrap();
+        db.queue_question("queued question", 1).unwrap();
+        let mut w = worker(&path);
+
+        // Offline-only blocks the outbound call without a restart. The job
+        // keeps its ID and stays queued, not failed.
+        providers::set_routing(&conn, &json!({"mode":"offline_only"})).unwrap();
+        assert!(!w.ready());
+        w.tick(&db, &Time::new(), &online()).unwrap();
+        assert_eq!(state(&db, 1), "queued");
+        assert!(rx.try_recv().is_err());
+
+        // Disabling the provider also leaves queued work waiting.
+        providers::set_routing(&conn, &json!({"mode":"cloud_preferred"})).unwrap();
+        add_provider(&conn, "primary", &url, "model", "key", "free", false);
+        assert!(!w.ready());
+        w.tick(&db, &Time::new(), &online()).unwrap();
+        assert_eq!(state(&db, 1), "queued");
+        assert!(rx.try_recv().is_err());
+
+        // Re-enable and authorize: the same queued job runs.
+        add_provider(&conn, "primary", &url, "model", "key", "free", true);
+        assert!(w.ready());
+        assert!(w.tick(&db, &Time::new(), &online()).unwrap().is_some());
+        assert_eq!(state(&db, 1), "done");
+        assert_eq!(db.cloud_result(1).unwrap().as_deref(), Some("ok"));
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn removed_provider_does_not_use_cached_credentials() {
+        let (path, conn) = temp_db("remove");
+        let (url, rx, handle) = server(vec![200]);
+        add_provider(&conn, "primary", &url, "model", "old-key", "free", true);
+        providers::set_routing(&conn, &json!({"mode":"cloud_preferred"})).unwrap();
+        let db = Store::open(":memory:").unwrap();
+        db.set_cloud(true).unwrap();
+        db.queue_question("work", 1).unwrap();
+        let mut w = worker(&path);
+        assert!(w.ready());
+        assert!(providers::remove_provider(&conn, "primary").unwrap());
+        assert!(!w.ready());
+        w.tick(&db, &Time::new(), &online()).unwrap();
+        assert_eq!(state(&db, 1), "queued");
+        assert!(rx.try_recv().is_err());
+        add_provider(&conn, "primary", &url, "model", "new-key", "free", true);
+        assert!(w.tick(&db, &Time::new(), &online()).unwrap().is_some());
+        let captured = rx.recv().unwrap();
+        assert!(captured.auth.contains("new-key"));
+        assert!(!captured.auth.contains("old-key"));
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn manual_mode_never_uses_another_provider() {
+        let (path, conn) = temp_db("manual");
+        let (url_a, rx_a, handle_a) = server(vec![400]);
+        let (url_b, rx_b, handle_b) = server(vec![200]);
+        add_provider(&conn, "chosen", &url_a, "model-a", "key-a", "free", true);
+        add_provider(&conn, "other", &url_b, "model-b", "key-b", "free", true);
+        providers::set_routing(
+            &conn,
+            &json!({"mode":"manual","roles":{"conversation":"chosen"}}),
+        )
+        .unwrap();
+        let db = Store::open(":memory:").unwrap();
+        db.set_cloud(true).unwrap();
+        db.queue_question("work", 1).unwrap();
+        let mut w = worker(&path);
+        w.tick(&db, &Time::new(), &online()).unwrap();
+        assert!(rx_a.try_recv().is_ok());
+        assert!(rx_b.try_recv().is_err());
+        handle_a.join().unwrap();
+        drop(handle_b);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn automatic_fallback_uses_its_own_model_key_and_limits() {
+        let (path, conn) = temp_db("fallback");
+        let (url_a, rx_a, handle_a) = server(vec![400]);
+        let (url_b, rx_b, handle_b) = server(vec![200]);
+        add_provider(
+            &conn,
+            "free-one",
+            &url_a,
+            "primary-model",
+            "key-one",
+            "free",
+            true,
+        );
+        add_provider(
+            &conn,
+            "paid-two",
+            &url_b,
+            "fallback-model",
+            "key-two",
+            "paid",
+            true,
+        );
+        providers::set_routing(&conn, &json!({"mode":"cloud_preferred"})).unwrap();
+        let db = Store::open(":memory:").unwrap();
+        db.set_cloud(true).unwrap();
+        db.queue_question("work", 1).unwrap();
+        let mut w = worker(&path);
+        assert!(w.tick(&db, &Time::new(), &online()).unwrap().is_some());
+        assert_eq!(state(&db, 1), "done");
+        let first = rx_a.recv().unwrap();
+        assert!(first.auth.contains("key-one"));
+        assert!(first.body.contains("primary-model"));
+        let second = rx_b.recv().unwrap();
+        assert!(second.auth.contains("key-two"));
+        assert!(second.body.contains("fallback-model"));
+        handle_a.join().unwrap();
+        handle_b.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn exhausted_primary_budget_rotates_to_fallback_limits() {
+        let (path, conn) = temp_db("budget");
+        let (url_a, rx_a, handle_a) = server(vec![]);
+        let (url_b, rx_b, handle_b) = server(vec![200]);
+        providers::upsert_provider(
+            &conn,
+            &json!({
+                "name": "tiny", "kind": "custom", "endpoint": url_a,
+                "model": "model-a", "api": "openai", "cost": "free",
+                "api_key": "key-a", "enabled": true,
+                "daily_tokens": 1, "daily_micros": 1000000,
+                "max_call_micros": 100000, "timeout_ms": 2000
+            }),
+            1,
+        )
+        .unwrap();
+        add_provider(&conn, "fallback", &url_b, "model-b", "key-b", "paid", true);
+        providers::set_routing(&conn, &json!({"mode":"cloud_preferred"})).unwrap();
+        let db = Store::open(":memory:").unwrap();
+        db.set_cloud(true).unwrap();
+        db.queue_question("work", 1).unwrap();
+        let mut w = worker(&path);
+        assert!(w.tick(&db, &Time::new(), &online()).unwrap().is_some());
+        assert_eq!(state(&db, 1), "done");
+        assert!(rx_a.try_recv().is_err());
+        let second = rx_b.recv().unwrap();
+        assert!(second.body.contains("model-b"));
+        handle_a.join().unwrap();
+        handle_b.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 #[test]
 fn notification_once() {
     struct Phone(std::cell::Cell<u32>);

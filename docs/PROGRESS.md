@@ -1,5 +1,79 @@
 # PROGRESS
 
+## Final RC owner-testing pass · 2026-12-15
+
+Completed the unblocked final-pass work on host with synthetic data only:
+
+1. **Model routing, privacy and failover** (`cloud/runtime.rs`, `cloud/mod.rs`,
+   `providers.rs`, `lib.rs`): dynamic `Managed` provider reloads `gateway.db` on
+   every authorization/prepare/send; target-specific limits; rotation only on
+   rate/invalid/budget; manual never falls back; paused work resumes; offline-only
+   blocks external chat, embedding and local-model endpoints; revoked provider
+   credentials cannot be reused. Added six loopback live-runtime regression tests
+   and the offline-only embedding guard test.
+2. **Conversational memory** (`jarvis-brain`, `decisions.rs`): record decision,
+   append another reason, concept query, question answers, original timestamp and
+   provider switch/restart survival; stopword/synonym decision search.
+3. **Calendar correctness** (`lib.rs`, `google.rs`): availability recheck before
+   MCP and direct Google create/update, conflict refusal with fresh approval task
+   and no write; tests for pre-write conflict, find-free and create/read-back.
+4. **Worker hardening** (`tools/worker/worker.py`, `test_worker.py`): added a
+   genuine filesystem sandbox using user+mount(+net) namespaces, minimal
+   read-only root, chroot and only the disposable checkout writable at `/work`.
+   Host files, `/tmp`, `/workspace` and inherited credentials are hidden;
+   network is denied by default; CPU/RAM/NPROC/FSIZE limits, timeouts, process
+   group kill and output bounds remain. Tests prove host sentinel file is
+   unreachable and network connect fails by default; two-daemon failover/fencing
+   test still passes.
+5. **Linux installer and lifecycle** (`scripts/install-linux.sh`, `xcore.sh`,
+   `tools/package-linux.sh`): no-root install from source checkout or extracted
+   package; architecture/RAM/disk/checksum checks; first-run onboarding; commands
+   for install/configure/start/stop/restart/status/chat/diagnose/backup/restore/
+   update/uninstall; data mode 700 and env/backup mode 600. Clean package install
+   with temp HOME/XCORE_HOME outside the repo passed, offline self-test passed,
+   and source-checkout install passed (`calculate 9 * 9` -> 81).
+6. **Backup, restore and Linux-to-A10 migration** (`migration.rs`, `archive.rs`,
+   CLI `migrate-export/migrate-import/import`, `xcore backup/restore`): bundle
+   preserves messages, facts, corrections, decisions, reminders, schedules, task
+   history, embedding metadata/vectors; omits vault, keys, tokens, workers, leases
+   and external queues; neutralizes pending reminders/schedules/jobs and cancels
+   unfinished tasks; allows fresh-install bootstrap self-test footprint and
+   refuses other non-empty targets. Unit test plus host rehearsal across three
+   independent temp package installations passed: decision/reasons, task history,
+   cancelled calendar task, reminder state `migrated`, and backup restore retained
+   decisions/tasks with mode-600 files.
+7. **Owner guides** (`LINUX_OWNER_TESTING.md`, `A10_DEPLOYMENT.md`,
+   `LINUX_TO_A10_MIGRATION.md`, fixed `OWNER_PRETEST_LINUX.md`, updated
+   `OPERATIONS.md`/README): vault reveal prompts privately immediately before
+   reveal; task commands use ID from list; final Qwen/Qwen2.5-0.5B-Instruct and
+   Stage 14 commands documented; migration/deployment checklists included.
+8. **Release artifacts and CI**: Linux x86_64 package builder and GitHub Actions
+   release-candidate workflow added (uploads workflow artifacts only, never
+   publishes); Linux/ARM64/ARMv7 packages rebuilt from current source with
+   refreshed docs, manifests and SHA-256 checksums. `file`/`readelf` confirm
+   x86-64 ELF plus ARM64/ARMv7 native executables and no bundled DB/env/key/GGUF
+   files.
+
+Verification run in this pass:
+
+- `bash scripts/check.sh` -> `ALL CHECKS PASSED` (cargo fmt check, clippy
+  `-D warnings`, workspace tests, probe, model integrity, NDK tests, cargo deny
+  licenses ok, canary `no leaks found`).
+- Worker tests: `python3 -m unittest discover -s tools/worker -p 'test_*.py'` ->
+  4 passed; `python3 -m unittest tools/worker/test_daemon.py` -> 1 passed.
+- Training tests: `python3 -m unittest discover training` -> 21 passed.
+- Dashboard: `npm run build` passed; `npx playwright test direct.spec.ts` passed
+  (1 passed) with local Chromium/library/font paths.
+- Package integrity: `cd dist && sha256sum -c SHA256SUMS` -> all OK.
+- Clean Linux package install, source-checkout install, migration rehearsal and
+  local backup/restore rehearsal passed as described above.
+
+Not verified here (external/unavailable): live provider, Google, Telegram or
+Supabase services; fine-tuned Qwen/embedding artifacts and real model inference;
+real Supabase/Docker remote mailbox browser suite; live Oracle/OpenCode worker;
+QEMU (not installed); ARM emulator; physical Galaxy A10. No QEMU or real-device
+result is claimed.
+
 ## Owner Linux alpha pre-test guide · 2026-12-15
 
 Added `docs/OWNER_PRETEST_LINUX.md`. It is one guided alpha test flow on Linux:

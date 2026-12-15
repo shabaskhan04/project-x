@@ -136,13 +136,12 @@ def clean_env(home, tmp):
     }
 
 
-def network_prefix():
-    """Return an argv prefix that isolates network access, or None."""
+def _unshare_probe(extra):
     if not shutil.which("unshare"):
-        return None
+        return False
     try:
         probe = subprocess.run(
-            ["unshare", "--user", "--map-root-user", "--net", "true"],
+            ["unshare", "--user", "--map-root-user", *extra, "true"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -150,10 +149,51 @@ def network_prefix():
             env={"PATH": DEFAULT_PATH},
         )
     except (OSError, subprocess.SubprocessError):
-        return None
-    if probe.returncode != 0:
+        return False
+    return probe.returncode == 0
+
+
+def network_prefix():
+    """Return an argv prefix that isolates network access, or None."""
+    if not _unshare_probe(["--net"]):
         return None
     return ["unshare", "--user", "--map-root-user", "--net"]
+
+
+# Build a minimal read-only root inside user+mount namespaces, mount only the
+# approved disposable checkout writable at /work, and chroot into it. Host home
+# directories, /tmp, /workspace and unrelated files are absent.
+SANDBOX_SCRIPT = r'''
+set -eu
+root="$1"; work="$2"; shift 2
+[ -d "$root" ] && [ -d "$work" ]
+mount -t tmpfs tmpfs "$root"
+for d in usr bin sbin lib lib64 etc opt; do
+  if [ -e "/$d" ]; then
+    mkdir -p "$root/$d"
+    mount --bind "/$d" "$root/$d" 2>/dev/null || true
+    mount -o remount,ro,bind "$root/$d" 2>/dev/null || true
+  fi
+done
+mkdir -p "$root/proc" "$root/dev" "$root/tmp/home" "$root/work"
+mount -t proc proc "$root/proc"
+mount --bind /dev "$root/dev" 2>/dev/null || true
+mount --bind "$work" "$root/work"
+chmod 1777 "$root/tmp"
+cd "$root"
+/usr/sbin/chroot "$root" /bin/sh -c 'cd /work; export HOME=/tmp/home TMPDIR=/tmp; exec "$@"' sandbox "$@"
+'''
+
+
+def sandbox_prefix(work_root, checkout, network):
+    """Return a filesystem-isolated argv prefix, or None if unsupported."""
+    extra = ["--mount"] + ([] if network else ["--net"])
+    if not _unshare_probe(extra):
+        return None
+    root = work_root / "sandbox-root"
+    root.mkdir(mode=0o700, exist_ok=True)
+    prefix = ["unshare", "--user", "--map-root-user", *extra, "/bin/sh", "-c", SANDBOX_SCRIPT, "sandbox", str(root), str(checkout)]
+    return prefix
 
 
 def bounded_run(argv, cwd, env, timeout, stdin_bytes=None, prefix=None):
@@ -257,6 +297,10 @@ def run_job(job, out_dir, limits=None):
     home.mkdir()
     tmp.mkdir()
     env = clean_env(home, tmp)
+    sandbox = sandbox_prefix(work_root, checkout, spec["network"])
+    if sandbox is None:
+        shutil.rmtree(work_root, ignore_errors=True)
+        raise WorkerError("filesystem isolation is unavailable on this host")
     report = {
         "status": "failed",
         "base": spec["base"],
@@ -305,7 +349,7 @@ def run_job(job, out_dir, limits=None):
                 env,
                 left,
                 stdin_bytes=spec["task"].encode() if send_task else b"",
-                prefix=prefix,
+                prefix=sandbox,
             )
             report["backend"] = {
                 "ran": True,
@@ -321,7 +365,7 @@ def run_job(job, out_dir, limits=None):
                 checkout,
                 env,
                 left,
-                prefix=prefix,
+                prefix=sandbox,
             )
             report["tests"].append(
                 {

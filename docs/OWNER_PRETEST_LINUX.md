@@ -244,11 +244,13 @@ Store and reveal a synthetic value:
 ```bash
 printf 'synthetic-lock-code\n' | xcore vault put test-locker
 xcore vault list
+read -rs -p 'PIN for reveal: ' PIN; echo
 printf '%s\n' "$PIN" | xcore vault get test-locker --confirm
+unset PIN
 ```
 
-If you did not keep `$PIN`, enter the PIN through protected stdin again. Do
-not put a real secret in this test.
+Enter the PIN privately at the reveal prompt. Do not put a real secret in this
+test.
 
 Expected: `vault list` shows the label `test-locker`, not the value. Local
 reveal prints the synthetic value only when the PIN and confirmation pass.
@@ -284,7 +286,12 @@ Expected: a pending test reminder can be cancelled. Use the ID from the list.
 ```bash
 xcore chat "calculate 6 * 7"
 xcore tasks
-xcore task 1
+```
+
+Find the calculation task in the list and copy its ID. Then run:
+
+```bash
+xcore task <ID>
 xcore tasks run
 ```
 
@@ -322,11 +329,12 @@ xcore stop
 xcore restart
 xcore status
 xcore tasks
-xcore task 1
+xcore task <ID>
 xcore memory search dentist
 ```
 
-Expected: tasks and memory survive the restart. The gateway returns to `ready`.
+Use the same calculation task ID from the task list in step 3.5. Expected: tasks
+and memory survive the restart. The gateway returns to `ready`.
 
 - [ ] Data survived a restart.
 - [ ] Task list and memory search still show the saved records.

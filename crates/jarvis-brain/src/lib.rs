@@ -50,6 +50,7 @@ pub struct Brain<M, C, E> {
     cloud: bool,
     route_complexity: Option<usize>,
     history: VecDeque<(String, String)>,
+    last_decision: Option<String>,
     pub tape: Tape,
 }
 impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
@@ -63,6 +64,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             cloud: false,
             route_complexity: None,
             history: VecDeque::new(),
+            last_decision: None,
             tape: Tape::Off,
         }
     }
@@ -177,6 +179,9 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
         if self.db.contains_secret(s)? {
             return Ok(fixed("missing"));
         }
+        if let Some(reply) = self.conversational_decision(s, c.now)? {
+            return Ok(reply);
+        }
         if let Some(cmd) = command {
             return self.execute(cmd, ctx);
         }
@@ -191,64 +196,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
         {
             return self.retrieve(s, ctx);
         }
-        // Decision memory: record an explicit decision and answer "why did I
-        // decide ..." from the stored reason and source.
         let lower = s.to_ascii_lowercase();
-        if lower.starts_with("decide ")
-            || lower.starts_with("i decided ")
-            || lower.starts_with("i decide ")
-        {
-            let prefix_len = if lower.starts_with("decide ") {
-                "decide ".len()
-            } else if lower.starts_with("i decided ") {
-                "i decided ".len()
-            } else {
-                "i decide ".len()
-            };
-            let rest = s[prefix_len..].trim();
-            let (left, reason) = match rest.to_ascii_lowercase().find(" because ") {
-                Some(i) => (rest[..i].trim(), rest[i + " because ".len()..].trim()),
-                None => (rest, ""),
-            };
-            if !reason.is_empty() {
-                let (choice, key) = if let Some(i) = left.to_ascii_lowercase().rfind(" for ") {
-                    (
-                        left[..i]
-                            .trim()
-                            .trim_start_matches("to use ")
-                            .trim_start_matches("to ")
-                            .trim_start_matches("use ")
-                            .trim(),
-                        left[i + " for ".len()..].trim(),
-                    )
-                } else if let Some(i) = left.find('=') {
-                    (left[i + 1..].trim(), left[..i].trim())
-                } else if let Some(i) = left.find(':') {
-                    (left[i + 1..].trim(), left[..i].trim())
-                } else {
-                    (left.trim(), "general")
-                };
-                if !choice.is_empty() && !key.is_empty() {
-                    let key = if key.is_empty() { "general" } else { key };
-                    if self
-                        .db
-                        .record_decision(
-                            "user",
-                            key,
-                            choice,
-                            reason,
-                            Some("conversation"),
-                            c.now,
-                            1.0,
-                        )
-                        .is_ok()
-                    {
-                        return Ok(Reply::Text("Decision recorded.".into()));
-                    }
-                }
-            }
-            return Ok(fixed("invalid"));
-        }
         if lower.starts_with("correct my ") || lower.starts_with("fix my ") {
             let rest = if lower.starts_with("correct my ") {
                 &s["correct my ".len()..]
@@ -310,24 +258,6 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 None => fixed("missing"),
             });
         }
-        if lower.starts_with("why did i decide ") || lower.starts_with("why did you decide ") {
-            let prefix_len = if lower.starts_with("why did i decide ") {
-                "why did i decide ".len()
-            } else {
-                "why did you decide ".len()
-            };
-            let query = s[prefix_len..].trim().trim_end_matches('?').trim();
-            let results = self.db.decision_search(query).unwrap_or_default();
-            if let Some(d) = results.first() {
-                let mut reply = format!("You decided {} because {}.", d.choice, d.reason);
-                if let Some(src) = &d.source {
-                    reply.push_str(&format!(" (source: {})", src));
-                }
-                return Ok(Reply::Text(reply));
-            }
-            return Ok(fixed("missing"));
-        }
-
         if let Some(ex) = Extractor::detect(s, c.now) {
             return self.save_fact(s, ex, c.now);
         }
@@ -395,6 +325,258 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
         }
         self.chat(s, None)
     }
+    fn decision_key_for(&self, choice: &str) -> String {
+        let c = choice.trim().to_ascii_lowercase();
+        const LANGUAGES: &[&str] = &[
+            "rust",
+            "python",
+            "go",
+            "javascript",
+            "typescript",
+            "java",
+            "kotlin",
+            "swift",
+            "c",
+            "c++",
+            "c#",
+            "ruby",
+        ];
+        if LANGUAGES.contains(&c.as_str()) {
+            format!("programming language {c}")
+        } else {
+            format!("choice {c}")
+        }
+    }
+
+    /// Natural conversational decision memory: record a choice and reason,
+    /// answer why/reasons/questions, append a later reason while preserving the
+    /// original timestamp, and answer when the owner first said it.
+    fn conversational_decision(&mut self, s: &str, now: i64) -> Result<Option<Reply>> {
+        let lower = s.to_ascii_lowercase();
+        let trimmed = lower.trim();
+        const REMEMBER_PREFIXES: [&str; 4] = [
+            "remember that i chose ",
+            "remember i chose ",
+            "remember that i picked ",
+            "remember i picked ",
+        ];
+        if let Some(prefix) = REMEMBER_PREFIXES.iter().find(|p| trimmed.starts_with(**p)) {
+            let rest = s[prefix.len()..].trim();
+            let rest_lower = rest.to_ascii_lowercase();
+            let Some(i) = rest_lower.find(" because ") else {
+                return Ok(None);
+            };
+            let choice = rest[..i].trim().trim_end_matches('.').trim();
+            let reason = rest[i + " because ".len()..]
+                .trim()
+                .trim_end_matches('.')
+                .trim();
+            if choice.is_empty()
+                || choice.len() > 256
+                || reason.is_empty()
+                || reason.len() > 512
+                || self.db.contains_secret(choice)?
+                || self.db.contains_secret(reason)?
+            {
+                return Ok(Some(fixed("invalid")));
+            }
+            let key = self.decision_key_for(choice);
+            self.db.record_decision(
+                "user",
+                &key,
+                choice,
+                reason,
+                Some("conversation"),
+                now,
+                1.0,
+            )?;
+            self.last_decision = Some(key);
+            return Ok(Some(Reply::Text("Decision recorded.".into())));
+        }
+        if lower.starts_with("decide ")
+            || lower.starts_with("i decided ")
+            || lower.starts_with("i decide ")
+        {
+            let prefix_len = if lower.starts_with("decide ") {
+                "decide ".len()
+            } else if lower.starts_with("i decided ") {
+                "i decided ".len()
+            } else {
+                "i decide ".len()
+            };
+            let rest = s[prefix_len..].trim();
+            let (left, reason) = match rest.to_ascii_lowercase().find(" because ") {
+                Some(i) => (rest[..i].trim(), rest[i + " because ".len()..].trim()),
+                None => (rest, ""),
+            };
+            if reason.is_empty() {
+                return Ok(Some(fixed("invalid")));
+            }
+            let (choice, key) = if let Some(i) = left.to_ascii_lowercase().rfind(" for ") {
+                (
+                    left[..i]
+                        .trim()
+                        .trim_start_matches("to use ")
+                        .trim_start_matches("to ")
+                        .trim_start_matches("use ")
+                        .trim(),
+                    left[i + " for ".len()..].trim(),
+                )
+            } else if let Some(i) = left.find('=') {
+                (left[i + 1..].trim(), left[..i].trim())
+            } else if let Some(i) = left.find(':') {
+                (left[i + 1..].trim(), left[..i].trim())
+            } else {
+                (left.trim(), "general")
+            };
+            if choice.is_empty() || key.is_empty() {
+                return Ok(Some(fixed("invalid")));
+            }
+            let reason = reason.trim_end_matches('.').trim();
+            self.db
+                .record_decision("user", key, choice, reason, Some("conversation"), now, 1.0)?;
+            self.last_decision = Some(key.to_string());
+            return Ok(Some(Reply::Text("Decision recorded.".into())));
+        }
+
+        const WHY_PREFIXES: [(&str, bool); 4] = [
+            ("why did i choose ", true),
+            ("why did i pick ", true),
+            ("why did i decide ", false),
+            ("why did you decide ", false),
+        ];
+        if let Some((prefix, chose)) = WHY_PREFIXES.iter().find(|(p, _)| lower.starts_with(p)) {
+            let query = s[prefix.len()..]
+                .trim()
+                .trim_end_matches('?')
+                .trim_end_matches('.')
+                .trim();
+            let results = self.db.decision_search(query).unwrap_or_default();
+            if let Some(d) = results.first() {
+                self.last_decision = Some(d.key.clone());
+                let verb = if *chose { "chose" } else { "decided" };
+                let mut reply = format!("You {verb} {} because {}.", d.choice, d.reason);
+                if let Some(src) = &d.source {
+                    reply.push_str(&format!(" (source: {src})"));
+                }
+                return Ok(Some(Reply::Text(reply)));
+            }
+            return Ok(Some(fixed("missing")));
+        }
+
+        if lower.starts_with("what were my reasons for ")
+            || lower.starts_with("what are my reasons for ")
+        {
+            let prefix_len = if lower.starts_with("what were my reasons for ") {
+                "what were my reasons for ".len()
+            } else {
+                "what are my reasons for ".len()
+            };
+            let raw = &s[prefix_len..];
+            let raw = raw
+                .trim()
+                .trim_end_matches('?')
+                .trim_end_matches('.')
+                .trim();
+            let raw = raw
+                .strip_prefix("choosing ")
+                .or_else(|| raw.strip_prefix("picking "))
+                .or_else(|| raw.strip_prefix("deciding "))
+                .unwrap_or(raw)
+                .trim();
+            let results = self.db.decision_search(raw).unwrap_or_default();
+            if let Some(d) = results.first() {
+                self.last_decision = Some(d.key.clone());
+                let mut reply = format!("You chose {} for these reasons: {}.", d.choice, d.reason);
+                if let Some(src) = &d.source {
+                    reply.push_str(&format!(" (source: {src})"));
+                }
+                return Ok(Some(Reply::Text(reply)));
+            }
+            return Ok(Some(fixed("missing")));
+        }
+
+        if trimmed.starts_with("actually, there was another reason")
+            || trimmed.starts_with("actually there was another reason")
+            || trimmed.starts_with("there was another reason")
+            || trimmed.starts_with("another reason")
+        {
+            let Some(d) = (match self.last_decision.clone() {
+                Some(key) => self.db.decision("user", &key)?,
+                None => self.db.decisions(1)?.into_iter().next(),
+            }) else {
+                return Ok(Some(fixed("missing")));
+            };
+            let Some(pos) = lower.find("reason") else {
+                return Ok(Some(fixed("invalid")));
+            };
+            let tail = s[pos + "reason".len()..]
+                .trim_start_matches(|c: char| c.is_whitespace() || ".,:;-".contains(c))
+                .trim();
+            let added = tail.trim_end_matches('.').trim();
+            if added.is_empty() || added.len() > 512 || self.db.contains_secret(added)? {
+                return Ok(Some(fixed("invalid")));
+            }
+            let combined = format!("{}. {}", d.reason.trim_end_matches('.').trim(), added);
+            if combined.len() > 1024 || self.db.contains_secret(&combined)? {
+                return Ok(Some(fixed("invalid")));
+            }
+            // Keep the original timestamp and source while superseding the
+            // earlier reason; the previous row stays in decision history.
+            self.db.record_decision(
+                "user",
+                &d.key,
+                &d.choice,
+                &combined,
+                d.source.as_deref(),
+                d.decided_at,
+                d.confidence,
+            )?;
+            self.last_decision = Some(d.key);
+            return Ok(Some(Reply::Text("Reason added.".into())));
+        }
+
+        const WHEN_PREFIXES: [(&str, bool); 4] = [
+            ("when did i originally tell you about ", true),
+            ("when did i tell you about ", true),
+            ("when did i originally tell you that", false),
+            ("when did i tell you that", false),
+        ];
+        if let Some((prefix, about)) = WHEN_PREFIXES.iter().find(|(p, _)| lower.starts_with(p)) {
+            let d = if *about {
+                let query = s[prefix.len()..]
+                    .trim()
+                    .trim_end_matches('?')
+                    .trim_end_matches('.')
+                    .trim();
+                self.db
+                    .decision_search(query)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .next()
+            } else {
+                match self.last_decision.clone() {
+                    Some(key) => self.db.decision("user", &key)?,
+                    None => self.db.decisions(1)?.into_iter().next(),
+                }
+            };
+            let Some(d) = d else {
+                return Ok(Some(fixed("missing")));
+            };
+            self.last_decision = Some(d.key.clone());
+            let date = jiff::Timestamp::from_second(d.decided_at)
+                .ok()
+                .map(|t| t.to_zoned(jiff::tz::TimeZone::UTC).date().to_string())
+                .unwrap_or_else(|| d.decided_at.to_string());
+            let mut reply = format!("You originally told me about {} on {}.", d.choice, date);
+            if let Some(src) = &d.source {
+                reply.push_str(&format!(" (source: {src})"));
+            }
+            return Ok(Some(Reply::Text(reply)));
+        }
+        Ok(None)
+    }
+
     fn save_fact(&mut self, s: &str, ex: Extractor<'_>, now: i64) -> Result<Reply> {
         if !ex.valid(
             || {

@@ -20,7 +20,11 @@ LOG_FILE="$DATA_DIR/gateway.log"
 PID_FILE="$DATA_DIR/gateway.pid"
 BIN_DIR="$HOME/.local/bin"
 LAUNCHER="$BIN_DIR/xcore"
-JARVIS="$REPO/target/debug/jarvis"
+if [ -x "$REPO/jarvis" ] && [ ! -f "$REPO/Cargo.toml" ]; then
+  JARVIS="$REPO/jarvis"
+else
+  JARVIS="$REPO/target/debug/jarvis"
+fi
 GROQ_KEY=""
 GROQ_MODEL=""
 PROBE_A="https://www.gstatic.com/generate_204"
@@ -61,10 +65,17 @@ ensure_cargo() {
 
 needs_build() {
   [ -x "$JARVIS" ] || return 0
+  if [ ! -f "$REPO/Cargo.toml" ]; then
+    return 1
+  fi
   [ -n "$(find "$REPO/crates" -name '*.rs' -newer "$JARVIS" -print -quit 2>/dev/null)" ]
 }
 
 build_jarvis() {
+  if [ -x "$JARVIS" ] && [ ! -f "$REPO/Cargo.toml" ]; then
+    [ -x "$JARVIS" ] || die "Prebuilt gateway is missing: $JARVIS"
+    return 0
+  fi
   ensure_cargo
   say "== Building the gateway =="
   (cd "$REPO" && cargo build --locked -p jarvis-gateway --bin jarvis)
@@ -320,9 +331,11 @@ setup() {
   say ""
   say "Next steps:"
   say "  xcore            open chat"
-  say "  xcore setup      change the Groq key or cloud mode"
+  say "  xcore configure  change the Groq key or cloud mode"
   say "  xcore status     check the gateway"
-  say "  xcore doctor     check optional services"
+  say "  xcore diagnose   check dependencies and services"
+  say "  xcore backup     write a private local archive"
+  say "  xcore restore FILE  restore a saved local archive"
   say "  Telegram: set JARVIS_BOT_TOKEN in $ENV_FILE, then run: xcore restart"
   say "  Dashboard, backups and MCP: see SETUP.md"
 }
@@ -418,12 +431,17 @@ case "${1:-}" in
       open_chat
     fi
     ;;
-  setup)
+  install | setup | configure)
     setup
     say "Run 'xcore' to open X."
     ;;
   open)
     open_chat
+    ;;
+  start)
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    start_gateway || die "Could not start the gateway."
+    say "X started."
     ;;
   restart)
     stop_gateway || true
@@ -433,8 +451,88 @@ case "${1:-}" in
   stop)
     stop_gateway
     ;;
+  diagnose | doctor)
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    if needs_build; then
+      build_jarvis
+    fi
+    start_gateway || die "Could not start the gateway."
+    load_env
+    (cd "$DATA_DIR" && "$JARVIS" doctor)
+    ;;
+  backup)
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    if needs_build; then
+      build_jarvis
+    fi
+    start_gateway || die "Could not start the gateway."
+    load_env
+    mkdir -p "$DATA_DIR/backups"
+    chmod 700 "$DATA_DIR/backups"
+    backup_file="${2:-$DATA_DIR/backups/jarvis-$(date +%Y%m%d-%H%M%S).json}"
+    tmp="$backup_file.tmp"
+    (cd "$DATA_DIR" && "$JARVIS" migrate-export) >"$tmp" || { rm -f "$tmp"; die "Backup failed."; }
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$backup_file"
+    say "Private local backup written: $backup_file"
+    say "Keep it mode 600. It contains personal data, not credentials or vault values."
+    ;;
+  restore)
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    backup_file="${2:-}"
+    [ -n "$backup_file" ] && [ -f "$backup_file" ] || die "Usage: xcore restore /path/to/backup.json"
+    if needs_build; then
+      build_jarvis
+    fi
+    start_gateway || die "Could not start the gateway."
+    load_env
+    (cd "$DATA_DIR" && "$JARVIS" migrate-import "$backup_file")
+    say "Restore completed from: $backup_file"
+    say "Pending work is kept as cancelled history. Reauthorize credentials and review tasks before use."
+    ;;
+  update)
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    if [ -d "$REPO/.git" ]; then
+      say "Updating the source checkout with a fast-forward pull."
+      git -C "$REPO" pull --ff-only
+      build_jarvis
+    elif [ -x "$JARVIS" ] && [ ! -f "$REPO/Cargo.toml" ]; then
+      say "This is an extracted release package. Extract the newer package and run its install-linux.sh; your data in $DATA_DIR is kept."
+      exit 0
+    else
+      die "Cannot update: neither a git checkout nor a prebuilt package was found."
+    fi
+    stop_gateway || true
+    start_gateway || die "Could not start the gateway after update."
+    say "Update finished. Data and settings were kept."
+    ;;
+  uninstall)
+    stop_gateway || true
+    rm -f "$LAUNCHER"
+    if [ "${2:-}" = "--purge" ]; then
+      rm -rf "$DATA_DIR"
+      say "Removed the launcher and $DATA_DIR"
+    else
+      say "Removed the launcher. Personal data is kept in: $DATA_DIR"
+      say "Run 'xcore uninstall --purge' to delete that private data too."
+    fi
+    ;;
+  chat)
+    if [ "$#" -eq 1 ]; then
+      open_chat
+      exit 0
+    fi
+    shift
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    if needs_build; then
+      build_jarvis
+    fi
+    start_gateway || die "Could not start the gateway."
+    load_env
+    (cd "$DATA_DIR" && "$JARVIS" chat "$@")
+    ;;
   *)
-    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: bash $SELF"
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
     if needs_build; then
       build_jarvis
     fi

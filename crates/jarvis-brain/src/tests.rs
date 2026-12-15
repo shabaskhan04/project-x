@@ -343,6 +343,95 @@ fn security_escaped_history() {
 }
 
 #[test]
+fn conversational_decision_memory_sequence() {
+    let mut b = setup();
+    let record = |b: &mut TestBrain| match ask(
+        b,
+        "Remember that I chose Rust because my A10 has limited RAM.",
+    ) {
+        Reply::Text(t) => t,
+        _ => panic!("expected text"),
+    };
+    assert_eq!(record(&mut b), "Decision recorded.");
+    let original = b.db.decisions(1).unwrap().remove(0);
+    let original_at = original.decided_at;
+    let why = match ask(&mut b, "Why did I choose Rust?") {
+        Reply::Text(t) => t,
+        _ => panic!("expected text"),
+    };
+    assert!(
+        why.contains("Rust") && why.contains("limited RAM") && why.contains("conversation"),
+        "{why}"
+    );
+    let concept = match ask(
+        &mut b,
+        "Why did I choose a memory-efficient programming language?",
+    ) {
+        Reply::Text(t) => t,
+        _ => panic!("expected text"),
+    };
+    assert!(concept.contains("Rust"), "{concept}");
+    let another = match ask(
+        &mut b,
+        "Actually, there was another reason. I wanted a small binary.",
+    ) {
+        Reply::Text(t) => t,
+        _ => panic!("expected text"),
+    };
+    assert_eq!(another, "Reason added.");
+    let live = b.db.decisions(1).unwrap().remove(0);
+    assert_eq!(live.decided_at, original_at, "original timestamp kept");
+    let reasons = match ask(&mut b, "What were my reasons for choosing Rust?") {
+        Reply::Text(t) => t,
+        _ => panic!("expected text"),
+    };
+    assert!(
+        reasons.contains("limited RAM") && reasons.contains("small binary"),
+        "{reasons}"
+    );
+    let when = match ask(&mut b, "When did I originally tell you that?") {
+        Reply::Text(t) => t,
+        _ => panic!("expected text"),
+    };
+    assert!(
+        when.contains("2025-01-06") && when.contains("conversation"),
+        "{when}"
+    );
+    // A fresh Brain (restart) still answers from persisted decision memory.
+    let mut restarted = Brain::new(
+        Store::open(":memory:").unwrap(),
+        Mock::default(),
+        Fake {
+            wall: 1736121600,
+            ..Default::default()
+        },
+        FakeEmbedder,
+        "UTC",
+    );
+    // Copy the decision rows into a second in-memory store.
+    restarted
+        .db
+        .record_decision(
+            "user",
+            &live.key,
+            &live.choice,
+            &live.reason,
+            live.source.as_deref(),
+            live.decided_at,
+            live.confidence,
+        )
+        .unwrap();
+    match ask(&mut restarted, "What were my reasons for choosing Rust?") {
+        Reply::Text(t) => assert!(t.contains("small binary"), "{t}"),
+        _ => panic!("expected text"),
+    }
+    match ask(&mut restarted, "When did I originally tell you that?") {
+        Reply::Text(t) => assert!(t.contains("2025-01-06"), "{t}"),
+        _ => panic!("expected text"),
+    }
+}
+
+#[test]
 fn stage14_vault_holdout() {
     let mut b = setup();
     check(&mut b, "cloud on", "Cloud on.");

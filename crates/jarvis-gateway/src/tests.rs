@@ -329,6 +329,9 @@ fn calendar_task_waits_for_approval_and_reads_back() {
     let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
         seen.borrow_mut().push(req.clone());
         match req["tool"].as_str() {
+            Some("list_events") => {
+                Ok(json!({"untrusted":[{"type":"text","text":"{\"items\":[]}"}]}))
+            }
             Some("create_event") => {
                 assert_eq!(req["server"], "calendar");
                 assert_eq!(req["arguments"]["title"], "Dentist");
@@ -339,7 +342,12 @@ fn calendar_task_waits_for_approval_and_reads_back() {
                 Ok(json!({"untrusted":[{"type":"text","text":json!({"id":"evt-7"}).to_string()}]}))
             }
             Some("get_event") => {
-                let create = seen.borrow().first().unwrap().clone();
+                let create = seen
+                    .borrow()
+                    .iter()
+                    .find(|r| r["tool"] == "create_event")
+                    .unwrap()
+                    .clone();
                 let start = create["arguments"]["start"].clone();
                 let end = create["arguments"]["end"].clone();
                 let tz = create["arguments"]["time_zone"].clone();
@@ -357,13 +365,14 @@ fn calendar_task_waits_for_approval_and_reads_back() {
     assert_eq!(done.status, "done");
     assert!(done.result.as_deref().unwrap().contains("evt-7"));
     let calls = seen.borrow();
-    assert_eq!(calls.len(), 2);
-    let start: jiff::Timestamp = calls[0]["arguments"]["start"]
+    assert_eq!(calls.len(), 3);
+    let create = calls.iter().find(|r| r["tool"] == "create_event").unwrap();
+    let start: jiff::Timestamp = create["arguments"]["start"]
         .as_str()
         .unwrap()
         .parse()
         .unwrap();
-    let end: jiff::Timestamp = calls[0]["arguments"]["end"]
+    let end: jiff::Timestamp = create["arguments"]["end"]
         .as_str()
         .unwrap()
         .parse()
@@ -893,14 +902,23 @@ fn calendar_update_cancel_and_availability() {
     let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
         seen.borrow_mut().push(req.clone());
         match req["tool"].as_str() {
+            Some("list_events") => {
+                Ok(json!({"untrusted":[{"type":"text","text":"{\"items\":[]}"}]}))
+            }
             Some("update_event") => {
                 assert_eq!(req["arguments"]["id"], "evt-1");
                 Ok(json!({"untrusted":[{"type":"text","text":json!({"id":"evt-1"}).to_string()}]}))
             }
             Some("get_event") => {
-                let start = seen.borrow()[0]["arguments"]["start"].clone();
-                let end = seen.borrow()[0]["arguments"]["end"].clone();
-                let tz = seen.borrow()[0]["arguments"]["time_zone"].clone();
+                let update = seen
+                    .borrow()
+                    .iter()
+                    .find(|r| r["tool"] == "update_event")
+                    .unwrap()
+                    .clone();
+                let start = update["arguments"]["start"].clone();
+                let end = update["arguments"]["end"].clone();
+                let tz = update["arguments"]["time_zone"].clone();
                 Ok(
                     json!({"untrusted":[{"type":"text","text":json!({"id":"evt-1","title":"Dentist","start":start,"end":end,"time_zone":tz}).to_string()}]}),
                 )
@@ -1011,11 +1029,15 @@ fn calendar_find_free_creates_approval_bound_absolute_task() {
     let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
         created.borrow_mut().push(req.clone());
         match req["tool"].as_str() {
+            Some("list_events") => {
+                Ok(json!({"untrusted":[{"type":"text","text":"{\"items\":[]}"}]}))
+            }
             Some("create_event") => {
                 Ok(json!({"untrusted":[{"type":"text","text":json!({"id":"evt-k"}).to_string()}]}))
             }
             Some("get_event") => {
-                let a = &created.borrow()[0]["arguments"];
+                let calls = created.borrow();
+                let a = &calls.iter().find(|r| r["tool"] == "create_event").unwrap()["arguments"];
                 Ok(
                     json!({"untrusted":[{"type":"text","text":json!({"id":"evt-k","title":"Khan Designs","start":a["start"],"end":a["end"],"time_zone":a["time_zone"]}).to_string()}]}),
                 )
@@ -1050,6 +1072,57 @@ fn calendar_find_free_creates_approval_bound_absolute_task() {
         .next_action
         .as_deref()
         .is_some_and(|s| s.contains("approval arguments changed")));
+}
+
+#[test]
+fn calendar_conflict_after_approval_proposes_fresh_approval_without_writing() {
+    let mut s = Store::open(":memory:").unwrap();
+    let ts = system().unix_seconds().unwrap();
+    let state = Connection::open_in_memory().unwrap();
+    let start = ts + 3600;
+    let end = start + 3600;
+    let start_text = jiff::Timestamp::from_second(start).unwrap().to_string();
+    let end_text = jiff::Timestamp::from_second(end).unwrap().to_string();
+    let payload = json!({
+        "server":"calendar","action":"create","start":start_text,
+        "duration":60,"time_zone":"UTC"
+    })
+    .to_string();
+    let id = s
+        .task_create_payload("calendar", "Khan Designs", "api", Some(&payload), ts)
+        .unwrap();
+    s.task_update(id, "waiting_approval", None, Some("owner approval"), ts)
+        .unwrap();
+    s.task_approve(id, ts).unwrap();
+    let task = s.task(id).unwrap().unwrap();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let mut call = |req: &Value, _: &Store, _: &Connection| -> Result<Value> {
+        seen.borrow_mut().push(req.clone());
+        assert_eq!(
+            req["tool"], "list_events",
+            "no external write before recheck"
+        );
+        let busy = json!({"items":[{
+            "id":"other-event",
+            "start":{"dateTime":start_text},
+            "end":{"dateTime":end_text}
+        }]})
+        .to_string();
+        Ok(json!({"untrusted":[{"type":"text","text":busy}]}))
+    };
+    calendar_run(&mut s, &state, &task, ts, &mut call).unwrap();
+    let original = s.task(id).unwrap().unwrap();
+    assert_eq!(original.status, "failed");
+    let result = original.result.unwrap_or_default();
+    assert!(result.contains("no longer free"), "{result}");
+    assert!(result.contains("Proposed"), "{result}");
+    assert!(seen.borrow().iter().all(|r| r["tool"] == "list_events"));
+    let child = s.task(id + 1).unwrap().unwrap();
+    assert_eq!(child.status, "waiting_approval");
+    assert_eq!(child.title, "Khan Designs");
+    let cp: Value = serde_json::from_str(child.payload.as_deref().unwrap()).unwrap();
+    assert_ne!(cp["start"], json!(start_text));
+    assert!(s.task_approved_exact(&child));
 }
 
 #[test]
@@ -1205,6 +1278,7 @@ async fn google_write_waits_for_approval_and_reads_back() {
     let addr = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         for body in [
+            r#"{"items":[]}"#,
             r#"{"items":[]}"#,
             r#"{"id":"ev-9"}"#,
             r#"{"id":"ev-9","summary":"Khan Designs","start":{"dateTime":"2026-12-16T10:00:00Z"},"end":{"dateTime":"2026-12-16T11:00:00Z"}}"#,
@@ -2087,6 +2161,43 @@ async fn personal_memory_chat_survives_restart_and_provider_switch() {
     );
     let why = chat(&g, &token, "why did I decide database?").await;
     assert!(why.contains("offline"), "{why}");
+    // Conversational decision memory through normal chat, including a
+    // concept query and a later reason that keeps the original timestamp.
+    assert_eq!(
+        chat(
+            &g,
+            &token,
+            "Remember that I chose Rust because my A10 has limited RAM."
+        )
+        .await,
+        "Decision recorded."
+    );
+    let why = chat(&g, &token, "Why did I choose Rust?").await;
+    assert!(why.contains("limited RAM"), "{why}");
+    let concept = chat(
+        &g,
+        &token,
+        "Why did I choose a memory-efficient programming language?",
+    )
+    .await;
+    assert!(concept.contains("Rust"), "{concept}");
+    assert_eq!(
+        chat(
+            &g,
+            &token,
+            "Actually, there was another reason. I wanted a small binary."
+        )
+        .await,
+        "Reason added."
+    );
+    let reasons = chat(&g, &token, "What were my reasons for choosing Rust?").await;
+    assert!(
+        reasons.contains("limited RAM") && reasons.contains("small binary"),
+        "{reasons}"
+    );
+    let when = chat(&g, &token, "When did I originally tell you that?").await;
+    assert!(when.contains("source: conversation"), "{when}");
+    let original_when = when.clone();
     // Correct the fact, see the current value and the original source.
     assert_eq!(
         chat(&g, &token, "correct my city to Mumbai").await,
@@ -2139,6 +2250,22 @@ async fn personal_memory_chat_survives_restart_and_provider_switch() {
         .contains("Mumbai"));
     let why = chat(&g, &token, "why did I decide database?").await;
     assert!(why.contains("offline"), "{why}");
+    let why = chat(&g, &token, "Why did I choose Rust?").await;
+    assert!(why.contains("limited RAM"), "{why}");
+    let concept = chat(
+        &g,
+        &token,
+        "Why did I choose a memory-efficient programming language?",
+    )
+    .await;
+    assert!(concept.contains("Rust"), "{concept}");
+    let reasons = chat(&g, &token, "What were my reasons for choosing Rust?").await;
+    assert!(
+        reasons.contains("limited RAM") && reasons.contains("small binary"),
+        "{reasons}"
+    );
+    let when = chat(&g, &token, "When did I originally tell you that?").await;
+    assert_eq!(when, original_when, "timestamp survives restart");
     let source = chat(&g, &token, "where did you learn my city?").await;
     assert!(
         source.contains("Mumbai") && source.contains("Source:"),

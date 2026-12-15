@@ -195,19 +195,30 @@ offline, app MCP, upgrade, rollback and the 24-hour soak. They are listed in
 
 ### One command
 
+From a fresh checkout:
+
 ```bash
-bash xcore.sh
+bash scripts/install-linux.sh
 ```
 
-The script asks for a Groq API key (hidden input; press Enter to skip cloud),
-builds the gateway, saves private settings in `~/.local/share/project-x/env.sh`,
-starts the gateway in the background and installs the `xcore` command. Open a
-new terminal and run `xcore` to chat. Type `/exit` to leave the chat.
+Or extract the Linux release package and run its `scripts/install-linux.sh`.
+The installer uses no sudo, checks architecture/RAM/disk, builds only for a
+source checkout (or verifies package checksums), saves private settings in
+`~/.local/share/project-x/env.sh`, starts the gateway and installs `xcore`. The
+setup prompt takes an optional Groq API key with hidden input; press Enter to
+skip cloud. Open a new terminal and run `xcore` to chat. Type `/exit` to leave
+the chat.
 
-- `xcore stop` stops the background gateway.
-- `xcore restart` applies changes to `env.sh`.
-- `xcore setup` changes the key or turns cloud on or off.
-- `xcore status`, `xcore chat "hello"` and other CLI commands also work.
+- `xcore start`, `xcore stop`, `xcore restart` control the background gateway.
+- `xcore configure` changes the key or turns cloud on or off.
+- `xcore diagnose` (alias `doctor`) checks optional services.
+- `xcore backup [file]`, `xcore restore FILE`, `xcore update`, `xcore uninstall`.
+- `xcore status`, `xcore chat "..."` and other CLI commands also work.
+
+Full owner path: [Linux owner testing](docs/LINUX_OWNER_TESTING.md),
+[owner pre-test](docs/OWNER_PRETEST_LINUX.md),
+[migration to A10](docs/LINUX_TO_A10_MIGRATION.md) and
+[A10 deployment](docs/A10_DEPLOYMENT.md).
 
 With a key, cloud is on by default and unanswered questions go to Groq. Vault
 values never leave the machine. Without a key, X stays offline.

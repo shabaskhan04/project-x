@@ -2,11 +2,14 @@
 
 Status legend: Done (host) = implemented and covered by host tests. Partial = some parts done. Open = not started. Deferred = needs device/credentials/live service.
 
-> 2026-12-15: earlier "Done (host)" rows below may describe older code. The current
-> requirement-to-evidence table, gaps and exact next commands are in
-> [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md). ARM64/ARMv7 release
-> archives are built and checksummed; no item is live-provider, QEMU or
-> real-A10 verified.
+> 2026-12-15 final RC pass: earlier "Done (host)" rows below may describe older
+> code. The current requirement-to-evidence table, gaps and exact next commands
+> are in [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md). The final pass
+> added dynamic provider reload/offline-only guards, conversational decision
+> memory, calendar conflict recheck/fresh approval, cross-install local backup
+> and migration, filesystem+network worker sandboxing, no-root Linux package
+> installer/lifecycle commands and refreshed Linux/ARM64/ARMv7 packages. No item
+> is live-provider, QEMU or physical-A10 verified.l-A10 verified.
 
 ## Milestone A: Core memory, context and reasoning
 

@@ -21,10 +21,14 @@ def hashes(root):
 def package(root, abi, target):
     arch = target.split("-")[0]
     shutil.copytree("release", root, dirs_exist_ok=True)
-    tracked = subprocess.check_output(["git", "ls-files", "-z", "docs"]).decode().split("\0")
-    for name in sorted(set(filter(None, tracked)) | {"docs/OPERATIONS.md", "docs/SECURITY.md"}):
-        (root / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(name, root / name)
+    for path in sorted(Path("docs").rglob("*")):
+        if path.is_file():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, root / path)
+    for path in sorted(Path("scripts").glob("*")):
+        if path.is_file():
+            (root / "scripts").mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, root / "scripts" / path.name)
     shutil.copy("tools/probe.sh", root)
     shutil.copy("tools/sources.sha256", root)
     watchdog = Path("scripts/jarvis-watchdog.sh").read_text()

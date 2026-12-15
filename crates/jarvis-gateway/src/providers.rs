@@ -1014,6 +1014,18 @@ impl Runtime {
     pub fn embed(&self) -> Option<EmbedCfg> {
         self.0.lock().ok().and_then(|i| i.embed.clone())
     }
+    /// True when the owner selected offline-only AI mode. Fail closed if the
+    /// runtime lock is unavailable.
+    pub fn offline_only(&self) -> bool {
+        self.0
+            .lock()
+            .map(|i| i.routing_mode == "offline_only")
+            .unwrap_or(true)
+    }
+}
+
+fn loopback_endpoint(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")
 }
 
 fn mem_available_kb() -> Option<u64> {
@@ -1170,6 +1182,11 @@ impl Model for LocalModel {
         if !valid_endpoint("local", &cfg.endpoint) {
             return None;
         }
+        // Offline-only AI mode refuses an external inference endpoint even if
+        // it is registered as a "local" model.
+        if self.runtime.offline_only() && !loopback_endpoint(&cfg.endpoint) {
+            return None;
+        }
         // One shared heavy slot with speech recognition and embeddings. A
         // failed memory check never starts a process.
         let Some(_heavy) = jarvis_core::heavy::acquire(cfg.required_mb) else {
@@ -1257,6 +1274,11 @@ impl Embedder for GatewayEmbedder {
             .runtime
             .embed()
             .ok_or(jarvis_storage::Error::Unavailable)?;
+        // Offline-only AI mode prevents external embedding requests. A
+        // loopback embedding server is still local and remains eligible.
+        if self.runtime.offline_only() && !loopback_endpoint(&cfg.endpoint) {
+            return Err(jarvis_storage::Error::Unavailable);
+        }
         // Serialize with local model inference and speech recognition.
         let _heavy = jarvis_core::heavy::acquire(0).ok_or(jarvis_storage::Error::Unavailable)?;
         if text.len() > 65536 || !valid_endpoint(&cfg.provider, &cfg.endpoint) {
@@ -1300,22 +1322,14 @@ impl Embedder for GatewayEmbedder {
 /// through the provider manager. Returns None if no usable provider exists.
 pub type CloudSelection = (ProviderRow, Secret<String>, (i64, i64, i64, i64));
 
-pub fn cloud_providers(conn: &Connection) -> Result<Vec<CloudSelection>> {
+pub fn cloud_providers(conn: &Connection, role: &str) -> Result<Vec<CloudSelection>> {
     let (mode, roles) = load_routing(conn)?;
     if mode == "offline_only" {
         return Ok(vec![]);
     }
     let providers = provider_rows(conn)?;
     let locals = local_names(conn)?;
-    let chain = choose_chain(
-        &mode,
-        "conversation",
-        &roles,
-        &providers,
-        &locals,
-        true,
-        false,
-    );
+    let chain = choose_chain(&mode, role, &roles, &providers, &locals, true, false);
     let mut out = Vec::new();
     for target in chain {
         if target.local {
@@ -1324,6 +1338,10 @@ pub fn cloud_providers(conn: &Connection) -> Result<Vec<CloudSelection>> {
         let Some(provider) = providers.iter().find(|p| p.name == target.provider) else {
             continue;
         };
+        let mut provider = provider.clone();
+        // A role-specific `provider:model` override must reach the request,
+        // including for fallback targets.
+        provider.model = target.model.clone();
         let Some(key) = provider_key(conn, &provider.name)? else {
             continue;
         };
@@ -1332,7 +1350,7 @@ pub fn cloud_providers(conn: &Connection) -> Result<Vec<CloudSelection>> {
             [&provider.name],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ))?;
-        out.push((provider.clone(), key, limits));
+        out.push((provider, key, limits));
     }
     Ok(out)
 }
@@ -1610,6 +1628,46 @@ mod tests {
         .is_err());
         assert!(remove_provider(&state, "groq").unwrap());
         assert!(provider_key(&state, "groq").unwrap().is_none());
+    }
+
+    #[test]
+    fn offline_only_blocks_external_embeddings() {
+        let rt = Runtime::default();
+        {
+            let mut inner = rt.0.lock().unwrap();
+            inner.routing_mode = "offline_only".into();
+            inner.embed = Some(EmbedCfg {
+                provider: "openai".into(),
+                endpoint: "https://api.openai.com/v1/embeddings".into(),
+                model: "embed".into(),
+                dimensions: 0,
+                key: None,
+            });
+        }
+        assert!(rt.offline_only());
+        let embedder = GatewayEmbedder {
+            runtime: rt.clone(),
+        };
+        assert!(matches!(
+            embedder.embed("hello"),
+            Err(jarvis_storage::Error::Unavailable)
+        ));
+        // Local loopback embeddings remain eligible in offline-only mode; the
+        // guard does not block before attempting the local endpoint.
+        {
+            let mut inner = rt.0.lock().unwrap();
+            inner.embed = Some(EmbedCfg {
+                provider: "local".into(),
+                endpoint: "http://127.0.0.1:9/v1/embeddings".into(),
+                model: "embed".into(),
+                dimensions: 0,
+                key: None,
+            });
+        }
+        assert!(matches!(
+            embedder.embed("hello"),
+            Err(jarvis_storage::Error::Unavailable)
+        ));
     }
 
     #[test]
