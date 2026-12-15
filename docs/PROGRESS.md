@@ -744,3 +744,5 @@ Implemented:
 
 Checks: cargo fmt, clippy -D warnings, cargo test --workspace (0 failures) and
 bash -n xcore.sh. K12 still needs a green CI run. A10 device checks remain.
+
+CI follow-up: Android target job uses the NDK and cargo-ndk so libsqlite3-sys can find clang for both ABIs.

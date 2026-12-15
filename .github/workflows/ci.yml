@@ -18,6 +18,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: "aarch64-linux-android,armv7-linux-androideabi"
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
       - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config
-      - run: cargo check --locked --target aarch64-linux-android -p jarvis-core -p jarvis-android
-      - run: cargo check --locked --target armv7-linux-androideabi -p jarvis-core -p jarvis-android
+      - env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a check --locked -p jarvis-core -p jarvis-android
