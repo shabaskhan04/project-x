@@ -1,0 +1,492 @@
+mod router;
+#[cfg(test)]
+mod tests;
+pub use router::grammar;
+mod model;
+mod rules;
+use jarvis_core::{Clock, Secret};
+use jarvis_storage::{
+    retrieval::{Answer, Channel, Config, Embedder},
+    time, Error, Listing, Message, Result, Store,
+};
+pub use model::*;
+use router::Tool;
+use rules::{Command, Extractor};
+use serde_json::json;
+use std::collections::VecDeque;
+
+/// ```compile_fail
+/// fn payload(value:jarvis_brain::VaultValue){let _=serde_json::to_string(&value);}
+/// ```
+pub type VaultValue = Secret<Vec<u8>>;
+pub enum Reply {
+    Text(String),
+    Vault(VaultValue),
+}
+fn string(key: &str) -> &'static str {
+    include_str!("../strings.toml")
+        .lines()
+        .filter_map(|l| l.split_once(" = "))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.trim_matches('"'))
+        .unwrap_or_default()
+}
+fn fixed(k: &str) -> Reply {
+    Reply::Text(string(k).into())
+}
+#[derive(Default)]
+pub struct Context {
+    pub config: Config,
+    pub online: bool,
+    pub synthesis: bool,
+    pub transcript: bool,
+}
+pub struct Brain<M, C, E> {
+    db: Store,
+    model: M,
+    clock: C,
+    embed: E,
+    zone: String,
+    cloud: bool,
+    history: VecDeque<(String, String)>,
+    pub tape: Tape,
+}
+impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
+    pub fn new(db: Store, model: M, clock: C, embed: E, zone: &str) -> Self {
+        Self {
+            db,
+            model,
+            clock,
+            embed,
+            zone: zone.into(),
+            cloud: false,
+            history: VecDeque::new(),
+            tape: Tape::Off,
+        }
+    }
+    pub fn handle(&mut self, input: &str, mut ctx: Context) -> Result<Reply> {
+        if input.len() > 1024 || input.trim().is_empty() || input.chars().any(char::is_control) {
+            return Ok(fixed("invalid"));
+        }
+        let s = input.trim();
+        let now = self.clock.unix_seconds().ok_or(Error::Unavailable)?;
+        ctx.config.now = now;
+        let channel = match ctx.config.channel {
+            Channel::Local => "local",
+            Channel::Speech => "speech",
+            Channel::Telegram => "telegram",
+            Channel::Api => "api",
+            Channel::Mcp => "mcp",
+        };
+        self.db.message(now, channel, "user", Message::Sensitive)?;
+        let reply = match self.process(s, &mut ctx) {
+            Err(Error::Invalid | Error::TooLarge) => fixed("invalid"),
+            other => other?,
+        };
+        self.db
+            .message(now, channel, "assistant", Message::Sensitive)?;
+        if let Reply::Text(ref t) = reply {
+            if self.db.contains_secret(t)? {
+                return Ok(fixed("missing"));
+            }
+        }
+        Ok(reply)
+    }
+    fn process(&mut self, s: &str, ctx: &mut Context) -> Result<Reply> {
+        use Command::*;
+        let c = &mut ctx.config;
+        let local = matches!(c.channel, Channel::Local);
+        if ctx.transcript || matches!(c.channel, Channel::Speech) && !c.confirmed {
+            return Ok(fixed("clarify"));
+        }
+        let command = rules::rule(s);
+        match command {
+            Some(VaultPut(body)) if local => {
+                let (label, value) = body.split_once(" = ").ok_or(Error::Invalid)?;
+                if label.trim().is_empty()
+                    || value.is_empty()
+                    || label.contains(value)
+                    || self.db.contains_secret(label)?
+                {
+                    return Ok(fixed("invalid"));
+                }
+                self.db
+                    .vault(label, &[], &Secret::new(value.as_bytes().to_vec()), c.now)?;
+                self.history.clear();
+                return Ok(fixed("saved"));
+            }
+            Some(VaultGet(label)) => {
+                if !c.reveal() {
+                    return Ok(fixed("missing"));
+                }
+                return Ok(self
+                    .db
+                    .lookup(label)?
+                    .map_or_else(|| fixed("missing"), Reply::Vault));
+            }
+            Some(Delete(label)) if local => {
+                if self.db.lookup(label)?.is_none() {
+                    return Ok(fixed("missing"));
+                }
+                self.db.forget_vault(label)?;
+                return Ok(fixed("forgot"));
+            }
+            Some(VaultPut(_) | Delete(_) | List(Listing::Labels) | Cloud(_)) if !local => {
+                return Ok(fixed("missing"))
+            }
+            _ => (),
+        }
+        if self.db.contains_secret(s)? {
+            return Ok(fixed("missing"));
+        }
+        if let Some(cmd) = command {
+            return self.execute(cmd, ctx);
+        }
+        let plan = self.db.analyze(s, c)?;
+        if plan.wants_secret {
+            return self.retrieve(s, ctx);
+        }
+        if c.force_emergency
+            || c.emergency
+                .iter()
+                .any(|w| s.split_whitespace().any(|t| t.eq_ignore_ascii_case(w)))
+        {
+            return self.retrieve(s, ctx);
+        }
+        if let Some(ex) = Extractor::detect(s) {
+            return self.save_fact(s, ex, c.now);
+        }
+        let lower = s.to_ascii_lowercase();
+        if lower.starts_with("what is my ") || lower.trim_end_matches('?') == "where do i live" {
+            let key = lower
+                .trim_end_matches('?')
+                .strip_prefix("what is my ")
+                .unwrap_or("city");
+            let key = match key {
+                "dob" => "birthday",
+                "live" => "city",
+                k => k,
+            };
+            return Ok(match self.db.history("user", key)?.last() {
+                Some(v) => Reply::Text(string("fact").replace("{key}", key).replace("{value}", v)),
+                None => fixed("missing"),
+            });
+        }
+        for _ in 0..2 {
+            let Some(output) = self.generate(Task::Router, json!({"request":s})) else {
+                break;
+            };
+            let Some(tool) = router::decode(&output.text) else {
+                continue;
+            };
+            match tool {
+                Tool::Remember { text }
+                    if s == format!("save note {text}") && !text.trim().is_empty() =>
+                {
+                    return self.execute(Remember(&text), ctx)
+                }
+                Tool::Recall { query } | Tool::Search { query }
+                    if !query.trim().is_empty()
+                        && (s == query
+                            || s == format!("find {query}")
+                            || s == format!("look up {query}"))
+                        && !self.db.analyze(&query, c)?.wants_secret =>
+                {
+                    return self.retrieve(&query, ctx)
+                }
+                Tool::Remind { when, text } if s == format!("notify me {when} to {text}") => {
+                    return self.when(false, &when, &text)
+                }
+                Tool::Schedule { when, text } if s == format!("repeat {when} to {text}") => {
+                    return self.when(true, &when, &text)
+                }
+                Tool::Device { action } if action == "status" && s == "show status" => {
+                    return Ok(fixed("status"))
+                }
+                Tool::Device { action }
+                    if jarvis_android::valid_action(&action) && s == format!("please {action}") =>
+                {
+                    return Ok(Reply::Text(format!("Run jarvis device {action} locally.")))
+                }
+                Tool::Clarify {} => return Ok(fixed("clarify")),
+                Tool::Chat {} => return self.chat(s, Some(c.now)),
+                Tool::Abstain {} => return self.queue(s, c.now),
+                Tool::VaultPut { .. } => continue,
+                Tool::VaultGet { .. } | Tool::Cloud { .. } => {
+                    continue;
+                }
+                _ => continue,
+            }
+        }
+        self.chat(s, None)
+    }
+    fn save_fact(&mut self, s: &str, ex: Extractor<'_>, now: i64) -> Result<Reply> {
+        if !ex.valid(
+            || {
+                self.generate(Task::Extractor, json!({"statement":s}))
+                    .map(|v| v.text)
+            },
+            now,
+        ) {
+            return Ok(fixed("invalid"));
+        }
+        self.db.fact("user", ex.key, ex.value, now, 1.)?;
+        Ok(fixed("got"))
+    }
+    fn execute(&mut self, cmd: Command<'_>, ctx: &mut Context) -> Result<Reply> {
+        use Command::*;
+        let c = &mut ctx.config;
+        Ok(match cmd {
+            Fixed(k) => fixed(k),
+            Cloud(on) => {
+                self.cloud = on;
+                fixed(if on { "on" } else { "off" })
+            }
+            List(kind) => {
+                let rows = self.db.listing(kind)?;
+                if rows.is_empty() {
+                    fixed("missing")
+                } else {
+                    Reply::Text(rows.join("\n"))
+                }
+            }
+            Calculate(expr) => {
+                Reply::Text(rules::calculate(expr).ok_or(Error::Invalid)?.to_string())
+            }
+            Cancel(rec, id) => {
+                let id = id
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|i| *i > 0)
+                    .ok_or(Error::Invalid)?;
+                fixed(if self.db.cancel(id, rec)? {
+                    "cancelled"
+                } else {
+                    "missing"
+                })
+            }
+            When(rec, args) => {
+                let (when, text) = args
+                    .split_once(" | ")
+                    .or_else(|| args.split_once(" to "))
+                    .ok_or(Error::Invalid)?;
+                return self.when(rec, when.trim_start_matches("me "), text);
+            }
+            Timer(d) => return self.when(false, &format!("in {d}"), string("timer")),
+            Alarm(d) => return self.when(false, &format!("at {d}"), string("alarm")),
+            Remember(text) => {
+                if self.db.analyze(text, c)?.wants_secret {
+                    return Ok(fixed("missing"));
+                }
+                if let Some(ex) = Extractor::detect(text) {
+                    return self.save_fact(text, ex, c.now);
+                }
+                self.db.chunk(text, c.now)?;
+                fixed("saved")
+            }
+            Forget(text) => {
+                self.history.clear();
+                if let Some(key) = text.strip_prefix("my ") {
+                    self.db.forget_fact("user", key)?
+                } else {
+                    self.db.forget_chunk(text)?
+                }
+                fixed("forgot")
+            }
+            Emergency(q) => {
+                c.force_emergency = true;
+                return self.retrieve(q, ctx);
+            }
+            Recall(q) => return self.retrieve(q, ctx),
+            _ => fixed("invalid"),
+        })
+    }
+    fn when(&self, rec: bool, when: &str, text: &str) -> Result<Reply> {
+        if text.trim().is_empty() || self.db.analyze(text, &Config::default())?.wants_secret {
+            return Ok(fixed("invalid"));
+        }
+        let z = jiff::tz::TimeZone::get(&self.zone).map_err(|_| Error::Invalid)?;
+        let plan = time::parse(when, &self.clock, &z)?;
+        match (rec, plan.cron) {
+            (true, Some(cron)) => {
+                self.db.schedule(text, &cron, &self.zone, plan.due)?;
+                Ok(fixed("schedule"))
+            }
+            (false, None) => {
+                self.db.reminder(text, plan.due)?;
+                Ok(fixed("reminder"))
+            }
+            _ => Ok(fixed("invalid")),
+        }
+    }
+    fn generate(&mut self, task: Task, data: serde_json::Value) -> Option<Completion> {
+        // Escaping quotes or backslashes can hide a match in serialized JSON.
+        fn private(db: &Store, value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::String(s) => db.contains_secret(s).unwrap_or(true),
+                serde_json::Value::Array(items) => items.iter().any(|v| private(db, v)),
+                serde_json::Value::Object(fields) => fields.values().any(|v| private(db, v)),
+                _ => false,
+            }
+        }
+        if private(&self.db, &data) {
+            return None;
+        }
+        let prompt = Prompt {
+            task,
+            data: data.to_string(),
+        };
+        if prompt.data.len() > 16384 || self.db.contains_secret(&prompt.data).ok()? {
+            return None;
+        }
+        let mut out = match &mut self.tape {
+            Tape::Replay(rows) => {
+                let (expected, out) = rows.pop_front()?;
+                if expected != task {
+                    return None;
+                }
+                out
+            }
+            _ => self.model.complete(&prompt)?,
+        };
+        if out.text.len() > 2048 || self.db.contains_secret(&out.text).ok()? {
+            return None;
+        }
+        out.log_probs.truncate(24);
+        if let Tape::Record(rows) = &mut self.tape {
+            if rows.len() < 128 {
+                rows.push((task, out.clone()))
+            }
+        }
+        Some(out)
+    }
+    fn chat(&mut self, s: &str, now: Option<i64>) -> Result<Reply> {
+        let lower = s.to_ascii_lowercase();
+        if matches!(lower.as_str(), "hello" | "hi" | "how are you?" | "thanks")
+            || lower.starts_with("rewrite ")
+            || lower.starts_with("summarise ")
+            || lower.starts_with("summarize ")
+        {
+            if let Some(out) = self.generate(Task::Chat, json!({"request":s,"turns":self.history}))
+            {
+                let p = &out.log_probs;
+                if !p.is_empty()
+                    && p.iter().all(|x| x.is_finite() && *x <= 0.)
+                    && p.iter().sum::<f32>() >= -(p.len() as f32)
+                    && !out.text.trim().is_empty()
+                    && out.text != "NOT_FOUND"
+                {
+                    if self.history.len() == 4 {
+                        self.history.pop_front();
+                    }
+                    self.history.push_back((s.into(), out.text.clone()));
+                    return Ok(Reply::Text(out.text));
+                }
+            }
+        }
+        match now {
+            Some(ts) => self.queue(s, ts),
+            None => Ok(fixed("clarify")),
+        }
+    }
+    fn queue(&self, s: &str, now: i64) -> Result<Reply> {
+        self.db.queue_question(s, now)?;
+        Ok(fixed("offline"))
+    }
+    fn retrieve(&mut self, q: &str, ctx: &Context) -> Result<Reply> {
+        let c = &ctx.config;
+        if self.db.contains_secret(q)? {
+            return Ok(fixed("missing"));
+        }
+        Ok(match self.db.retrieve(q, c, &self.embed)? {
+            Answer::Missing | Answer::Denied => fixed("missing"),
+            Answer::Value(v) => Reply::Vault(v),
+            Answer::Labels(labels) => {
+                Reply::Text(string("labels").replace("{}", &labels.join(", ")))
+            }
+            Answer::Fact(s) | Answer::Pack(s) => Reply::Text(s),
+            Answer::Chunks(hits) => {
+                let Some(best) = hits.first() else {
+                    return Ok(fixed("missing"));
+                };
+                let cloud = self.cloud && ctx.online && ctx.synthesis;
+                let prepare = |s: &str| {
+                    if cloud {
+                        redact(s, &c.known_people)
+                    } else {
+                        s.into()
+                    }
+                };
+                let mut blocks = vec![];
+                for hit in hits.iter().take(3) {
+                    if hit.text.len() > 3072 || self.db.contains_secret(&hit.text)? {
+                        return Ok(fixed("missing"));
+                    }
+                    if cloud && self.db.analyze(&hit.text, c)?.wants_secret {
+                        return Ok(fixed("missing"));
+                    }
+                    blocks.push((hit.id, prepare(&hit.text)));
+                }
+                let task = if cloud { Task::Cloud } else { Task::Reader };
+                if let Some(out) = self.generate(task, reader_data(&prepare(q), &blocks)) {
+                    if out.text.trim() == "NOT_FOUND" {
+                        return Ok(fixed("missing"));
+                    }
+                    if let Some((body, id)) = out.text.trim().rsplit_once(" [") {
+                        if let Some((_, source)) =
+                            blocks.iter().find(|(n, _)| id == format!("{n}]"))
+                        {
+                            if grounded(body, source) {
+                                return Ok(Reply::Text(out.text));
+                            }
+                        }
+                    }
+                }
+                Reply::Text(
+                    string("quote")
+                        .replace("{id}", &best.id.to_string())
+                        .replace("{text}", &best.text),
+                )
+            }
+        })
+    }
+}
+fn redact(text: &str, people: &[String]) -> String {
+    text.split_whitespace()
+        .map(|w| {
+            if w.chars()
+                .any(|c| c.is_uppercase() || c.is_numeric() || "@:/_".contains(c))
+                || people
+                    .iter()
+                    .flat_map(|s| s.split_whitespace())
+                    .any(|p| p.eq_ignore_ascii_case(w.trim_matches(|c: char| !c.is_alphabetic())))
+            {
+                "[redacted]"
+            } else {
+                w
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn reader_data(question: &str, blocks: &[(i64, String)]) -> serde_json::Value {
+    json!({"question":question,"untrusted_blocks":blocks})
+}
+
+pub fn training_contract() -> serde_json::Value {
+    let system = |task| {
+        Prompt {
+            task,
+            data: String::new(),
+        }
+        .system()
+    };
+    json!({
+        "tools":router::fields(), "grammar":grammar(),
+        "extractor":rules::candidate_schema(),
+        "reader":reader_data("{question}", &[(0,"{text}".into())]),
+        "system":{"router":system(Task::Router),"reader":system(Task::Reader),
+                  "extractor":system(Task::Extractor),"butler":system(Task::Chat)}
+    })
+}

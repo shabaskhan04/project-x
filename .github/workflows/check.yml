@@ -1,0 +1,28 @@
+name: Stage 00
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  foundation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup update stable
+          rustup default stable
+          rustup component add clippy rustfmt
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install --locked cargo-ndk cargo-deny
+          sudo apt-get update
+          sudo apt-get install -y qemu-user ffmpeg
+          sdkmanager "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+      - run: scripts/check.sh
+      - run: sh ci/retrieval-neon.sh
+      - run: sh ci/locomo.sh
+      - run: ci/android.sh
+      - run: ci/emulate.sh
+      - run: |
+          cargo build --release --bin noop
+          ci/limits.sh target/release/noop | grep -E '^peak_rss_kib=[1-9][0-9]*$'

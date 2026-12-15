@@ -1,0 +1,1 @@
+v1 Copy a stated user fact into JSON with subject, key, value, ftype, event_time. Never infer. Otherwise return NOT_FOUND.

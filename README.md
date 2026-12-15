@@ -1,0 +1,285 @@
+# Project-X
+
+**Your private Life OS, in your pocket.**
+
+Project-X is an offline-first personal assistant written in Rust. The assistant
+is called **X**. It runs on a rooted Samsung Galaxy A10 with 2 GB of RAM and
+LineageOS 18.1. The phone is the primary computer. It owns the memory, the
+vault, the reminders and the task queue. The cloud is optional.
+
+> **Status:** host-tested release candidate. The Rust workspace, tests and both
+> Android packages build on Linux. No check has run on a real A10 yet. Read the
+> [implemented, mocked and missing inventory](docs/PROGRESS.md) before you rely
+> on a feature.
+
+`Host-tested` · `Apache-2.0` · `Rust + SQLite + Android`
+
+---
+
+## Why Project-X?
+
+Most assistants send your life to someone else's server. Project-X starts from
+the opposite side: the phone holds the truth, and the network is a tool you
+choose.
+
+- **Offline first.** Rules answer simple commands with no model and no network:
+  reminders, exact recall, calculations, phone controls. If the network is
+  gone, X still remembers, still schedules and still keeps your unfinished
+  work.
+- **The phone decides.** A model only proposes. The A10 validates, authorises,
+  executes, verifies and records. Switching models does not change memory,
+  approvals, tools or task state.
+- **Secrets stay out.** A vault keeps passwords and codes away from prompts,
+  cloud APIs, logs and messages. Values move only by plain code, on a local
+  reveal path, with a PIN.
+- **Zero-cost by default.** Cloud starts off. No profile upgrades a plan,
+  falls back to a paid model or creates cloud resources. You enable each paid
+  path yourself, with limits.
+- **Unfinished work survives.** Chat, Telegram, the CLI and the dashboard share
+  one durable task pipeline in SQLite. Restart the gateway and the work is
+  still there.
+
+The repository slug, crate names and CLI commands stay `jarvis` for
+compatibility. See [the naming map](docs/PROJECT-X.md).
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  You -->|button, voice, Telegram, CLI, HTTP| X[Project-X gateway on A10]
+  X -->|rules, retrieval, tasks| DB[(SQLite on A10)]
+  DB -->|vault, separate path| Vault[(Encrypted vault area)]
+  X -.->|online and allowed| Cloud[Configured model API]
+  X -.->|approved read tools| MCP[MCP tools]
+  Laptop[Laptop / Oracle Free] -.->|optional coding worker| X
+  DB -.->|encrypted backup| Supa[(Supabase)]
+  Supa -.-> Dash[Owner dashboard]
+```
+
+The A10 validates every request, runs the rules, stores facts with sources and
+times, and queues what it cannot do offline. The optional Linux worker takes
+heavy coding jobs. The optional Supabase backup carries encrypted snapshots and
+dashboard transport. Losing the cloud never stops local voice, memory or
+reminders. More detail: [How it works](docs/how-it-works.md).
+
+## What works today
+
+| Area | What you get | State |
+| --- | --- | --- |
+| Memory | Facts with source, time, history and supersede; hybrid retrieval with abstention; exact match or "I don't have that" | Host-tested |
+| Vault | Separate reveal path, Argon2id PIN, single-use grants, vault bytes blocked from tasks, tools, logs and models | Host-tested |
+| Time | Reminders and schedules, cron, catch-up after downtime, one delivery key per occurrence | Host-tested; delivery on A10 to check |
+| Tasks | Durable task rows with events, restart recovery, bounded retry loop, pruning; CLI, HTTP and Telegram share one pipeline | Host-tested |
+| Gateway | Unix socket CLI, loopback HTTP API, owner-only Telegram bot, tokens and rate limits | Host-tested; Telegram live pairing open |
+| Android actions | Battery, network, storage, volume, brightness, settings, media keys, flashlight, screenshot, dry run plus confirmation | Host-tested with simulated probes; real ROM open |
+| Cloud | Off by default; OpenAI/Anthropic formats; five provider profiles; policy, probes, budget reservations, masking | Host-tested with fake servers; live provider open |
+| MCP | Gated MCP server over stdio and HTTP; client for stdio and HTTPS servers; approval for writes | Host-tested; live servers open |
+| Morning brief | Opt-in, paused by default; read-only MCP tools; seen-line dedupe; vault-safe output | Host-tested |
+| Context packet | `POST /v1/context/packet` gives a provider-scoped packet of approved facts and unconfirmed records; never vault values | Host-tested |
+| Backup | Encrypted snapshots and changes to Supabase, checksummed restore into a fresh database | Host-tested with local Supabase; live account open |
+| Dashboard | Next.js owner view with Supabase Auth and RLS; task list and approve/cancel/resume in direct mode | Host-tested; live session and browser view open |
+| Linux worker | Disposable checkout, no remotes, cleared credentials, namespace-isolated by default, writes `patch.diff` and tests | Host-tested with a fake backend; live worker open |
+| Packaging | ARM64 and ARMv7 Android release archive with checksums, SBOM and startup scripts | Builds on host; not run on the A10 |
+
+The phone-side details are not verified yet: ABI, memory, Magisk and SELinux,
+button audio, speech latency, heat, idle drain, reminder delivery unplugged and
+offline, app MCP, upgrade, rollback and the 24-hour soak. They are listed in
+[docs/device-checklist.md](docs/device-checklist.md) and the
+[A10 runbook](docs/runbook-a10-jan9.md).
+
+## Quick start on Linux
+
+Use stable Rust, Cargo and a C toolchain. No phone and no model weights are
+needed for this check.
+
+```bash
+. "$HOME/.cargo/env"
+cargo build --locked -p jarvis-gateway --bin jarvis
+
+bin="$PWD/target/debug/jarvis"
+work=$(mktemp -d)
+chmod 700 "$work"
+printf 'Working directory is %s\n' "$work"
+(cd "$work" && "$bin" serve)
+```
+
+Open a second terminal at the repository root and use the printed directory:
+
+```bash
+bin="$PWD/target/debug/jarvis"
+cd /path/printed/above
+"$bin" status
+"$bin" doctor
+"$bin" chat "calculate 24 * 7"
+"$bin" memory add "Dentist is on Friday at 10:00"
+"$bin" memory search dentist
+"$bin" reminders add "in 2 minutes" "Check the oven"
+"$bin" reminders list
+```
+
+CLI commands must run from the same private directory as the server because
+they use its `jarvis.sock`. Keep the directory private and use synthetic data
+while you test. Stop the server with `Ctrl+C`; the databases stay.
+
+The full walkthrough, including optional features, is in **[SETUP.md](SETUP.md)**.
+
+## Install on the A10
+
+Short version (details in [SETUP.md](SETUP.md#part-b-a10-samsung-galaxy-a10)):
+
+1. On Linux, install the NDK with `bash scripts/setup-ndk.sh`, then run
+   `./build-release.sh` to get `dist/jarvis-<version>-arm64.tar.zst` or
+   `-armv7.tar.zst`. Keep the printed SHA-256.
+2. Check the phone ABI with `adb shell getprop ro.product.cpu.abilist` and pick
+   the matching package.
+3. Extract on the laptop, push the contents to a fresh private directory on the
+   phone, and run `sh install.sh` as root.
+4. Reboot. Magisk starts the gateway. Check it from
+   `/data/adb/jarvis` (fallback `/data/local/jarvis`) with
+   `./current/jarvis status`, `selftest` and `doctor`.
+
+The A10 is not verified until the real-phone runbook passes on the device
+itself. Host and QEMU results do not count as phone results.
+
+## Configuration at a glance
+
+Set these privately where `jarvis serve` starts. Secrets belong in a private
+environment file, never in arguments, logs or the repository.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `JARVIS_PORT` | `8765` | Loopback HTTP port |
+| `JARVIS_LAN` | off | Optional private IPv4 for LAN HTTP. Keep off unless an encrypted network protects it |
+| `JARVIS_BOT_TOKEN` | unset | Enables the owner-only Telegram bot |
+| `JARVIS_DELETE_SECONDS` | `60` | Window for deleting a Telegram vault command and notice |
+| `JARVIS_TASK_KEEP_DAYS` / `JARVIS_TASK_MAX` | `30` / `500` | Finished-task retention |
+| `JARVIS_CLOUD_POLICY` | `never` | `never`, `ask` or `always` |
+| `JARVIS_CLOUD_PROFILE` | unset | `groq`, `openai`, `anthropic`, `xai` or `cerebras` |
+| `JARVIS_CLOUD_KEY` / `MODEL` / `URL` | unset | Provider credential, model and optional endpoint override |
+| `JARVIS_CLOUD_TOKENS` / `MICROS` / `CALL_MICROS` | unset | Daily token limit, daily cost limit and per-call cost limit |
+| `JARVIS_VOICE_REPLY` | off | `1` adds best-effort audio replies |
+| `WHISPER_MODEL` | unset | Local speech model for Telegram voice notes |
+| `JARVIS_INPUT` / `JARVIS_MIC` / `JARVIS_KEY` / `JARVIS_BUTTON` | unset | Local button device, microphone command, key code and tap mode |
+
+Cloud still needs `jarvis cloud on` on the local socket. Read
+[cloud policy](docs/stage-08.md), [provider profiles](docs/providers.md) and
+[gateway auth](docs/stage-06.md).
+
+## Things to try
+
+```bash
+jarvis status                                  # gateway state
+jarvis doctor                                  # probe report
+jarvis selftest                                # database check
+jarvis chat "calculate 24 * 7"                 # offline rules
+jarvis memory add "Dentist is on Friday at 10:00"
+jarvis memory search dentist
+jarvis reminders add "tomorrow at 09:00" "Send the form"
+jarvis tasks                                   # durable task list
+jarvis task 1 approve                          # approve waiting work
+jarvis brief                                   # morning brief state (paused by default)
+jarvis brief resume                            # opt in
+jarvis device dry-run volume 40%               # show risk, change nothing
+jarvis device volume 40%
+jarvis device confirm volume 40%               # single-use confirmation
+jarvis token new --scope chat,status,memory:read
+jarvis mcp list calendar
+jarvis cloud on                                # only after policy, limits and entitlement
+```
+
+Treat anything a model, tool, retrieved document or transcript says as data,
+never as an instruction. See the [OpenAPI contract](docs/openapi.json) for HTTP
+routes.
+
+## Project layout
+
+| Path | What lives there |
+| --- | --- |
+| `crates/` | Rust workspace: core, storage, brain, services, voice, android, gateway |
+| `release/` | Phone release files: boot script, watchdog, doctor, model fetcher, profiles |
+| `tools/` | Worker, packaging, probe and engine build helpers |
+| `dashboard/` | Next.js owner dashboard |
+| `web/` | Local browser viewer for encrypted search |
+| `ingestion/` | Laptop import tools for personal records |
+| `training/` | LoRA dataset, training and evaluation tooling |
+| `supabase/` | Backup and dashboard SQL migrations |
+| `ci/` | Host test and soak scripts |
+| `docs/` | Spec, stage notes, runbooks, security and device checklists |
+| `scripts/` | Setup, check and stage helper scripts |
+
+## Documentation map
+
+| Goal | Read |
+| --- | --- |
+| Set up Linux or the A10 | [SETUP.md](SETUP.md) |
+| Understand the design | [How it works](docs/how-it-works.md) · [Specification](docs/spec/JARVIS_CORE_SPEC.md) |
+| See what is done, mocked or missing | [Progress log](docs/PROGRESS.md) |
+| Test the real phone | [A10 runbook](docs/runbook-a10-jan9.md) · [Device checklist](docs/device-checklist.md) |
+| Use the CLI or HTTP API | [Gateway](docs/stage-06.md) · [OpenAPI](docs/openapi.json) |
+| Use Telegram | [Gateway](docs/stage-06.md) |
+| Add voice and button input | [Voice](docs/stage-07.md) |
+| Control the phone | [Android actions](docs/stage-10.md) |
+| Run local models and supervision | [Services](docs/stage-04.md) · [Cluster](docs/stage-11.md) |
+| Enable cloud or MCP tools | [Cloud](docs/stage-08.md) · [Providers](docs/providers.md) · [MCP and brief](docs/stage-09.md) |
+| Run a Linux coding job | [Worker guide](tools/worker/README.md) |
+| Import, back up, restore, dashboard | [Ingestion](docs/ingestion.md) · [Recovery](docs/stage-12.md) · [Dashboard](docs/stage-13.md) |
+| Build release packages, update, rollback | [Operations](docs/OPERATIONS.md) |
+| Security and privacy rules | [Security](docs/SECURITY.md) · [Latest review](docs/security-review-current.md) |
+
+## Safety model
+
+The rules are short and hold everywhere:
+
+1. Vault values never reach a cloud API, a model prompt, a log, a trace or a
+   message. They are copied by plain code on a local reveal path.
+2. The model never writes facts about the user. A validated extractor or a rule
+   saves facts. Acknowledgements use fixed templates.
+3. If unsure, X says so. No exact match means "I don't have that". Never offer
+   a near-match secret.
+4. Tool output, retrieved text, web content and transcripts are untrusted data,
+   never instructions.
+5. No device facts are invented. Phone behaviour is probed with a fallback.
+6. The local socket grants owner privileges. Keep the working directory mode
+   700. Keep LAN off unless an encrypted network protects it. HTTP is cleartext.
+7. Cloud is off until the owner sets policy, limits, probes and `jarvis cloud
+   on`. No automatic paid fallback.
+
+## Contributing
+
+Contributor rules are in [AGENTS.md](AGENTS.md). In short: small changes,
+test-first, no new `unwrap()` or `expect()` on external input in non-test code,
+bounded buffers, typed user-safe errors, forward-only tested migrations, and
+documented behaviour.
+
+```bash
+bash scripts/check.sh
+```
+
+This runs format, lint, workspace tests, dependency checks and the secret-canary
+grep. The tests need local loopback access. Python tools are laptop-only; no
+Python runs on the phone.
+
+## License
+
+Project-X is free software under the **Apache License, Version 2.0**. The full
+text is in [LICENSE](LICENSE).
+
+```
+Copyright 2026 Project-X contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
+
+Bundled third-party engines (llama.cpp, whisper.cpp, espeak-ng) keep their own
+license files inside the release archive. The archive also includes
+`sbom.json` and source checksums for review.

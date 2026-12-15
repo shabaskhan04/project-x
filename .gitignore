@@ -1,0 +1,21 @@
+/target
+/dist
+project-x-complete.tar.gz
+/.session
+*.gguf
+*.safetensors
+*.db
+*.db-wal
+*.db-shm
+secrets.toml
+.env
+.env.*
+node_modules/
+.next/
+__pycache__/
+*.pyc
+.venv/
+
+# Owner memory bundles, local review databases and SQLite journals
+*.jbundle
+*.jbundle.private*

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Jarvis • Memory search</title>
+<style>
+body{font:1rem/1.5 system-ui;background:#f4f5ee;color:#17352c;margin:6vh auto;width:min(90%,42rem)}
+input:not([type=checkbox]),button{display:block;width:100%;box-sizing:border-box;padding:.7rem;font:inherit;border:1px solid #748d80;border-radius:.4rem;margin:.25rem 0 1rem}
+button{background:#164a37;color:white;cursor:pointer}output{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<h1>Search your memories</h1>
+<p>Search runs locally. Use the same device ID as your backup.</p>
+<form autocomplete="off" method="post" onsubmit="return false">
+<label>Supabase URL<input name="url" type="url" required></label>
+<label>Device ID<input name="device" required></label>
+<label>Anonymous API key<input name="anon" type="password" required></label>
+<label>Session token<input name="token" type="password" required></label>
+<label>Recovery passphrase<input name="recovery" type="password"></label>
+<label><input name="plain" type="checkbox"> Use the optional plaintext index</label>
+<label>Search terms<input name="query" required></label>
+<button>Search</button>
+</form>
+<output aria-live="polite"></output>
+<script type="module">
+import {search} from './search.mjs'
+const form=document.querySelector('form'), out=document.querySelector('output')
+form.onsubmit=async event=>{
+  event.preventDefault()
+  form.querySelector('button').disabled=true
+  out.textContent='Searching…'
+  try {out.textContent=(await search(Object.fromEntries(new FormData(form)))).join('\n\n') || 'No matches'}
+  catch {out.textContent='Could not open backup. Check credentials and connection.'}
+  finally {form.querySelector('button').disabled=false}
+}
+</script></html>

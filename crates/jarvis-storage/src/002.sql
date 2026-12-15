@@ -1,0 +1,6 @@
+CREATE TABLE cloud_budget(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ day INTEGER NOT NULL, tokens INTEGER NOT NULL, micros INTEGER NOT NULL) STRICT;
+PRAGMA user_version=2;
+CREATE TABLE cloud_control(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ enabled INTEGER NOT NULL, approved INTEGER REFERENCES jobs(id) ON DELETE SET NULL) STRICT;
+INSERT INTO cloud_control VALUES(1,0,NULL);

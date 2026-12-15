@@ -1,0 +1,338 @@
+use super::*;
+use axum::body::Body;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
+type Command = (String, String, Value);
+pub fn cli(args: &[&str]) -> Result<Command> {
+    let get = |p: &str| Ok(("GET".into(), p.to_string(), json!({})));
+    let post = |p: &str, v| Ok(("POST".into(), p.to_string(), v));
+    match args {
+        ["status" | "doctor" | "jobs" | "nodes"] => get(&format!("/v1/{}", args[0])),
+        ["device", rest @ ..] if !rest.is_empty() => post(
+            "/v1/chat",
+            json!({"text":format!("device {}",rest.join(" "))}),
+        ),
+        ["mcp", "list", server] => post(
+            "/local/mcp",
+            json!({"server":server,"tool":"@list","arguments":{}}),
+        ),
+        ["mcp", "call", server, tool, input]
+        | ["mcp", "call", server, tool, input, "--confirm"] => {
+            let arguments: Value = serde_json::from_str(input).map_err(|_| BAD)?;
+            post(
+                "/local/mcp",
+                json!({"server":server,"tool":tool,"arguments":arguments,"confirm":args.len()==6}),
+            )
+        }
+        ["chat", s] => post("/v1/chat", json!({"text":s})),
+        ["tasks"] => get("/v1/tasks"),
+        ["tasks", "prune"] => post("/v1/tasks/prune", json!({})),
+        ["tasks", "run"] => post("/v1/tasks/run", json!({})),
+        ["brief"] => get("/v1/brief"),
+        ["brief", action @ ("pause" | "resume" | "run")] => {
+            post("/v1/brief", json!({"action":action}))
+        }
+        ["task", "add", "calendar", title, when] => post(
+            "/v1/tasks",
+            json!({"kind":"calendar","title":title,"when":when}),
+        ),
+        ["task", id] => get(&format!(
+            "/v1/tasks/{}",
+            id.parse::<i64>().map_err(|_| BAD)?
+        )),
+        ["task", id, action @ ("cancel" | "resume" | "approve")] => post(
+            &format!(
+                "/v1/tasks/{}/{}",
+                id.parse::<i64>().map_err(|_| BAD)?,
+                action
+            ),
+            json!({}),
+        ),
+        ["say", s] => post("/v1/voice/say", json!({"text":s})),
+        ["token", "new", "--scope", s] => post("/local/token", json!({"scope":s})),
+        ["pair"] => post("/local/pair", json!({})),
+        ["memory", "add", s] => post("/v1/memory/add", json!({"text":s})),
+        ["memory", "search", s] => {
+            let q = s
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() {
+                        char::from(b).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect::<String>();
+            get(&format!("/v1/memory/search?q={q}"))
+        }
+        ["vault", "list"] => get("/v1/vault/labels"),
+        ["vault", "put", label] => Ok((
+            "PUT".into(),
+            "/v1/vault/item".into(),
+            json!({"label":label}),
+        )),
+        ["vault", "get", label, "--confirm"] | ["vault", "get", label, "--confirm", "--grant"] => {
+            post(
+                "/v1/vault/get",
+                json!({"label":label,"confirm":true,"grant":args.len()==5}),
+            )
+        }
+        ["reminders" | "schedules"] | ["reminders" | "schedules", "list"] => {
+            get(&format!("/v1/{}", args[0]))
+        }
+        ["reminders" | "schedules", "add", when, s] => {
+            post(&format!("/v1/{}", args[0]), json!({"when":when,"text":s}))
+        }
+        ["reminders" | "schedules", "cancel", id] => Ok((
+            "DELETE".into(),
+            format!("/v1/{}", args[0]),
+            json!({"id":id.parse::<i64>().map_err(|_|BAD)?}),
+        )),
+        ["models"] | ["models", "list"] => get("/local/models"),
+        ["sync"] | ["sync", "now"] => post("/v1/admin/sync", json!({})),
+        ["export"] => post("/local/export", json!({})),
+        ["purge", "--confirm"] => post("/local/purge", json!({"confirm":true})),
+        ["selftest"] => get("/local/selftest"),
+        _ => Err(BAD),
+    }
+}
+const SOCKET: &str = "jarvis.sock";
+async fn send((method, path, body): Command) -> Result<Secret<Vec<u8>>> {
+    let stream = UnixStream::connect(SOCKET).await.map_err(|_| DOWN)?;
+    let (mut client, conn) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
+            .await
+            .map_err(|_| DOWN)?;
+    tokio::spawn(conn);
+    let mut builder = axum::http::Request::builder();
+    if path == "/v1/mcp" {
+        let key = Secret::new(std::env::var("JARVIS_MCP_TOKEN").map_err(|_| AUTH)?);
+        builder = builder.header("authorization", format!("Bearer {}", key.expose()));
+    }
+    let req = builder
+        .method(method.as_str())
+        .uri(path)
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .map_err(|_| BAD)?;
+    let response = client.send_request(req).await.map_err(|_| DOWN)?;
+    if !response.status().is_success() {
+        return Err(response.status());
+    }
+    let bytes = to_bytes(Body::new(response.into_body()), 17 * 1024 * 1024)
+        .await
+        .map_err(|_| DOWN)?;
+    Ok(Secret::new(bytes.to_vec()))
+}
+fn private_directory(owner: u32, current: u32, mode: u32) -> bool {
+    owner == current && mode & 0o077 == 0
+}
+
+pub async fn run(args: &[&str]) -> Result<()> {
+    use std::io::{IsTerminal, Read, Write};
+    if args == ["schema", "export"] {
+        println!("{}", jarvis_brain::training_contract());
+        return Ok(());
+    }
+    if args == ["openapi"] {
+        println!("{}", schema());
+        return Ok(());
+    }
+    use std::os::unix::fs::MetadataExt;
+    System::protect_process().map_err(|_| DENY)?;
+    let meta = std::fs::metadata(".").map_err(|_| DOWN)?;
+    if !private_directory(meta.uid(), unsafe { libc::geteuid() }, meta.mode()) {
+        return Err(DENY);
+    }
+    if args == ["mcp", "stdio"] {
+        use std::io::BufRead;
+        let mut reader = std::io::stdin().lock();
+        loop {
+            let mut line = Vec::new();
+            if reader
+                .by_ref()
+                .take(16385)
+                .read_until(b'\n', &mut line)
+                .map_err(|_| DOWN)?
+                == 0
+            {
+                return Ok(());
+            }
+            if line.len() > 16384 {
+                return Err(LARGE);
+            }
+            let out = match serde_json::from_slice(&line) {
+                Ok(v) => tokio::time::timeout(
+                    Duration::from_secs(10),
+                    send(("POST".into(), "/v1/mcp".into(), v)),
+                )
+                .await
+                .map_err(|_| DOWN)??,
+                Err(_) => Secret::new(mcp::error(Value::Null, -32700).to_string().into_bytes()),
+            };
+            if !out.expose().is_empty() {
+                let mut w = std::io::stdout().lock();
+                w.write_all(out.expose())
+                    .and_then(|_| w.write_all(b"\n"))
+                    .and_then(|_| w.flush())
+                    .map_err(|_| DOWN)?;
+            }
+        }
+    }
+    if let ["cloud", rest @ ..] = args {
+        return super::cloud::control(rest);
+    }
+    if args == ["serve"] {
+        return serve().await;
+    }
+    let mut cmd = cli(args)?;
+    let key = match cmd.1.as_str() {
+        "/v1/vault/item" => Some("value"),
+        "/local/pair" => Some("pin"),
+        "/v1/vault/get" if cmd.2["grant"] != true => Some("pin"),
+        _ => None,
+    };
+    if let Some(k) = key {
+        if std::io::stdin().is_terminal() {
+            return Err(DENY);
+        }
+        let mut buf = String::new();
+        std::io::stdin()
+            .take(1027)
+            .read_to_string(&mut buf)
+            .map_err(|_| BAD)?;
+        let input = Secret::new(buf);
+        cmd.2[k] = json!(input.expose().strip_suffix('\n').unwrap_or(input.expose()));
+    }
+    let out = tokio::time::timeout(Duration::from_secs(15), send(cmd))
+        .await
+        .map_err(|_| DOWN)??;
+    std::io::stdout()
+        .write_all(out.expose())
+        .map_err(|_| DOWN)?;
+    println!();
+    Ok(())
+}
+async fn serve() -> Result<()> {
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open("daemon.lock")
+        .map_err(|_| DOWN)?;
+    lock.try_lock().map_err(|_| DOWN)?;
+    if std::fs::symlink_metadata(SOCKET).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(SOCKET).map_err(|_| DOWN)?;
+    }
+    let unix = UnixListener::bind(SOCKET).map_err(|_| DOWN)?;
+    std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o600)).map_err(|_| DOWN)?;
+    let port = std::env::var("JARVIS_PORT")
+        .unwrap_or_else(|_| "8765".into())
+        .parse::<u16>()
+        .map_err(|_| BAD)?;
+    let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|_| DOWN)?;
+    let delay = std::env::var("JARVIS_DELETE_SECONDS")
+        .unwrap_or_else(|_| "60".into())
+        .parse()
+        .map_err(|_| BAD)?;
+    let gate = Gateway::open("jarvis.db", "gateway.db", delay)?;
+    let loop_gate = gate.clone();
+    std::thread::Builder::new()
+        .name("tasks".into())
+        .spawn(move || loop {
+            system().sleep_ms(30_000);
+            let Some(ts) = system().unix_seconds() else {
+                continue;
+            };
+            let Ok(mut guard) = loop_gate.lock() else {
+                break;
+            };
+            if guard.resume_tasks(ts).is_err() {
+                eprintln!("Task loop unavailable")
+            }
+        })
+        .map_err(|_| DOWN)?;
+    super::cloud::start()?;
+    super::voice::start(gate.clone());
+    if let Ok(token) = std::env::var("JARVIS_BOT_TOKEN") {
+        let g = gate.clone();
+        std::thread::Builder::new()
+            .spawn(move || {
+                if poll(g, Secret::new(token)).is_err() {
+                    eprintln!("Telegram unavailable")
+                }
+            })
+            .map_err(|_| DOWN)?;
+    }
+    let lan = std::env::var("JARVIS_LAN")
+        .ok()
+        .map(|ip| ip.parse::<std::net::Ipv4Addr>().map_err(|_| BAD))
+        .transpose()?;
+    let external = gate.clone();
+    let serve_lan = async move {
+        if let Some(ip) = lan {
+            if !ip.is_private() {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            let listener = TcpListener::bind((ip, port)).await?;
+            let app = router(external, false).layer(axum::middleware::from_fn(block_sensitive));
+            axum::serve(listener, app).await?;
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    tokio::try_join!(
+        serve_lan,
+        axum::serve(unix, router(gate.clone(), true)).into_future(),
+        axum::serve(tcp, router(gate, false)).into_future()
+    )
+    .map_err(|_| DOWN)?;
+    Ok(())
+}
+use std::future::IntoFuture;
+async fn block_sensitive(mut req: Request, next: axum::middleware::Next) -> Response {
+    if req.uri().path().starts_with("/v1/vault/") || req.uri().path().starts_with("/v1/admin/") {
+        req.headers_mut().remove("authorization");
+    }
+    next.run(req).await
+}
+
+#[cfg(test)]
+mod security {
+    use super::*;
+
+    #[test]
+    fn require_private_owner() {
+        assert!(private_directory(12, 12, 0o700));
+        assert!(!private_directory(13, 12, 0o700));
+        assert!(!private_directory(12, 12, 0o750));
+    }
+
+    #[test]
+    fn disable_crash_dumps() {
+        // Run in isolation because the hard limit is irreversible.
+        if std::env::var_os("JARVIS_DUMP_TEST").is_none() {
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "cli::security::disable_crash_dumps"])
+                .env("JARVIS_DUMP_TEST", "1")
+                .env_remove("SUPABASE_URL")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+
+        assert!(crate::backup::run(&["restore".into()]).is_err());
+        let mut limit = libc::rlimit {
+            rlim_cur: 1,
+            rlim_max: 1,
+        };
+        unsafe {
+            assert_eq!(libc::prctl(libc::PR_GET_DUMPABLE), 0);
+            assert_eq!(libc::getrlimit(libc::RLIMIT_CORE, &mut limit), 0);
+        }
+        assert_eq!(limit.rlim_max, 0);
+    }
+}

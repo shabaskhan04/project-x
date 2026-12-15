@@ -1,0 +1,24 @@
+{
+  "private": true,
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "next build --webpack",
+    "start": "next start",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "lighthouse": "^13.8.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3"
+  }
+}

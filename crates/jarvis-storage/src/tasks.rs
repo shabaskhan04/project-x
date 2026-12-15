@@ -1,0 +1,282 @@
+use super::*;
+
+/// The states a task can hold. They are stored as text so a person can read the
+/// database without a lookup table.
+pub const STATES: &[&str] = &[
+    "queued",
+    "waiting_approval",
+    "running",
+    "done",
+    "failed",
+    "cancelled",
+    "unknown",
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Task {
+    pub id: i64,
+    pub kind: String,
+    pub title: String,
+    pub status: String,
+    pub channel: String,
+    pub result: Option<String>,
+    pub next_action: Option<String>,
+    pub approvals: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub payload: Option<String>,
+}
+
+fn text(s: &str) -> Result<&str> {
+    if s.trim().is_empty() || s.len() > 1024 || s.chars().any(char::is_control) {
+        return Err(Error::Invalid);
+    }
+    Ok(s)
+}
+
+/// A status change is allowed only on these edges. Anything else is refused so a
+/// late reply cannot reopen a finished task.
+fn edge(from: &str, to: &str) -> bool {
+    matches!(
+        (from, to),
+        (
+            "queued",
+            "waiting_approval" | "running" | "done" | "failed" | "cancelled"
+        ) | ("waiting_approval", "running" | "failed" | "cancelled")
+            | ("running", "done" | "failed" | "unknown" | "cancelled")
+            | ("unknown", "queued" | "failed" | "cancelled")
+            | ("failed", "queued" | "cancelled")
+            | ("cancelled", "queued")
+    )
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        title: r.get(2)?,
+        status: r.get(3)?,
+        channel: r.get(4)?,
+        result: r.get(5)?,
+        next_action: r.get(6)?,
+        approvals: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+        payload: r.get(10)?,
+    })
+}
+
+const COLUMNS: &str =
+    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload";
+
+impl Store {
+    /// Create a task and its first event in one transaction.
+    pub fn task_create(&mut self, kind: &str, title: &str, channel: &str, now: i64) -> Result<i64> {
+        self.task_create_payload(kind, title, channel, None, now)
+    }
+
+    /// Create a task that also owns a bounded runner payload. The payload is
+    /// checked for vault bytes exactly like the title.
+    pub fn task_create_payload(
+        &mut self,
+        kind: &str,
+        title: &str,
+        channel: &str,
+        payload: Option<&str>,
+        now: i64,
+    ) -> Result<i64> {
+        text(kind)?;
+        text(title)?;
+        text(channel)?;
+        if let Some(p) = payload {
+            text(p)?;
+        }
+        if self.contains_secret(title)? || self.contains_secret(kind)? {
+            return Err(Error::Invalid);
+        }
+        if payload.is_some_and(|p| self.contains_secret(p).unwrap_or(true)) {
+            return Err(Error::Invalid);
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "insert into tasks(kind,title,channel,created_at,updated_at,payload) values(?,?,?,?,?,?)",
+            params![kind, title, channel, now, now, payload],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "insert into task_events(task_id,ts,status,note) values(?,?,?,?)",
+            params![id, now, "queued", "created"],
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn task(&self, id: i64) -> Result<Option<Task>> {
+        if id <= 0 {
+            return Err(Error::Invalid);
+        }
+        Ok(self
+            .0
+            .query_row(
+                &format!("select {COLUMNS} from tasks where id=?"),
+                [id],
+                row,
+            )
+            .optional()?)
+    }
+
+    /// Newest tasks first, bounded like the other listings.
+    pub fn tasks(&self, limit: i64) -> Result<Vec<Task>> {
+        if !(1..=100).contains(&limit) {
+            return Err(Error::Invalid);
+        }
+        let mut stmt = self.0.prepare(&format!(
+            "select {COLUMNS} from tasks order by id desc limit ?"
+        ))?;
+        let out = stmt
+            .query_map([limit], row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    }
+
+    /// Move a task to a new state and record the change. Returns false when the
+    /// edge is not allowed, so the caller can answer "conflict" instead of
+    /// silently dropping the request.
+    pub fn task_update(
+        &mut self,
+        id: i64,
+        status: &str,
+        result: Option<&str>,
+        next_action: Option<&str>,
+        now: i64,
+    ) -> Result<bool> {
+        if id <= 0 || !STATES.contains(&status) {
+            return Err(Error::Invalid);
+        }
+        for s in [result, next_action].into_iter().flatten() {
+            text(s)?;
+            if self.contains_secret(s)? {
+                return Err(Error::Invalid);
+            }
+        }
+        let current = self.task(id)?.ok_or(Error::Invalid)?;
+        if !edge(&current.status, status) {
+            return Ok(false);
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "update tasks set status=?,result=coalesce(?,result),next_action=?,updated_at=? where id=?",
+            params![status, result, next_action, now, id],
+        )?;
+        tx.execute(
+            "insert into task_events(task_id,ts,status,note) values(?,?,?,?)",
+            params![id, now, status, next_action],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Approve a task that waits for the owner. One approval per call, and the
+    /// task starts running.
+    pub fn task_approve(&mut self, id: i64, now: i64) -> Result<bool> {
+        let current = self.task(id)?.ok_or(Error::Invalid)?;
+        if current.status != "waiting_approval" {
+            return Ok(false);
+        }
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "update tasks set status='running',approvals=approvals+1,next_action=null,updated_at=? where id=? and status='waiting_approval'",
+            params![now, id],
+        )?;
+        tx.execute(
+            "insert into task_events(task_id,ts,status,note) values(?,?,'running','approved')",
+            params![id, now],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn task_cancel(&mut self, id: i64, now: i64) -> Result<bool> {
+        self.task_update(id, "cancelled", None, Some("cancelled by owner"), now)
+    }
+
+    /// Put a stopped task back in the queue after a restart or a failure.
+    pub fn task_resume(&mut self, id: i64, now: i64) -> Result<bool> {
+        self.task_update(id, "queued", None, Some("resumed"), now)
+    }
+
+    /// A process that dies while a task is running cannot know whether the
+    /// work happened. Move every running row to `unknown` before any resume.
+    pub fn task_recover(&mut self, now: i64) -> Result<usize> {
+        let ids: Vec<i64> = self
+            .0
+            .prepare("select id from tasks where status='running' order by id")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut changed = 0;
+        for id in ids {
+            if self.task_update(id, "unknown", None, Some("restart: outcome unknown"), now)? {
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Work the resume loop may run: never-started tasks, interrupted tasks
+    /// and approved tasks that are ready to start. Oldest first, bounded.
+    pub fn task_open(&self, limit: i64) -> Result<Vec<Task>> {
+        if !(1..=100).contains(&limit) {
+            return Err(Error::Invalid);
+        }
+        let mut stmt = self.0.prepare(&format!(
+            "select {COLUMNS} from tasks where status in ('queued','unknown','running') order by id limit ?"
+        ))?;
+        let out = stmt
+            .query_map([limit], row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    }
+
+    /// Bound the table on a small phone. Delete finished tasks older than
+    /// `keep_days`, then keep only the newest `max_rows` finished tasks. Open
+    /// work is never removed. Returns the number of rows deleted.
+    pub fn task_prune(&mut self, now: i64, keep_days: i64, max_rows: i64) -> Result<usize> {
+        if !(1..=3650).contains(&keep_days) || !(1..=100_000).contains(&max_rows) {
+            return Err(Error::Invalid);
+        }
+        let cutoff = now.saturating_sub(keep_days.saturating_mul(86_400));
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let old = tx.execute(
+            "delete from tasks where status in ('done','failed','cancelled') and updated_at < ?",
+            [cutoff],
+        )?;
+        let over = tx.execute(
+            "delete from tasks where id in (select id from tasks where status in ('done','failed','cancelled') order by id desc limit -1 offset ?)",
+            [max_rows],
+        )?;
+        tx.commit()?;
+        Ok(old + over)
+    }
+
+    /// The recorded history of one task, oldest first.
+    pub fn task_events(&self, id: i64) -> Result<Vec<String>> {
+        if id <= 0 {
+            return Err(Error::Invalid);
+        }
+        let mut stmt = self.0.prepare(
+            "select ts||' '||status||coalesce(' '||note,'') from task_events where task_id=? order by id",
+        )?;
+        let out = stmt
+            .query_map([id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(out)
+    }
+}

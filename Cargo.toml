@@ -1,0 +1,3 @@
+[workspace]
+members=["crates/jarvis-android","crates/jarvis-voice","crates/jarvis-gateway","crates/jarvis-brain","crates/jarvis-core","crates/jarvis-storage","crates/jarvis-services"]
+resolver="2"

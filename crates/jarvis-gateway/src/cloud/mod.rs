@@ -1,0 +1,357 @@
+mod runtime;
+pub(crate) use runtime::{control, service_reachability, start};
+mod agent;
+mod http;
+#[cfg(test)]
+mod tests;
+pub use agent::AgentRunner;
+#[cfg(test)]
+use agent::Directory;
+pub(crate) use http::agent;
+pub use http::*;
+use jarvis_core::{Clock, Secret};
+use jarvis_storage::Store;
+pub use jarvis_voice::{Stt, Tts};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+#[derive(PartialEq, Debug)]
+pub enum Event {
+    Online,
+    Offline,
+}
+pub trait Reachability {
+    fn check(&self, url: &str) -> bool;
+}
+#[derive(Default)]
+pub struct Monitor {
+    online: bool,
+    pending: bool,
+}
+impl Monitor {
+    pub fn is_online(&self) -> bool {
+        self.online
+    }
+    pub fn poll(&mut self, net: &impl Reachability, urls: [&str; 2]) -> Option<Event> {
+        let ok = net.check(urls[0]) | net.check(urls[1]);
+        if ok != self.online && self.pending {
+            self.pending = false;
+            self.online = ok;
+            return Some(if ok { Event::Online } else { Event::Offline });
+        }
+        self.pending = ok != self.online;
+        None
+    }
+}
+pub enum Reply {
+    Answer(String),
+    Tool(String, Value),
+}
+#[derive(Debug)]
+pub enum Failure {
+    Invalid,
+    Rate,
+    Unknown,
+    Budget,
+}
+pub trait Provider {
+    fn permitted(&self, db: &Store, prompt: &str) -> bool;
+    fn prepare(&self, prompt: &str, tools: bool) -> String;
+    fn send(&self, body: &str, timeout: Duration) -> Result<Reply, Failure>;
+}
+#[derive(PartialEq, Default)]
+pub enum Policy {
+    Always,
+    Ask,
+    #[default]
+    Never,
+}
+#[derive(Default)]
+pub struct Config {
+    pub policy: Policy,
+    pub private: Vec<String>,
+    pub daily_tokens: i64,
+    pub daily_micros: i64,
+    pub max_call_micros: i64,
+    pub timeout_ms: u64,
+}
+
+#[derive(Default)]
+struct Masks(Vec<Secret<String>>);
+impl Masks {
+    fn redact(&mut self, s: &str, private: &[String]) -> Result<String, Failure> {
+        if s.len() > 8192 || s.contains("[MASK_") || private.len() > 64 {
+            return Err(Failure::Invalid);
+        }
+        let mut out = String::new();
+        let mut rest = s;
+        while !rest.is_empty() {
+            let word = rest.split_whitespace().next().unwrap_or_default();
+            let mut n = private
+                .iter()
+                .filter(|p| rest.starts_with(p.as_str()))
+                .map(String::len)
+                .max()
+                .unwrap_or(0);
+            if !rest.starts_with(char::is_whitespace)
+                && (word.chars().any(char::is_numeric)
+                    || [
+                        "sk-", "ghp_", "key=", "token=", "AKIA", "AIza", "Bearer", "bearer",
+                    ]
+                    .iter()
+                    .any(|p| word.contains(p)))
+            {
+                n = n.max(word.len());
+                if word.eq_ignore_ascii_case("bearer") {
+                    let tail = rest[word.len()..].trim_start();
+                    n = n.max(
+                        rest.len() - tail.len()
+                            + tail.split_whitespace().next().unwrap_or_default().len(),
+                    );
+                }
+            }
+            if n == 0 {
+                let ch = rest.chars().next().ok_or(Failure::Invalid)?;
+                out.push(ch);
+                rest = &rest[ch.len_utf8()..];
+                continue;
+            }
+            if self.0.len() >= 256 {
+                return Err(Failure::Invalid);
+            }
+            out.push_str(&format!("[MASK_{}]", self.0.len()));
+            self.0.push(Secret::new(rest[..n].into()));
+            rest = &rest[n..];
+        }
+        if private.iter().any(|p| p.is_empty() || out.contains(p)) {
+            return Err(Failure::Invalid);
+        }
+        Ok(out)
+    }
+    fn restore(&self, s: &str) -> Result<String, Failure> {
+        let mut out = String::new();
+        let mut parts = s.split("[MASK_");
+        out.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            let (idx, tail) = part.split_once(']').ok_or(Failure::Invalid)?;
+            let value = self
+                .0
+                .get(idx.parse::<usize>().map_err(|_| Failure::Invalid)?)
+                .ok_or(Failure::Invalid)?;
+            if out.len() + value.expose().len() + tail.len() > 16384 {
+                return Err(Failure::Invalid);
+            }
+            out.push_str(value.expose());
+            out.push_str(tail)
+        }
+        Ok(out)
+    }
+}
+pub struct Worker<P> {
+    provider: P,
+    config: Config,
+    failures: u8,
+    blocked_until: u128,
+}
+impl<P: Provider> Worker<P> {
+    pub fn new(provider: P, config: Config) -> Self {
+        Self {
+            provider,
+            config,
+            failures: 0,
+            blocked_until: 0,
+        }
+    }
+    pub fn tick(
+        &mut self,
+        db: &Store,
+        c: &impl Clock,
+        m: &Monitor,
+    ) -> Result<Option<i64>, jarvis_storage::Error> {
+        let (enabled, approval) = db.cloud_control()?;
+        if !enabled
+            || !m.is_online()
+            || self.blocked_until > c.elapsed_ms()
+            || self.config.policy == Policy::Never
+            || self.config.policy == Policy::Ask && approval.is_none()
+        {
+            return Ok(None);
+        }
+        let now = c.unix_seconds().ok_or(jarvis_storage::Error::Invalid)?;
+        let Some(job) = db.claim_cloud(now, approval)? else {
+            return Ok(None);
+        };
+        let id = job.id;
+        let result = self.execute(db, c, job);
+        let (state, body) = match result {
+            Ok(s) if !s.is_empty() && s.len() <= 16384 && !db.contains_secret(&s)? => ("done", s),
+            Err(Failure::Unknown) => (
+                "unknown",
+                format!("Cloud job {id} unknown. Check provider before resubmitting."),
+            ),
+            Err(Failure::Budget) => ("queued", String::new()),
+            _ => ("failed", format!("Cloud job {id} failed")),
+        };
+        db.finish_cloud(id, now, state, &body)?;
+        Ok(Some(id))
+    }
+    fn execute(
+        &mut self,
+        db: &Store,
+        c: &impl Clock,
+        job: jarvis_storage::CloudJob,
+    ) -> Result<String, Failure> {
+        if job.payload.is_empty() || job.payload.len() > 4096 {
+            return Err(Failure::Invalid);
+        }
+        if db.contains_secret(&job.payload).unwrap_or(true) {
+            return Err(Failure::Invalid);
+        }
+        let deadline = c.elapsed_ms().saturating_add(60000);
+        let mut left = 32768;
+        let mut call = |prompt: &str| {
+            if !self.provider.permitted(db, prompt)
+                || prompt.to_ascii_lowercase().contains("[private]")
+                || db.contains_secret(prompt).unwrap_or(true)
+            {
+                return Err(Failure::Invalid);
+            }
+            let mut masks = Masks::default();
+            let clean = masks.redact(prompt, &self.config.private)?;
+            let body = self.provider.prepare(&clean, job.agent);
+            if body.len() > 12288
+                || db.contains_secret(&body).unwrap_or(true)
+                || db.contains_secret(&clean).unwrap_or(true)
+            {
+                return Err(Failure::Invalid);
+            }
+            let tokens = body.len() as i64 + 1024;
+            for i in 0..3 {
+                let (enabled, approval) = db.cloud_control().map_err(|_| Failure::Invalid)?;
+                if !enabled || self.config.policy == Policy::Ask && approval != Some(job.id) {
+                    return Err(if left == 32768 {
+                        Failure::Budget
+                    } else {
+                        Failure::Invalid
+                    });
+                }
+                if !self.provider.permitted(db, prompt)
+                    || db.contains_secret(prompt).unwrap_or(true)
+                    || db.contains_secret(&body).unwrap_or(true)
+                {
+                    return Err(Failure::Invalid);
+                }
+                let remaining = deadline.saturating_sub(c.elapsed_ms()) as u64;
+                let timeout = remaining.min(self.config.timeout_ms);
+                if timeout == 0 || left < tokens {
+                    return Err(Failure::Invalid);
+                }
+                let day = c.unix_seconds().ok_or(Failure::Invalid)?.div_euclid(86400);
+                if !db
+                    .reserve_cloud(
+                        day,
+                        tokens,
+                        self.config.max_call_micros,
+                        self.config.daily_tokens,
+                        self.config.daily_micros,
+                    )
+                    .map_err(|_| Failure::Invalid)?
+                {
+                    return Err(if left == 32768 {
+                        Failure::Budget
+                    } else {
+                        Failure::Invalid
+                    });
+                }
+                left -= tokens;
+                match self.provider.send(&body, Duration::from_millis(timeout)) {
+                    Ok(r) => {
+                        self.failures = 0;
+                        if c.elapsed_ms() > deadline {
+                            return Err(Failure::Invalid);
+                        }
+                        return match r {
+                            Reply::Answer(s) if s.len() <= 4096 => {
+                                Ok(Reply::Answer(masks.restore(&s)?))
+                            }
+                            Reply::Tool(name, args)
+                                if job.agent
+                                    && args.to_string().len() <= 3072
+                                    && args.as_object().is_some_and(|fields| {
+                                        fields.iter().all(|(k, v)| {
+                                            !db.contains_secret(k).unwrap_or(true)
+                                                && v.as_str().is_some_and(|s| {
+                                                    !db.contains_secret(s).unwrap_or(true)
+                                                })
+                                        })
+                                    }) =>
+                            {
+                                Ok(Reply::Tool(name, args))
+                            }
+                            _ => Err(Failure::Invalid),
+                        };
+                    }
+                    Err(e) => {
+                        self.failures = self.failures.saturating_add(1);
+                        if self.failures >= 3 {
+                            self.failures = 0;
+                            self.blocked_until = c.elapsed_ms().saturating_add(60000);
+                            return Err(e);
+                        }
+                        if !matches!(e, Failure::Rate) {
+                            return Err(e);
+                        }
+                        let mut jitter = [0];
+                        getrandom::fill(&mut jitter).map_err(|_| Failure::Invalid)?;
+                        let delay = (100 << i) + u64::from(jitter[0]) % 100;
+                        if c.elapsed_ms().saturating_add(delay.into()) >= deadline {
+                            return Err(Failure::Rate);
+                        }
+                        c.sleep_ms(delay);
+                    }
+                }
+            }
+            Err(Failure::Rate)
+        };
+        if job.agent {
+            let mut runner = AgentRunner::default();
+            // tick admits cloud work only with an online monitor.
+            let external = |args: &Value| {
+                let mut request = args.clone();
+                request["arguments"] =
+                    serde_json::from_str(args["arguments"].as_str().ok_or(Failure::Invalid)?)
+                        .map_err(|_| Failure::Invalid)?;
+                let state = rusqlite::Connection::open_with_flags(
+                    "gateway.db",
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+                )
+                .map_err(|_| Failure::Invalid)?;
+                crate::mcp::client::invoke(db, &state, &request, false, true)
+                    .map(|v| v.to_string())
+                    .map_err(|_| Failure::Invalid)
+            };
+            if job.payload.starts_with('{') {
+                let spec: Value =
+                    serde_json::from_str(&job.payload).map_err(|_| Failure::Invalid)?;
+                for item in spec["snapshot"].as_array().ok_or(Failure::Invalid)? {
+                    let text = item.as_str().ok_or(Failure::Invalid)?;
+                    if db.contains_secret(text).unwrap_or(true) {
+                        return Err(Failure::Invalid);
+                    }
+                    runner.mount(text)?;
+                }
+                runner.run_with(
+                    spec["task"].as_str().ok_or(Failure::Invalid)?,
+                    call,
+                    external,
+                )
+            } else {
+                runner.run_with(&job.payload, call, external)
+            }
+        } else if let Reply::Answer(s) = call(&job.payload)? {
+            Ok(s)
+        } else {
+            Err(Failure::Invalid)
+        }
+    }
+}

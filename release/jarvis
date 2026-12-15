@@ -1,0 +1,20 @@
+#!/system/bin/sh
+set -eu
+bin=$(cd "$(dirname "$0")" && pwd -P)
+case "$#:${1:-}" in
+    1:doctor) exec sh "$bin/doctor.sh" "$bin" ;;
+    1:selftest)
+        (cd "$bin" && sha256sum -c SHA256SUMS >/dev/null)
+        timeout 15 "$bin/jarvis-cli" selftest >/dev/null
+        echo 'Integrity and local gateway OK'
+        ;;
+    1:serve) exec "$bin/jarvis-cli" serve ;;
+    *)
+        if [ -w /sys/power/wake_lock ] && [ -w /sys/power/wake_unlock ] &&
+            echo "jarvis-$$ 120000000000" > /sys/power/wake_lock; then
+            trap 'echo "jarvis-$$" > /sys/power/wake_unlock || :' EXIT
+            "$bin/jarvis-cli" "$@"
+        else
+            exec "$bin/jarvis-cli" "$@"
+        fi ;;
+esac

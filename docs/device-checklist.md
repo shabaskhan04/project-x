@@ -1,0 +1,101 @@
+# Device checklist (deferred checks)
+(Agents append items per stage. Final run order is in spec Section 20.)
+
+## Stage 00
+- [ ] Run tools/probe.sh on the A10 in the intended execution context. Review the JSON for private identifiers before committing it as `docs/probe/a10-<serial>.json`. Update docs/assumptions.md for A1–A14 using actual evidence.
+- [ ] Confirm ABI selection, executable paths, root and SELinux service permissions, cgroups, memory after boot, swap, CPU topology, battery and thermal readings. Test input keys, playback and capture in practice.
+- [ ] Repeat with an approved HTTPS target, a cooperating LAN peer and a large non-sensitive local file. Verify sustained cold reads separately.
+- [ ] Re-measure the baseline and each available §5 service on the A10. Check actual native builds and instruction compatibility before deployment.
+
+## Stage 01
+- [ ] Verify bundled SQLite on the selected A10 ABI in a private directory. Check WAL, permissions, FTS5/trigram, backup space and snapshot recovery on eMMC.
+- [ ] Measure transaction latency, checkpoint stalls, actual cache use and peak RSS during writes and archive restore.
+- [ ] With owner approval and disposable test data, power down mid-write using the stage brief procedure. Reopen and check SQLite integrity, foreign keys, FTS consistency and committed history. Record any recent transaction loss under synchronous=NORMAL.
+
+## Stage 02
+- [ ] Measure filtered and full dense scan and BM25 latency at 20k and 100k chunks on the A10. Record ABI, SIMD availability, model, cache state and memory.
+- [ ] Repeat with the LLM resident. Record SQLite page-cache pressure, RSS and memory kills.
+- [ ] Verify loopback llama.cpp embedding format, model identity, dimensions, timeout and offline fallback. Check interrupted batch resume and SIMD parity on the selected ABI.
+
+## Stage 03 (deferred)
+- [ ] Check configured timezone precedence, Android persist.sys.timezone and UTC fallback.
+- [ ] With the Android sink installed, observe a real notification once and verify ordered missed notifications after reboot.
+- [ ] Schedule a reminder and check firing with the screen off for eight hours. Measure suspend-related delay.
+- [ ] Check forward and backward NTP corrections, including initial network time acquisition. Verify no repeats or skipped due items.
+
+## Stage 04
+- [ ] Run A2 on the owner's kernel. Identify LMK/simple-LMK, verify vmstat, swap and MemAvailable signals and pressure eviction while preserving reserve. Measure each model's peak RSS and adjust estimates.
+- [ ] Read back daemon and child oom_score_adj and affinity under Magisk and SELinux. Exercise watchdog respawn after kill and hang, child cleanup, and denied privilege fallbacks.
+- [ ] Measure cold and warm start latency for chat, embeddings, STT and TTS. Validate mmap without mlock, private endpoints, health checks, streaming, speech PCM and preload timing against actual builds.
+- [ ] Measure maximum sustained tokens/s before thermal throttling. Verify CPU capacities, battery and temperature paths and units, charging behavior, background deferral, polling CPU and daemon RSS on the A10.
+
+## Stage 05
+- [ ] Run eval_model.py with the shipped adapter and router grammar. Record JSON validity (100%), tool accuracy (target ≥90%), argument exact match, reader grounding (≥98%), abstention precision/recall, extractor F1 and vault isolation (100%). Tune offline confidence on held-out data.
+- [ ] Measure first spoken words end to end on the A10, warm and cold. Targets are ≤5 s warm and ≤12 s cold. Record and revisit budgets using measured results.
+
+- Security audit follow-up (2026-12-14) — verify access controls for DB/WAL, snapshots, watchdog configuration and local sockets. With synthetic data only, check Android tombstone/core dump access and retention, then remeasure the patched SQLite build and vault guard latency on the A10.
+
+## Stage 06 gateway
+- [ ] In an owner-only directory check SQLite and socket modes, Android UID and SELinux access, loopback isolation, time zone fallback and restart after process death. Keep LAN disabled unless protected by an encrypted network.
+- [ ] Pair a disposable real Telegram bot on mobile data and Wi-Fi. Test private-chat ownership, command replies, PIN rejection alerts, deletion of the PIN command and temporary notice with synthetic data only. Confirm no vault value crosses the network.
+- [ ] Switch networks mid-poll and check TLS roots, reconnect/backoff, update replay, pending deletion and clock corrections after suspend.
+- [ ] Record idle poller battery drain over eight hours against an idle baseline with comparable signal and screen state. Target small additional drain. Record RSS, Argon2id peak and latency, socket response time and installed binary size on the actual target.
+
+## Stage 07
+- [ ] Record numeric getevent -t down/repeat/up on the A10. Verify the event node, key code, su permissions, 700 ms hold, tap toggle, vibration command/sysfs and barge-in.
+- [ ] Probe tinycap stdin/stdout conventions, gain, sample format and 16 kHz mono. Check silence endpoint, recording cap, Termux:API private file access and no-mic fallback.
+- [ ] Measure Whisper real-time factor, governor thread count, pressure and peak RSS on available A53/A73 cores. Confirm no overlap and measure button-to-first-word latency.
+- [ ] Verify FFmpeg libopus, espeak-ng, optional Piper, tinyplay stdin, Termux and cmd media against the audio HAL. Test confirmation using dummy data only. Verify paired Telegram audio with public fixtures.
+
+## Stage 14
+- [ ] Probe installed server flags, private model path, available storage and memory. Verify hashes against the trusted manifest and reject a corrupt copy.
+- [ ] On the same quantised base compare LoRA loaded, disabled and merged for tokens/s, peak RAM, thermal readings and throttling through repeated router plus reader turns. Stop on resource pressure and restore the previous profile.
+- [ ] Rerun held-out routing, argument and vault gates with device quantisation. Check per-request adapter scales and repeat for the merged candidate before choosing a profile.
+
+- Security review (2026-12-14). Verify the daemon and CLI run as the directory owner, support PR_SET_DUMPABLE and zero hard core limits, and refuse startup if protection fails. Use synthetic data to check Android tombstones and external speech processes for disclosure. Check local Whisper token spacing, confidence and confirmation with a mock vault label in a private environment.
+
+## Stage 08
+- Verify TLS against the actual device clock and bundled webpki roots, including expired certificates and a wrong clock. Confirm no fallback to an insecure connection.
+- Exercise both configured targets on captive portals, airplane mode and Wi-Fi/mobile handoff. Verify 204 hysteresis and one offline queue drain.
+- Measure real API latency and timeout behavior over mobile data with explicit public test tasks and spend limits. Compare reservations with provider billing.
+- Verify Android notification command permissions, preview privacy, tag replacement and retry after process death. Check local result retrieval when notification posting is unavailable.
+
+## Stage 10
+- [ ] Record sanitized Android 11 settings brightness and cmd media_session responses, service help and denial formats on the actual ROM. Compare every doctor probe against permissions and actual results. Replace representative fixtures with reviewed captures.
+- [ ] Exercise every row in stage-10.md under daemon credentials. Verify battery, free storage, package list, route, notification replacement, vibration, flashlight ID and syntax, music limits, adaptive brightness and both undos.
+- [ ] With owner present, test Wi-Fi, Bluetooth, airplane, hotspot and DND, then restore initial state. Verify screen, navigation and media keys, Settings intents, clock handlers, timer and alarm cancellation.
+- [ ] Capture a non-sensitive screen in a private directory. Check PNG, mode, refusal to overwrite, memory peak and cleanup. Measure command latency and timeout behavior. Confirm failed actions never leak output.
+
+- Security review 2026-12-14 — With synthetic data, check Android tombstones, helper crash output, logcat and notification history for plaintext. Verify the daemon's dump restrictions on device.
+
+## Stage 09 MCP
+- [ ] On the A10 verify private socket, token revocation, denied HTTP reveal and local confirmation with disposable fixtures. Connect two MCP clients concurrently and measure baseline, connected and peak daemon plus adapter RSS during pagination and calls. Record in metrics.md.
+- [ ] Test a trusted native ABI-compatible stdio server, including timeout, cleanup and oversized replies. No Node or Python on the phone.
+- [ ] Verify the configured HTTPS JSON MCP server and separate connectivity probe, including airplane mode refusal without contacting MCP, recovery, auth and confirmation. Record tested server revisions and RSS. See stage-09.md for the supported subset.
+
+## Stage 11
+- [ ] Pair two A10s over home Wi-Fi and a phone hotspot. Check manual reachability, clock validity, revocation, reconnect and local fallback after Wi-Fi loss or B death.
+- [ ] Verify battery and temperature paths and units, model presence and admission. Measure per-service latency and throughput locally and offloaded for chat, embed, STT, TTS and rerank.
+- [ ] Record simultaneous thermal behaviour, RSS and battery drain. Keep Tier 2 disabled until benchmark approval, then check exclusive loading and recovery.
+
+## Stage 12
+- Measure mobile upload throughput, retries and data use, including disconnection mid-batch. Measure battery, peak RSS, WAL growth and resume cost for a large first sync.
+- Confirm full sync runs on charging power only. Check battery status path and permissions and verify unknown status defers. Exercise process death, restart and clock skew in both directions against server scheduling and JWT expiry.
+- Verify private credential injection, actual local model port and re-embedding after change, TLS, Realtime notification and polling fallback, restore time and counts on a scratch device ID. Never wipe the owner's database for a drill.
+
+## Stage 13
+- With an approved dashboard report producer and command consumer, measure online ask-to-result time including polling. Disconnect the A10, verify pending survives reload, reconnect and verify exactly one result. Check heartbeat staleness, report refresh, rejected stale edits and token expiry.
+- Verify mobile layout, keyboard navigation, Argon2 memory pressure and local vault hiding on background. Check phone logs and network capture for absence of vault data using synthetic fixtures only.
+
+- With synthetic data on LineageOS, verify gateway, backup/restore and storage CLI can disable dumps before database access. Check Android tombstones and logcat for synthetic values after a controlled crash.
+
+### Stage 15
+- On the A10, measure elapsed time, peak RSS and disk/WAL growth for a 10k bundle with the production model. Re-import and check unchanged counts, search indexes and sync. Verify interruption recovery and free-space failure.
+- After private review, run the owner's 200-question own-data set with matching laptop/phone embedding settings. Check date filters, people/place matches, recall and secret exclusion. Record aggregate metrics only.
+
+## Stage 16 release sign-off
+
+- [ ] Work through spec §20 items 1–20 with the matching archive. Record private probe output, A1–A14 fixes, service.d startup after reboot, fallback path, upgrade, rollback, retained data and purge on a disposable install. Check Magisk, SELinux, optional Termux battery exemption and timed wake lock release on success, error and interruption.
+- [ ] Measure idle RSS and MemAvailable, then cold/warm startup, throughput, peak memory and thermal throttling with identical prompts and context at 2/4/6 threads and each affinity setting. Compare Q4_K_M, Q4_0 and Q5_K_M for the same base model. Require headroom and quality gates before selecting a winner.
+- [ ] Verify voice capture/playback, embeddings, import and retrieval scales, exact synthetic vault recall, router accuracy and grounding, Telegram, provider consent, local tools and every Android capability. Confirm cluster fallback and encrypted backup/restore with the dashboard.
+- [ ] Run 24 hours through sleep, reboot, charger changes and network loss. Check RSS trend, bounded logs, durable jobs and exactly one delivery per reminder.

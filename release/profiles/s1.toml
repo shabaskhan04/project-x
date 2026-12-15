@@ -1,0 +1,7 @@
+[chat]
+command="/data/adb/jarvis/current/llama-server"
+args=["--host","127.0.0.1","--port","8090","-m","models/chat.gguf","-c","2048","-t","4"]
+port=8090
+probe="/health"
+rss_mb=520
+warm_s=90

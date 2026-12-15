@@ -1,0 +1,22 @@
+name: backup
+on: [push, pull_request]
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.76.15
+      - run: cargo build --locked -p jarvis-gateway --bin jarvis
+      - run: npm --prefix web ci --ignore-scripts
+      - run: |
+          supabase init
+          supabase start -x studio,imgproxy,edge-runtime,logflare,vector,supavisor,inbucket,postgres-meta >/dev/null
+          export ANON_KEY=$(supabase status -o env | sed -n 's/^ANON_KEY="\(.*\)"$/\1/p')
+          python3 ci/backup.py
