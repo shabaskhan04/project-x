@@ -318,6 +318,16 @@ fn calendar_run(
     call: &mut dyn FnMut(&Value, &Store, &Connection) -> Result<Value>,
 ) -> Result<()> {
     let spec = calendar_spec(task.payload.as_deref().ok_or(BAD)?)?;
+    if !db.task_approved_exact(task) {
+        store(db.task_update(
+            task.id,
+            "failed",
+            None,
+            Some("approval arguments changed"),
+            ts,
+        ))?;
+        return Ok(());
+    }
     let (request, start) = calendar_request(task.id, &task.title, &spec, ts)?;
     let note = if spec.action == "availability" {
         "calendar read"
@@ -582,6 +592,13 @@ impl Gateway {
         let task = store(self.db.task(id))?.ok_or(MISS)?;
         if task.kind != "chat" {
             return Err(CONFLICT);
+        }
+        if !self.db.task_approved_exact(&task) {
+            store(
+                self.db
+                    .task_update(id, "failed", None, Some("approval arguments changed"), ts),
+            )?;
+            return Ok(());
         }
         if task.status == "unknown"
             && !store(

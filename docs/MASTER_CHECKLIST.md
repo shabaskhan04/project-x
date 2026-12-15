@@ -44,7 +44,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | C8 | OAuth authorization and token renewal | Open | - | - |
 | C9 | Server-initiated approval handling | Partial | crates/jarvis-gateway/src/lib.rs (calendar_run) | - |
 | C10 | Per-app and per-tool permissions | Done (host) | crates/jarvis-gateway/src/mcp.rs | mcp_local_scope_and_audit |
-| C11 | Exact-argument approval binding | Open | - | - |
+| C11 | Exact-argument approval binding | Done (host) | tasks.approval_digest, task_approve, task_approved_exact, gateway runners check the digest | approval_digest_binds_exact_arguments |
 | C12 | Read-after-write verification | Done (host, calendar) | crates/jarvis-gateway/src/lib.rs (calendar_run) | calendar_task_waits_for_approval_and_reads_back |
 | C13 | Duplicate-action prevention | Done (host, calendar) | idempotency_key jarvis-task-ID | calendar test |
 | C14 | Reconciliation after lost responses | Done (host) | unknown state + manual resume | calendar test |

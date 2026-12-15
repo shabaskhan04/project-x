@@ -565,3 +565,18 @@ Implemented:
 - OpenAPI regenerated; docs/MASTER_CHECKLIST.md updated.
 
 Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).
+
+## Exact-argument approval binding · 2026-12-15
+
+Implemented:
+- Migration 011 adds nullable `tasks.approval_digest`. User version is now 11.
+- `task_approve` stores a SHA-256 digest of the task kind, title and payload.
+- `Store::task_approved_exact` checks that the current arguments still match
+  the approved digest. The chat, calendar and brief runners refuse a changed
+  task before any external call.
+- `worker_lease` now accepts approved `running` coding tasks and skips tasks
+  whose arguments no longer match their approval digest.
+
+New test: `approval_digest_binds_exact_arguments` (storage).
+
+Host checks: cargo fmt, clippy, cargo test --workspace all pass (0 failures).

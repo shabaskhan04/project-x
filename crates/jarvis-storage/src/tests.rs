@@ -200,7 +200,7 @@ fn migration_and_private_snapshot() -> Result<()> {
     let mut db = memory();
     let schema = count(&db, "pragma schema_version");
     migrate(&mut db.0)?;
-    assert_eq!(count(&db, "pragma user_version"), 10);
+    assert_eq!(count(&db, "pragma user_version"), 11);
     assert_eq!(count(&db, "pragma schema_version"), schema);
     assert_eq!(count(&db, "pragma foreign_keys"), 1);
     assert_eq!(count(&db, "pragma cache_size"), -4096);
@@ -360,7 +360,7 @@ fn task_payload_migrates_from_version_three() -> Result<()> {
         s.0.execute_batch("alter table tasks drop column payload; pragma user_version=3;")?;
     }
     let s = Store::open(p)?;
-    assert_eq!(count(&s, "pragma user_version"), 10);
+    assert_eq!(count(&s, "pragma user_version"), 11);
     let t = s.task(1)?.unwrap();
     assert_eq!(
         (t.title.as_str(), t.result.as_deref(), t.payload),
@@ -478,5 +478,30 @@ fn worker_lease_heartbeat_failover_and_complete() -> Result<()> {
     assert_eq!(l2.id, task2);
     assert!(!s.worker_complete("w1", task2, "done", None, None, 32)?);
     assert_eq!(s.worker_expire(100, 10)?, 1);
+    Ok(())
+}
+
+#[test]
+fn approval_digest_binds_exact_arguments() -> Result<()> {
+    let mut s = memory();
+    let id = s.task_create_payload(
+        "calendar",
+        "Dentist",
+        "api",
+        Some("{\"when\":\"in 1 hour\"}"),
+        1,
+    )?;
+    s.task_update(id, "waiting_approval", None, None, 2)?;
+    assert!(s.task_approve(id, 3)?);
+    let t = s.task(id)?.unwrap();
+    assert!(t.approval_digest.is_some());
+    assert!(s.task_approved_exact(&t));
+    // Changed arguments after approval no longer match the digest.
+    s.0.execute(
+        "update tasks set payload=? where id=?",
+        params!["{\"when\":\"in 2 hours\"}", id],
+    )?;
+    let t = s.task(id)?.unwrap();
+    assert!(!s.task_approved_exact(&t));
     Ok(())
 }

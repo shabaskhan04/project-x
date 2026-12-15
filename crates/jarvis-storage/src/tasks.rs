@@ -31,6 +31,7 @@ pub struct Task {
     pub max_retries: i64,
     pub next_retry_at: Option<i64>,
     pub checkpoint: Option<String>,
+    pub approval_digest: Option<String>,
 }
 
 fn text(s: &str) -> Result<&str> {
@@ -75,11 +76,22 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         max_retries: r.get(14)?,
         next_retry_at: r.get(15)?,
         checkpoint: r.get(16)?,
+        approval_digest: r.get(17)?,
     })
 }
 
 const COLUMNS: &str =
-    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload,priority,depends_on,retries,max_retries,next_retry_at,checkpoint";
+    "id,kind,title,status,channel,result,next_action,approvals,created_at,updated_at,payload,priority,depends_on,retries,max_retries,next_retry_at,checkpoint,approval_digest";
+
+/// A stable digest of the exact arguments the owner approved.
+fn approval_digest(kind: &str, title: &str, payload: Option<&str>) -> String {
+    let mut v = Vec::new();
+    for part in [kind, title, payload.unwrap_or("")] {
+        v.extend_from_slice(part.as_bytes());
+        v.push(0);
+    }
+    hash(&v)
+}
 
 impl Store {
     /// Create a task and its first event in one transaction.
@@ -202,9 +214,10 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let digest = approval_digest(&current.kind, &current.title, current.payload.as_deref());
         tx.execute(
-            "update tasks set status='running',approvals=approvals+1,next_action=null,updated_at=? where id=? and status='waiting_approval'",
-            params![now, id],
+            "update tasks set status='running',approvals=approvals+1,next_action=null,updated_at=?,approval_digest=? where id=? and status='waiting_approval'",
+            params![now, digest, id],
         )?;
         tx.execute(
             "insert into task_events(task_id,ts,status,note) values(?,?,'running','approved')",
@@ -308,6 +321,15 @@ impl Store {
             }
         }
         true
+    }
+
+    /// True when the task has no approval digest, or when its current kind,
+    /// title and payload still match the exact arguments the owner approved.
+    pub fn task_approved_exact(&self, task: &Task) -> bool {
+        match &task.approval_digest {
+            None => true,
+            Some(d) => *d == approval_digest(&task.kind, &task.title, task.payload.as_deref()),
+        }
     }
 
     /// Save a bounded progress checkpoint for a long-running task. Finished

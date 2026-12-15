@@ -128,6 +128,16 @@ pub(crate) fn run(
     ts: i64,
     call: &mut dyn FnMut(&Value, &Store, &Connection) -> Result<Value>,
 ) -> Result<()> {
+    if !db.task_approved_exact(task) {
+        store(db.task_update(
+            task.id,
+            "failed",
+            None,
+            Some("approval arguments changed"),
+            ts,
+        ))?;
+        return Ok(());
+    }
     if task.status == "unknown"
         && !store(db.task_update(task.id, "queued", None, Some("resume after restart"), ts))?
     {

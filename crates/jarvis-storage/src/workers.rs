@@ -125,7 +125,7 @@ impl Store {
         let ids: Vec<i64> = self
             .0
             .prepare(
-                "select id from tasks where kind='coding' and status='queued' order by priority desc, id limit 50",
+                "select id from tasks where kind='coding' and status in ('queued','running') order by priority desc, id limit 50",
             )?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -139,7 +139,7 @@ impl Store {
                 continue;
             }
             if let Some(t) = self.task(id)? {
-                if self.task_dependencies_done(&t) {
+                if self.task_dependencies_done(&t) && self.task_approved_exact(&t) {
                     chosen = Some(t);
                     break;
                 }
@@ -153,7 +153,7 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute(
-            "update tasks set status='running', next_action='leased to worker', updated_at=? where id=? and status='queued'",
+            "update tasks set status='running', next_action='leased to worker', updated_at=? where id=? and status in ('queued','running')",
             params![now, task.id],
         )?;
         if changed != 1 {
