@@ -49,6 +49,22 @@ impl Gateway {
         if sql(self.state.execute("insert into outbox(body,message,due,temporary) select ?,?,?,? where (select count(*) from outbox)<256",params![body,message,due,temp]))?==0{return Err(LIMIT)}
         Ok(())
     }
+    /// Queue an asynchronous task result for the paired owner. No owner means
+    /// no delivery; secrets are refused before the outbox is touched.
+    pub(super) fn notify_owner(&self, body: &str, ts: i64) -> Result<()> {
+        let owner: Option<i64> = sql(self
+            .state
+            .query_row("select owner from bot", [], |r| r.get(0)))?;
+        if owner.is_none()
+            || body.is_empty()
+            || body.len() > 1024
+            || body.chars().any(char::is_control)
+            || store(self.db.contains_secret(body))?
+        {
+            return Ok(());
+        }
+        self.queue(Some(body), None, ts, false)
+    }
     fn claim(&mut self, u: &Value) -> Result<Option<i64>> {
         let Some(id) = u["update_id"]
             .as_i64()

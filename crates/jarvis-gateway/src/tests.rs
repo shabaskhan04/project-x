@@ -2154,3 +2154,287 @@ async fn personal_memory_chat_survives_restart_and_provider_switch() {
     drop(g);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Complete offline acceptance scenario through authenticated gateway routes.
+/// Connectivity is off: no worker can reach the gateway and the reminder sink
+/// is offline. The gateway still keeps the decision, reminder and ten ordered
+/// jobs. After a real restart the owner recalls the decision, the missed
+/// reminder fires locally, task ids and retry settings remain, and the owner
+/// approves the eligible jobs. Connectivity returns through the worker routes;
+/// eligible jobs complete once with fenced results, one result is delivered
+/// through the Telegram code path, duplicate updates are ignored, and the
+/// cancelled job never runs.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn offline_acceptance_scenario_survives_restart_and_recovers() {
+    let _worker_env = WORKER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("jarvis-gw-offline-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let repo_text = repo.to_str().unwrap().to_string();
+    std::env::set_var("JARVIS_WORKER_REPOS", &repo_text);
+    let db = dir.join("jarvis.db");
+    let state = dir.join("state.db");
+    let (p, st) = (
+        db.to_str().unwrap().to_string(),
+        state.to_str().unwrap().to_string(),
+    );
+    let token = {
+        let g = Gateway::open(&p, &st, 30).unwrap();
+        let token = g
+            .lock()
+            .unwrap()
+            .issue("admin,tasks,status,time,memory:read,memory:write,chat,worker")
+            .unwrap()
+            .expose()
+            .to_string();
+        // 1. Disable connectivity: cloud is off, brief paused, open tasks cleared.
+        let (code, out) = request(&g, "POST", "/v1/admin/disable", &token, "{}").await;
+        assert_eq!(code, 200, "{out}");
+        // 2. Save a decision and its reason through normal chat.
+        let (code, out) = request(
+            &g,
+            "POST",
+            "/v1/chat",
+            &token,
+            r#"{"text":"decide database for project-x because it must work offline"}"#,
+        )
+        .await;
+        assert_eq!(code, 200, "{out}");
+        assert_eq!(sse_json(&out)["reply"], "Decision recorded.");
+        // 3. Schedule a reminder.
+        let (code, out) = request(
+            &g,
+            "POST",
+            "/v1/reminders",
+            &token,
+            r#"{"when":"in 10 minutes","text":"follow up with client"}"#,
+        )
+        .await;
+        assert_eq!(code, 200, "{out}");
+        // 4. Queue ten network-dependent coding jobs for a remote worker.
+        let mut ids = Vec::new();
+        for i in 0..10 {
+            let body = json!({
+                "kind": "coding",
+                "title": format!("offline job {i}"),
+                "job": {"repo": repo_text, "task": format!("do offline work {i}")},
+                "max_retries": 2
+            })
+            .to_string();
+            let (code, out) = request(&g, "POST", "/v1/tasks", &token, &body).await;
+            assert_eq!(code, 200, "{out}");
+            let v: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(v["status"], "waiting_approval", "{v}");
+            ids.push(v["id"].as_i64().unwrap());
+        }
+        // 5. Cancel one pending job.
+        let cancelled = ids[2];
+        let (code, out) = request(
+            &g,
+            "POST",
+            &format!("/v1/tasks/{cancelled}/cancel"),
+            &token,
+            "",
+        )
+        .await;
+        assert_eq!(code, 200, "{out}");
+        (token, ids, cancelled)
+    };
+    let (token, ids, cancelled) = token;
+    // 6. Restart the gateway process on the same SQLite files.
+    let g = Gateway::open(&p, &st, 30).unwrap();
+    // 7. Recall the original decision and its source.
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/chat",
+        &token,
+        r#"{"text":"why did I decide database?"}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    let reply = sse_json(&out)["reply"].as_str().unwrap_or("").to_string();
+    assert!(reply.contains("offline"), "{reply}");
+    // 8. Verify reminder recovery: an offline missed reminder fires after restart.
+    struct OfflineSink {
+        online: bool,
+        keys: std::collections::HashSet<String>,
+        events: Vec<String>,
+    }
+    impl jarvis_storage::scheduler::Delivery for OfflineSink {
+        fn online(&self) -> bool {
+            self.online
+        }
+        fn send(&mut self, key: &str, channel: &str, body: &str) -> bool {
+            if self.keys.insert(key.to_string()) {
+                self.events.push(format!("{channel} {body}"));
+            }
+            channel != "telegram" || self.online
+        }
+    }
+    let real_now = system().unix_seconds().unwrap();
+    let mut sink = OfflineSink {
+        online: false,
+        keys: Default::default(),
+        events: Vec::new(),
+    };
+    let missed_clock = jarvis_core::Fake {
+        wall: real_now + 700,
+        ..Default::default()
+    };
+    g.lock()
+        .unwrap()
+        .db
+        .tick(&missed_clock, &mut sink, true, false)
+        .unwrap();
+    assert!(
+        sink.events
+            .iter()
+            .any(|e| e.contains("[missed] follow up with client")),
+        "{:?}",
+        sink.events
+    );
+    assert!(
+        !sink.events.iter().any(|e| e.starts_with("telegram ")),
+        "offline reminder must not try Telegram"
+    );
+    // 9. Verify task ids and retry state after restart.
+    for (i, &id) in ids.iter().enumerate() {
+        let (code, out) = request(&g, "GET", &format!("/v1/tasks/{id}"), &token, "").await;
+        assert_eq!(code, 200, "{out}");
+        let t: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(t["id"], id);
+        assert_eq!(t["title"], format!("offline job {i}"));
+        assert_eq!(t["max_retries"], 2);
+        assert_eq!(t["retries"], 0);
+        assert!(t["next_retry_at"].is_null());
+        if id == cancelled {
+            assert_eq!(t["status"], "cancelled");
+        } else {
+            assert_eq!(t["status"], "waiting_approval");
+        }
+    }
+    // Pair the Telegram owner for asynchronous result delivery.
+    let ts = real_now + 10;
+    let mut bot = FakeBot::default();
+    let pair_code = g.lock().unwrap().pair("451723", ts).unwrap();
+    bot.updates
+        .push_back(update(700, 9, &format!("/pair {}", pair_code.expose())));
+    let bot_clock = jarvis_core::Fake {
+        wall: ts,
+        ..Default::default()
+    };
+    step(&g, &mut bot, &bot_clock).unwrap();
+    step(&g, &mut bot, &bot_clock).unwrap();
+    assert!(bot.sent.iter().any(|m| m["text"] == "Paired."));
+    bot.sent.clear();
+    // 10. Restore connectivity: the remote worker registers over the real route.
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/workers/register",
+        &token,
+        r#"{"name":"laptop"}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    for &id in &ids {
+        if id == cancelled {
+            continue;
+        }
+        let (code, out) = request(&g, "POST", &format!("/v1/tasks/{id}/approve"), &token, "").await;
+        assert_eq!(code, 200, "{out}");
+    }
+    // 11. Complete eligible jobs: lease and fenced complete each approved job.
+    let mut completed = Vec::new();
+    for _ in 0..9 {
+        let (code, out) = request(
+            &g,
+            "POST",
+            "/v1/workers/lease",
+            &token,
+            r#"{"name":"laptop","lease_seconds":60}"#,
+        )
+        .await;
+        assert_eq!(code, 200, "{out}");
+        let lease: Value = serde_json::from_str(&out).unwrap();
+        let task = &lease["task"];
+        assert!(!task.is_null(), "expected a queued job: {lease}");
+        let id = task["id"].as_i64().unwrap();
+        assert_ne!(id, cancelled, "cancelled job was leased");
+        assert!(!completed.contains(&id), "duplicate completion for {id}");
+        let body = json!({
+            "name": "laptop",
+            "task_id": id,
+            "status": "done",
+            "result": format!("result for job {id}"),
+            "attempt_id": lease["attempt_id"],
+            "fence": lease["fence"],
+            "patch": "diff --git a/file b/file\n+ok\n"
+        })
+        .to_string();
+        let (code, out) = request(&g, "POST", "/v1/workers/complete", &token, &body).await;
+        assert_eq!(code, 200, "{out}");
+        completed.push(id);
+    }
+    assert_eq!(completed.len(), 9);
+    let (code, out) = request(
+        &g,
+        "POST",
+        "/v1/workers/lease",
+        &token,
+        r#"{"name":"laptop","lease_seconds":60}"#,
+    )
+    .await;
+    assert_eq!(code, 200, "{out}");
+    assert!(serde_json::from_str::<Value>(&out).unwrap()["task"].is_null());
+    // 12. Deliver one result through the Telegram code path.
+    step(&g, &mut bot, &bot_clock).unwrap();
+    assert!(
+        bot.sent.iter().any(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("Task ") && s.contains("done: result for job"))
+        }),
+        "{:?}",
+        bot.sent
+    );
+    // Drain the remaining queued result notices before the duplicate-update check.
+    for _ in 0..8 {
+        step(&g, &mut bot, &bot_clock).unwrap();
+    }
+    // 13. Duplicate Telegram updates are ignored.
+    bot.sent.clear();
+    bot.updates.extend([
+        update(701, 9, "calculate 9 / 3"),
+        update(701, 9, "calculate 9 / 3"),
+    ]);
+    step(&g, &mut bot, &bot_clock).unwrap();
+    step(&g, &mut bot, &bot_clock).unwrap();
+    let replies: Vec<_> = bot.sent.iter().filter(|m| m["text"] == "3").collect();
+    assert_eq!(replies.len(), 1, "{:?}", bot.sent);
+    // 14. The cancelled job never executed.
+    let (code, out) = request(&g, "GET", &format!("/v1/tasks/{cancelled}"), &token, "").await;
+    assert_eq!(code, 200, "{out}");
+    let c: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(c["status"], "cancelled");
+    let (code, events) = request(
+        &g,
+        "GET",
+        &format!("/v1/tasks/{cancelled}/events"),
+        &token,
+        "",
+    )
+    .await;
+    assert_eq!(code, 200, "{events}");
+    assert!(events.contains("cancelled") && !events.contains("leased to worker"));
+    let (code, patches) = request(&g, "GET", "/v1/patches", &token, "").await;
+    assert_eq!(code, 200);
+    assert!(!patches.contains(&format!("\"task_id\":{cancelled},")));
+    drop(g);
+    std::env::remove_var("JARVIS_WORKER_REPOS");
+    let _ = std::fs::remove_dir_all(&dir);
+}

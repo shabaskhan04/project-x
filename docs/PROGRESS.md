@@ -1,5 +1,43 @@
 # PROGRESS
 
+## Owner Linux alpha pre-test guide · 2026-12-15
+
+Added `docs/OWNER_PRETEST_LINUX.md`. It is one guided alpha test flow on Linux:
+setup, launch with `xcore.sh`, connect through the interactive chat, direct CLI
+and HTTP API, run the offline memory/vault/reminder/task/restart flow, connect
+the dashboard in direct mode, run the Linux coding worker, and optionally pair
+Telegram. It also includes pass/fail checkboxes, a sign-off table, cleanup and
+a report template. Linked from `README.md` and `docs/OWNER_TEST.md`. Host guide
+only; it does not claim any real A10 result.
+
+## Offline acceptance and ARM evidence pass · 2026-12-15
+
+Implemented and verified on host with real gateway routes and temporary SQLite files:
+
+- Added `offline_acceptance_scenario_survives_restart_and_recovers` in
+  `crates/jarvis-gateway/src/tests.rs`. It covers the complete offline
+  sequence: disable connectivity, save a decision and reason, schedule a
+  reminder, queue ten network-dependent coding jobs, cancel one, restart the
+  gateway on the same database, recall the decision and source, recover a
+  missed reminder offline, check task IDs and retry state, restore connectivity
+  through worker registration, approve and complete eligible jobs with fenced
+  lease/completion, deliver one result through Telegram, ignore a duplicate
+  Telegram update, and confirm the cancelled job never leased or produced a
+  patch.
+- Added paired-owner asynchronous result notification on fenced worker
+  completion. Secrets are refused before the Telegram outbox is touched.
+- ARM artifacts were rechecked: NDK r26d and both Rust Android targets are
+  installed; `tools/package.py` produced `dist/jarvis-0.1.0-aarch64.tar.zst`
+  and `dist/jarvis-0.1.0-armv7.tar.zst` with SHA-256 checksums. `file` confirms
+  ELF aarch64 and ELF ARM EABI5. QEMU is not installed here, so no emulator run
+  was performed.
+- Fixed stale ARM evidence lines in `IMPLEMENTATION_MATRIX.md` and
+  `MASTER_CHECKLIST.md`.
+
+Verification: targeted offline test passed; then `scripts/check.sh` and the
+dashboard direct-mode browser test were run. No live service or phone result
+is claimed.
+
 ## Route and canary test review · 2026-12-15
 
 Added five gateway route tests covering providers/routing, Google accounts and
