@@ -61,6 +61,14 @@ function taskAction(path: string): boolean {
   return /^\/v1\/tasks\/\d+\/(cancel|resume|approve|checkpoint)$/.test(path);
 }
 
+function factPath(path: string): boolean {
+  return /^\/v1\/facts\/[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}$/.test(path);
+}
+
+function taskPath(path: string): boolean {
+  return /^\/v1\/tasks\/\d+$/.test(path);
+}
+
 async function isOwner(token: string): Promise<boolean> {
   const url = process.env.SUPABASE_URL;
   const anon = process.env.SUPABASE_ANON_KEY;
@@ -135,7 +143,7 @@ export async function GET(request: Request) {
     return Response.json({ error: "denied" }, { status: 401 });
   }
   const path = new URL(request.url).searchParams.get("path") ?? "";
-  if (!GET_PATHS.has(path)) {
+  if (!GET_PATHS.has(path) && !factPath(path) && !taskPath(path)) {
     return Response.json({ error: "bad request" }, { status: 400 });
   }
   return call(path, "GET");

@@ -243,6 +243,8 @@ impl Local {
             return Err(Busy);
         }
         drop(state);
+        // One shared heavy-process slot across STT, local LLM and embeddings.
+        let _heavy = jarvis_core::heavy::acquire(180).ok_or(Busy)?;
         turn(self, p, threads(&fs), reply)
     }
 }

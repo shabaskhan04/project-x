@@ -345,3 +345,56 @@ impl Audio for Fake {
         Ok(self.samples.clone())
     }
 }
+
+/// Process-wide coordinator for the heavy local workers: speech recognition,
+/// local language-model inference and local embeddings. Only one may run at a
+/// time on the 2 GB phone, and a caller can require a minimum free-memory
+/// margin before it starts.
+pub mod heavy {
+    use std::sync::{Mutex, MutexGuard};
+
+    static HEAVY: Mutex<()> = Mutex::new(());
+
+    pub struct Permit(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+    fn available_kb() -> Option<u64> {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        text.lines()
+            .find_map(|l| l.strip_prefix("MemAvailable:"))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    /// Block until the shared heavy slot is free. Returns `None` if the
+    /// required free memory is not available. Dropping the permit releases it.
+    pub fn acquire(min_mb: u64) -> Option<Permit> {
+        if min_mb > 0 {
+            let kb = available_kb()?;
+            if kb < min_mb.saturating_mul(1024) + 100 * 1024 {
+                return None;
+            }
+        }
+        HEAVY.lock().ok().map(Permit)
+    }
+}
+
+#[cfg(test)]
+mod heavy_tests {
+    #[test]
+    fn heavy_permits_are_serialized() {
+        let first = super::heavy::acquire(0).expect("first permit");
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        let join = std::thread::spawn(move || {
+            let _second = super::heavy::acquire(0).expect("second permit");
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
+        drop(first);
+        join.join().unwrap();
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}

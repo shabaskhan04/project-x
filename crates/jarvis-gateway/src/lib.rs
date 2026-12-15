@@ -4,6 +4,7 @@ mod cli;
 pub mod cloud;
 mod context;
 mod google;
+mod intents;
 mod mcp;
 mod providers;
 mod secrets;
@@ -797,6 +798,7 @@ impl Gateway {
         }
         let state = sql(Connection::open(state))?;
         sql(state.execute_batch(include_str!("state.sql")))?;
+        brief::migrate(&state)?;
         secrets::migrate(&state)?;
         let runtime = providers::Runtime::default();
         runtime.reload(&state)?;
@@ -862,7 +864,7 @@ impl Gateway {
             .optional())?
         .ok_or(AUTH)?;
         let minute = ts / 60;
-        if sql(self.state.execute("update tokens set hits=case when window=?1 then hits+1 else 1 end,window=?1 where hash=?2 and (window!=?1 or hits<60)",params![minute,hash]))?==0{return Err(LIMIT)}
+        if sql(self.state.execute("update tokens set hits=case when window=?1 then hits+1 else 1 end,window=?1 where hash=?2 and (window!=?1 or hits<120)",params![minute,hash]))?==0{return Err(LIMIT)}
         if !scopes.split(',').any(|s| s == scope) {
             return Err(DENY);
         }
@@ -1121,6 +1123,27 @@ impl Gateway {
         }
         Ok(())
     }
+    /// Create and run one scheduled brief when the opt-in schedule is due.
+    pub(crate) fn brief_tick(&mut self, ts: i64) -> Result<bool> {
+        let Some(date) = brief::due(&self.state, ts)? else {
+            return Ok(false);
+        };
+        brief::mark_run(&self.state, &date, "queued")?;
+        let payload = json!({"period":"morning"}).to_string();
+        let id = store(self.db.task_create_payload(
+            "brief",
+            "morning brief",
+            "schedule",
+            Some(&payload),
+            ts,
+        ))?;
+        self.resume_tasks(ts)?;
+        let task = store(self.db.task(id))?;
+        if let Some(task) = task {
+            brief::mark_run(&self.state, &date, &task.status)?;
+        }
+        Ok(true)
+    }
     fn run_brief(&mut self, task: &jarvis_storage::Task, ts: i64) -> Result<()> {
         brief::run(
             &mut self.db,
@@ -1199,6 +1222,11 @@ impl Gateway {
         ts: i64,
         confirmed: bool,
     ) -> Result<(i64, String)> {
+        if kind == "chat" {
+            if let Some(intent) = intents::parse(text, ts)? {
+                return intents::handle(self, intent, text, name, ts);
+            }
+        }
         let id = store(self.db.task_create(kind, text, name, ts))?;
         match self.talk_confirmed(text, channel, confirmed) {
             Ok(reply) => {
@@ -2071,15 +2099,22 @@ impl Gateway {
                     Err(MISS)
                 }
             }
-            ("GET", "/v1/brief") => Ok(json!({"paused":brief::paused(&self.state)?})),
+            ("GET", "/v1/brief") => Ok(json!({
+                "paused":brief::paused(&self.state)?,
+                "schedule":brief::schedule(&self.state)?
+            })),
             ("POST", "/v1/brief") => match field(&v, "action")? {
                 "pause" => {
                     brief::set_paused(&self.state, true)?;
-                    Ok(json!({"paused":true}))
+                    Ok(json!({"paused":true,"schedule":brief::schedule(&self.state)?}))
                 }
                 "resume" => {
                     brief::set_paused(&self.state, false)?;
-                    Ok(json!({"paused":false}))
+                    Ok(json!({"paused":false,"schedule":brief::schedule(&self.state)?}))
+                }
+                "schedule" => {
+                    let s = brief::set_schedule(&self.state, &v)?;
+                    Ok(json!({"paused":brief::paused(&self.state)?,"schedule":s}))
                 }
                 "run" => {
                     let payload = brief::payload_from(&v)?;
