@@ -749,3 +749,10 @@ CI follow-up: Android target job uses the NDK and cargo-ndk so libsqlite3-sys ca
 
 K12 done: GitHub Actions ci run 49523099497 passed (check and android-targets).
 Stage 00 workflow now uses setup-ndk instead of the missing sdkmanager command.
+
+Cancellation follow-up: POST /v1/tasks/{id}/cancel cancels an approved running
+task that is not executing yet at once, so pause and resume still work. A task
+the runner is executing gets cancel_requested and stops at its next checkpoint.
+Added cancel_executing_task_sets_checkpoint_flag; kept the pause/resume flow in
+one_pipeline_and_tasks_survive_restart. ci/locomo.sh now names the jarvis-storage
+package because two binaries are named jarvis.

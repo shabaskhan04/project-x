@@ -482,6 +482,7 @@ pub struct Gateway {
     platform: System,
     brain: Brain<Offline, System, Offline>,
     delay: i64,
+    executing: std::collections::HashSet<i64>,
 }
 impl Gateway {
     pub fn open(path: &str, state: &str, delay: i64) -> Result<Shared> {
@@ -524,6 +525,7 @@ impl Gateway {
             device: Default::default(),
             platform: system(),
             delay,
+            executing: std::collections::HashSet::new(),
         };
         // A restart can interrupt a task between "running" and its result.
         // Recover those rows, then run ready chat tasks in a bounded batch.
@@ -632,6 +634,18 @@ impl Gateway {
     /// Execute one existing task. The caller holds the gateway lock, so a
     /// running row that another thread can see is either an approved task or
     /// work left behind by a dead process (already recovered to `unknown`).
+    /// Stop a task through the owner API. A running row that the runner has
+    /// not picked up yet is cancelled at once, so pause and resume still work.
+    /// A task that is executing gets a cooperative cancel checkpoint.
+    fn request_cancel(&mut self, id: i64, ts: i64) -> Result<bool> {
+        let Some(task) = store(self.db.task(id))? else {
+            return Ok(false);
+        };
+        if task.status == "running" && !self.executing.contains(&id) {
+            return store(self.db.task_cancel(id, ts));
+        }
+        store(self.db.task_request_cancel(id, ts))
+    }
     fn run_task(&mut self, id: i64, ts: i64) -> Result<()> {
         let task = store(self.db.task(id))?.ok_or(MISS)?;
         if task.kind != "chat" {
@@ -668,7 +682,10 @@ impl Gateway {
             return Ok(());
         }
         let channel = self.task_channel(&task.channel);
-        match self.talk(&task.title, channel) {
+        self.executing.insert(id);
+        let reply = self.talk(&task.title, channel);
+        self.executing.remove(&id);
+        match reply {
             Ok(reply) => {
                 if store(self.db.task_cancel_requested(id))? {
                     store(self.db.task_update(
@@ -1393,7 +1410,7 @@ impl Gateway {
                         if store(self.db.task(id))?.is_none() {
                             return Err(MISS);
                         }
-                        if store(self.db.task_request_cancel(id, ts))? {
+                        if self.request_cancel(id, ts)? {
                             Ok(done)
                         } else {
                             Err(CONFLICT)

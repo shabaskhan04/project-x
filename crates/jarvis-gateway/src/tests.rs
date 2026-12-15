@@ -850,13 +850,13 @@ async fn one_pipeline_and_tasks_survive_restart() {
         200
     );
     let (_, one) = request(&g, "GET", "/v1/tasks/2", &token, "").await;
-    assert!(one.contains("\"cancel_requested\":true"));
-    // A running task stops at the next checkpoint; resume waits for that.
+    assert!(one.contains("\"status\":\"cancelled\""));
+    // An approved task that is not executing yet still resumes after cancel.
     assert_eq!(
         request(&g, "POST", "/v1/tasks/2/resume", &token, "")
             .await
             .0,
-        409
+        200
     );
     // A late result cannot reopen a finished task.
     assert_eq!(
@@ -963,6 +963,43 @@ fn gateway_complexity_routing_queues_only_complex_unknowns() {
         .unwrap();
     assert_eq!(reply, "Could you clarify?");
     assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn cancel_executing_task_sets_checkpoint_flag() {
+    let g = setup();
+    let token = g
+        .lock()
+        .unwrap()
+        .issue("tasks")
+        .unwrap()
+        .expose()
+        .to_string();
+    let id = {
+        let mut gate = g.lock().unwrap();
+        let id = gate
+            .db
+            .task_create("chat", "calculate 6 / 2", "api", 1)
+            .unwrap();
+        assert!(gate.db.task_update(id, "running", None, None, 2).unwrap());
+        gate.executing.insert(id);
+        id
+    };
+    assert_eq!(
+        request(&g, "POST", &format!("/v1/tasks/{id}/cancel"), &token, "")
+            .await
+            .0,
+        200
+    );
+    let task = g.lock().unwrap().db.task(id).unwrap().unwrap();
+    assert_eq!(task.status, "running");
+    assert!(task.cancel_requested);
+    g.lock().unwrap().executing.remove(&id);
+    assert_eq!(g.lock().unwrap().resume_tasks(4).unwrap(), 1);
+    assert_eq!(
+        g.lock().unwrap().db.task(id).unwrap().unwrap().status,
+        "cancelled"
+    );
 }
 
 #[test]

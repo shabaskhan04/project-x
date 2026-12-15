@@ -7,4 +7,4 @@ if [ ! -f "$file" ]; then
     mv "$file.tmp" "$file"
 fi
 echo "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4  $file" | sha256sum -c -
-cargo run --release --bin jarvis -- eval locomo < "$file"
+cargo run --release -p jarvis-storage --bin jarvis -- eval locomo < "$file"
