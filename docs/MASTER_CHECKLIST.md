@@ -166,11 +166,10 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K9 | Backup and restore procedure | Done (host) | crates/jarvis-gateway/src/backup.rs | - |
 | K10 | Upgrade and rollback procedure | Done (host) | docs/OPERATIONS.md | - |
 | K11 | Uninstaller preserving personal data | Done (host) | release/uninstall | stage-16 |
-| K12 | CI verification for supported targets | Partial | .github/workflows/ci.yml (cargo-deny install, host check plus aarch64/armv7 Android target checks) | workflow updated; awaiting a green CI run |
+| K12 | CI verification for supported targets | Done (host) | .github/workflows/ci.yml (cargo-deny install, host check plus NDK/cargo-ndk checks for aarch64 and armv7 Android) | GitHub Actions ci run 49523099497 success |
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
 
 ## Unblocked next actions
-1. Check K12 after a CI run: the workflow installs cargo-deny and checks Android targets. Mark it done only after a green run.
-2. Run the physical A10 device checklist, including reminder delivery and wake behaviour (I9) and audio interruption (E4).
-3. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase). Do not claim A10 results from host or QEMU evidence.
-4. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` and `cd dashboard && npm run build`.
+1. Run the physical A10 device checklist, including reminder delivery and wake behaviour (I9) and audio interruption (E4).
+2. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase). Do not claim A10 results from host or QEMU evidence.
+3. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` and `cd dashboard && npm run build`.
