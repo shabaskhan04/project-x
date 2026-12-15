@@ -31,6 +31,19 @@ use rusqlite::{
 };
 use sha2::{Digest, Sha256};
 
+/// Where a live fact came from: when it was learned, when it happened, and the
+/// original message or chunk that stated it.
+pub struct FactProvenance {
+    pub subject: String,
+    pub key: String,
+    pub value: String,
+    pub learned_at: i64,
+    pub event_time: Option<i64>,
+    pub source_msg: Option<i64>,
+    pub source_chunk: Option<i64>,
+    pub source_text: Option<String>,
+}
+
 mod archive;
 mod bundle;
 mod decisions;
@@ -350,6 +363,79 @@ impl Store {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+    pub fn latest_message_id(&self) -> Result<Option<i64>> {
+        Ok(self
+            .0
+            .query_row("select max(id) from messages where role='user'", [], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .optional()?
+            .flatten())
+    }
+    /// Attach source and event time to the live fact for this subject and key.
+    pub fn fact_source_set(
+        &self,
+        subject: &str,
+        key: &str,
+        source_msg: Option<i64>,
+        source_chunk: Option<i64>,
+        event_time: Option<i64>,
+    ) -> Result<()> {
+        let subject = self.canonical("subject", subject)?;
+        let key = self.canonical("key", key)?;
+        let changed = self.0.execute(
+            "update facts set source_msg=coalesce(?1,source_msg), source_chunk=coalesce(?2,source_chunk), event_time=coalesce(?3,event_time) where subject=?4 and key=?5 and deleted=0 and superseded_by is null",
+            params![source_msg, source_chunk, event_time, subject, key],
+        )?;
+        if changed != 1 {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+    /// Return the live fact with its source statement, timestamps and links.
+    pub fn fact_provenance(&self, subject: &str, key: &str) -> Result<Option<FactProvenance>> {
+        let subject = self.canonical("subject", subject)?;
+        let key = self.canonical("key", key)?;
+        Ok(self
+            .0
+            .query_row(
+                "select f.subject,f.key,f.value,f.learned_at,f.event_time,f.source_msg,f.source_chunk,coalesce(m.text,c.text) from facts f left join messages m on m.id=f.source_msg left join chunks c on c.id=f.source_chunk where f.subject=?1 and f.key=?2 and f.deleted=0 and f.superseded_by is null",
+                params![subject, key],
+                |r| {
+                    Ok(FactProvenance {
+                        subject: r.get(0)?,
+                        key: r.get(1)?,
+                        value: r.get(2)?,
+                        learned_at: r.get(3)?,
+                        event_time: r.get(4)?,
+                        source_msg: r.get(5)?,
+                        source_chunk: r.get(6)?,
+                        source_text: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+    /// Apply an explicit owner correction. The old value stays in history, the
+    /// new live fact keeps the correction source, and open conflicts are closed.
+    pub fn correct_fact(
+        &mut self,
+        subject: &str,
+        key: &str,
+        value: &str,
+        source_msg: Option<i64>,
+        now: i64,
+    ) -> Result<()> {
+        let subject = self.canonical("subject", subject)?;
+        let key = self.canonical("key", key)?;
+        self.fact(&subject, &key, value, now, 1.0)?;
+        self.fact_source_set(&subject, &key, source_msg, None, None)?;
+        self.0.execute(
+            "update fact_conflicts set status='resolved',resolved_choice='new',resolved_at=? where subject=? and key=? and status='open'",
+            params![now, subject, key],
+        )?;
         Ok(())
     }
     pub fn history(&self, subject: &str, key: &str) -> Result<Vec<String>> {

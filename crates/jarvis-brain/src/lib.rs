@@ -48,6 +48,7 @@ pub struct Brain<M, C, E> {
     embed: E,
     zone: String,
     cloud: bool,
+    route_complexity: Option<usize>,
     history: VecDeque<(String, String)>,
     pub tape: Tape,
 }
@@ -60,9 +61,19 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             embed,
             zone: zone.into(),
             cloud: false,
+            route_complexity: None,
             history: VecDeque::new(),
             tape: Tape::Off,
         }
+    }
+    /// Route only inputs with at least this many words to cloud synthesis
+    /// when cloud is on and online. None keeps the provider default.
+    pub fn set_route_complexity(&mut self, words: Option<usize>) {
+        self.route_complexity = words.filter(|n| (1..=64).contains(n));
+    }
+    fn complex(&self, s: &str) -> bool {
+        self.route_complexity
+            .is_some_and(|n| s.split_whitespace().count() >= n)
     }
     pub fn handle(&mut self, input: &str, mut ctx: Context) -> Result<Reply> {
         if input.len() > 1024 || input.trim().is_empty() || input.chars().any(char::is_control) {
@@ -78,7 +89,28 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             Channel::Api => "api",
             Channel::Mcp => "mcp",
         };
-        self.db.message(now, channel, "user", Message::Sensitive)?;
+        let original = {
+            let lower = s.to_ascii_lowercase();
+            !self.db.contains_secret(s)?
+                && (lower.starts_with("remember ")
+                    || lower.starts_with("decide ")
+                    || lower.starts_with("i decided ")
+                    || lower.starts_with("i decide ")
+                    || lower.starts_with("correct my ")
+                    || lower.starts_with("fix my ")
+                    || lower.starts_with("save note ")
+                    || rules::rule(s).is_none() && Extractor::detect(s, now).is_some())
+        };
+        self.db.message(
+            now,
+            channel,
+            "user",
+            if original {
+                Message::Plain(s)
+            } else {
+                Message::Sensitive
+            },
+        )?;
         let reply = match self.process(s, &mut ctx) {
             Err(Error::Invalid | Error::TooLarge) => fixed("invalid"),
             other => other?,
@@ -211,6 +243,67 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             }
             return Ok(fixed("invalid"));
         }
+        if lower.starts_with("correct my ") || lower.starts_with("fix my ") {
+            let rest = if lower.starts_with("correct my ") {
+                &s["correct my ".len()..]
+            } else {
+                &s["fix my ".len()..]
+            };
+            let (key, value) = match rest.to_ascii_lowercase().find(" to ") {
+                Some(i) => (
+                    rest[..i].trim(),
+                    rest[i + " to ".len()..].trim().trim_end_matches('.'),
+                ),
+                None => ("", ""),
+            };
+            if key.is_empty()
+                || key.len() > 64
+                || value.is_empty()
+                || value.len() > 80
+                || value.chars().any(char::is_control)
+                || self.db.contains_secret(value)?
+            {
+                return Ok(fixed("invalid"));
+            }
+            let source = self.db.latest_message_id()?;
+            self.db.correct_fact("user", key, value, source, c.now)?;
+            return Ok(Reply::Text(string("corrected").into()));
+        }
+        if lower.starts_with("where did you learn my ") || lower.starts_with("source of my ") {
+            let prefix = if lower.starts_with("where did you learn my ") {
+                "where did you learn my ".len()
+            } else {
+                "source of my ".len()
+            };
+            let raw_key = lower[prefix..].trim().trim_end_matches('?').trim();
+            let key = match raw_key {
+                "dob" => "birthday",
+                "live" => "city",
+                k => k,
+            };
+            return Ok(match self.db.fact_provenance("user", key)? {
+                Some(p) => {
+                    let date = jiff::Timestamp::from_second(p.learned_at)
+                        .ok()
+                        .map(|t| t.to_zoned(jiff::tz::TimeZone::UTC).date().to_string())
+                        .unwrap_or_else(|| p.learned_at.to_string());
+                    let mut out = format!("I learned user {} = {} on {}.", p.key, p.value, date);
+                    if let Some(event) = p.event_time {
+                        if let Ok(t) = jiff::Timestamp::from_second(event) {
+                            out.push_str(&format!(
+                                " Event date: {}.",
+                                t.to_zoned(jiff::tz::TimeZone::UTC).date()
+                            ));
+                        }
+                    }
+                    if let Some(src) = p.source_text.filter(|s| s != "[redacted]") {
+                        out.push_str(&format!(" Source: {src}"));
+                    }
+                    Reply::Text(out)
+                }
+                None => fixed("missing"),
+            });
+        }
         if lower.starts_with("why did i decide ") || lower.starts_with("why did you decide ") {
             let prefix_len = if lower.starts_with("why did i decide ") {
                 "why did i decide ".len()
@@ -229,7 +322,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             return Ok(fixed("missing"));
         }
 
-        if let Some(ex) = Extractor::detect(s) {
+        if let Some(ex) = Extractor::detect(s, c.now) {
             return self.save_fact(s, ex, c.now);
         }
         let lower = s.to_ascii_lowercase();
@@ -307,6 +400,9 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             return Ok(fixed("invalid"));
         }
         self.db.fact("user", ex.key, ex.value, now, 1.)?;
+        let source = self.db.latest_message_id()?;
+        self.db
+            .fact_source_set("user", ex.key, source, None, ex.event_time)?;
         // If the new fact conflicts with an earlier statement, ask for
         // clarification instead of silently replacing it.
         let conflicts = self
@@ -369,7 +465,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 if self.db.analyze(text, c)?.wants_secret {
                     return Ok(fixed("missing"));
                 }
-                if let Some(ex) = Extractor::detect(text) {
+                if let Some(ex) = Extractor::detect(text, c.now) {
                     return self.save_fact(text, ex, c.now);
                 }
                 self.db.chunk(text, c.now)?;
@@ -458,8 +554,12 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             || lower.starts_with("summarise ")
             || lower.starts_with("summarize ")
         {
-            if let Some(out) = self.generate(Task::Chat, json!({"request":s,"turns":self.history}))
-            {
+            let task = if self.route_complexity.is_some() && self.cloud && self.complex(s) {
+                Task::Cloud
+            } else {
+                Task::Chat
+            };
+            if let Some(out) = self.generate(task, json!({"request":s,"turns":self.history})) {
                 let p = &out.log_probs;
                 if !p.is_empty()
                     && p.iter().all(|x| x.is_finite() && *x <= 0.)
@@ -500,7 +600,10 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 let Some(best) = hits.first() else {
                     return Ok(fixed("missing"));
                 };
-                let cloud = self.cloud && ctx.online && ctx.synthesis;
+                let cloud = self.cloud
+                    && ctx.online
+                    && ctx.synthesis
+                    && (self.route_complexity.is_none() || self.complex(q));
                 let prepare = |s: &str| {
                     if cloud {
                         redact(s, &c.known_people)

@@ -500,13 +500,17 @@ impl Gateway {
             .and_then(|v| v.parse().ok())
             .unwrap_or(500);
         let _ = db.task_prune(system().unix_seconds().unwrap_or(0), keep, max);
-        let brain = Brain::new(
+        let mut brain = Brain::new(
             store(Store::open(path))?,
             Offline,
             system(),
             Offline,
             zone().iana_name().unwrap_or("UTC"),
         );
+        let complexity = std::env::var("JARVIS_ROUTE_COMPLEXITY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok());
+        brain.set_route_complexity(complexity);
         if state != ":memory:" {
             system().private_file(state)?;
         }
@@ -1402,8 +1406,11 @@ impl Gateway {
                         .state
                         .query_row("select alert from bot", [], |r| r.get(0)))?;
                 let doctor = local && path == "/v1/doctor";
+                let provider_health = store(self.db.provider_health())?.map(|h| {
+                    json!({"provider":h.provider,"state":h.state,"reason":h.reason,"updated_at":h.updated_at,"retry_at":h.retry_at,"quota_hits":h.quota_hits})
+                });
                 Ok(
-                    json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"status":"ready","pin_alert":alert,"models":"offline","zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk."}),
+                    json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"provider_health":provider_health,"status":"ready","pin_alert":alert,"models":"offline","zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk."}),
                 )
             }
             ("GET", "/v1/jobs") => list(Listing::Jobs),

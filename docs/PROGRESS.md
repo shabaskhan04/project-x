@@ -657,3 +657,30 @@ Implemented:
 Host checks: cargo fmt, clippy and cargo test --workspace all pass (0 failures).
 
 Not verified: a real OAuth provider and real Gmail/Drive/Tasks/Notion servers.
+
+## Core memory, time, provider health and complexity routing · 2026-12-15
+
+Implemented:
+- A2 memory provenance and corrections. Safe user statements (facts, notes,
+  decisions, corrections) are stored as original messages. Facts link to the
+  source message, and `fact_provenance` returns value, learned time, event
+  time, source text and links. `correct my <key> to <value>` applies an owner
+  correction, closes open conflicts and keeps the old value in history.
+  `where did you learn my <key>` returns the stored source.
+- A4 temporal understanding. Fact statements accept trailing yesterday, today,
+  last week, next week or `on YYYY-MM-DD` and store `event_time`. Retrieval
+  understands last week, this week and next week date ranges.
+- B7 provider health and quota. The cloud worker records ok, quota, budget,
+  degraded and error states in the database. Rate limits requeue the job and
+  cool down for 300 seconds. `GET /v1/status` exposes `provider_health`.
+- B8 configurable routing by complexity. `JARVIS_ROUTE_COMPLEXITY` sets a word
+  threshold. When set, inputs at or above it may use cloud synthesis; shorter
+  inputs stay local. Unset keeps the previous behaviour.
+
+New tests: provenance_correction_and_temporal, complexity_routing,
+relative_week_ranges, quota state checks in breaker_and_cap.
+
+Full checks: cargo fmt --all, clippy with -D warnings, and cargo test
+--workspace --locked --offline all pass (0 failures).
+
+Not verified on a live provider or the A10 device.

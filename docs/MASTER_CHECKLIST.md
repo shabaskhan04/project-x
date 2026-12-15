@@ -7,9 +7,9 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | # | Requirement | Status | Files | Tests |
 |---|---|---|---|---|
 | A1 | Unified reasoning pipeline (rules, memory, local, cloud) | Done (host) | crates/jarvis-brain/src/lib.rs, crates/jarvis-gateway/src/context.rs | brain tests, context_packet_and_brief_routes |
-| A2 | Canonical personal memory (original statements, timestamps, sources, corrections) | Partial | crates/jarvis-storage/src/lib.rs (messages, chunks, facts with source_chunk/source_msg), crates/jarvis-storage/src/decisions.rs | sequences, migration tests |
+| A2 | Canonical personal memory (original statements, timestamps, sources, corrections) | Done (host) | crates/jarvis-storage/src/lib.rs (FactProvenance, fact_source_set, fact_provenance, correct_fact), crates/jarvis-brain/src/lib.rs (safe original statements, "correct my ... to ...", provenance query) | provenance_correction_and_temporal |
 | A3 | Decision memory (what decided and why) | Done (host) | crates/jarvis-storage/src/decisions.rs, crates/jarvis-brain/src/lib.rs, crates/jarvis-gateway/src/lib.rs | cargo test workspace (0 failures) |
-| A4 | Temporal understanding (past/current/future) | Partial | crates/jarvis-storage/src/time.rs, crates/jarvis-storage/src/lib.rs (event_time on facts) | stage-03 tests |
+| A4 | Temporal understanding (past/current/future) | Done (host) | crates/jarvis-brain/src/rules.rs (event_time from yesterday/today/last week/next week/on YYYY-MM-DD), crates/jarvis-storage/src/retrieval/mod.rs (last/this/next week ranges) | provenance_correction_and_temporal, relative_week_ranges |
 | A5 | Context selection (permission-approved memories before reasoning) | Done (host) | crates/jarvis-gateway/src/context.rs | context_packet_and_brief_routes |
 | A6 | Model independence (switching providers preserves memory/tasks/permissions) | Done (host) | crates/jarvis-gateway/src/context.rs (provider-scoped packet), providers.md | context packet test |
 | A7 | Semantic search (local + optional cloud embeddings, model-specific indexes) | Done (host) | crates/jarvis-storage/src/retrieval/ | stage-02 tests |
@@ -25,8 +25,8 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | B4 | xAI Grok | Done (host) | crates/jarvis-gateway/src/cloud/http.rs | fake HTTPS tests |
 | B5 | Cerebras | Done (host) | crates/jarvis-gateway/src/cloud/http.rs | fake HTTPS tests |
 | B6 | Local llama.cpp fallback | Done (host) | crates/jarvis-gateway/src/cloud/ | host checks |
-| B7 | Automatic quota detection and provider health monitoring | Partial | crates/jarvis-gateway/src/cloud/runtime.rs | host checks |
-| B8 | Configurable routing by task complexity | Partial | crates/jarvis-brain/src/lib.rs | - |
+| B7 | Automatic quota detection and provider health monitoring | Done (host) | crates/jarvis-gateway/src/cloud/mod.rs (quota, budget, degraded, error, ok; requeue with 300s cooldown), crates/jarvis-storage/src/cloud.rs (record_provider_health, provider_health), GET /v1/status provider_health | breaker_and_cap (quota state) |
+| B8 | Configurable routing by task complexity | Done (host) | crates/jarvis-brain/src/lib.rs (set_route_complexity, JARVIS_ROUTE_COMPLEXITY word threshold) | complexity_routing |
 | B9 | Strict free-only mode with hard spending restrictions | Done (host) | crates/jarvis-gateway/src/cloud/ | budget tests |
 | B10 | Explicit waiting states when no eligible provider | Done (host) | crates/jarvis-gateway/src/cloud/ | host checks |
 
@@ -170,9 +170,8 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | K13 | Device acceptance checklist | Done (host) | docs/device-checklist.md | - |
 
 ## Unblocked next actions
-1. Finish the partial core items: personal memory provenance (A2), temporal understanding (A4), provider quota and health checks (B7), and routing by task complexity (B8).
-2. Extend the dashboard: home, chat and memory pages, settings direct mode and relay mode (G1-G3, G12, G13).
-3. Add cancellation during execution (D6) and interruptible speech (E4). Also finish the partial C2 GitHub write paths and C9 server-initiated approvals.
-4. Complete the partial operations items: battery and thermal scheduling (I8), wake-capable notifications (I9), first-run onboarding (K6) and CI checks for all targets (K12, workflow added but not run in CI).
-5. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase) and the physical A10 device checklist. Do not claim A10 results from host or QEMU evidence.
-6. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` and `cargo test --workspace --locked --offline`.
+1. Extend the dashboard: home, chat and memory pages, settings direct mode and relay mode (G1-G3, G12, G13).
+2. Add cancellation during execution (D6) and interruptible speech (E4). Also finish the partial C2 GitHub write paths and C9 server-initiated approvals.
+3. Complete the partial operations items: battery and thermal scheduling (I8), wake-capable notifications (I9), first-run onboarding (K6) and CI checks for all targets (K12, workflow added but not run in CI).
+4. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase) and the physical A10 device checklist. Do not claim A10 results from host or QEMU evidence.
+5. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` and `cargo test --workspace --locked --offline`.

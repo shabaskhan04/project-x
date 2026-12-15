@@ -96,6 +96,7 @@ fn worker(http: Http) -> Worker<Http> {
     Worker::new(
         http,
         Config {
+            provider: "test".into(),
             policy: Policy::Always,
             private: vec!["privateword".into()],
             daily_tokens: 100000,
@@ -165,6 +166,10 @@ fn breaker_and_cap() {
     w.tick(&db, &c, &online()).unwrap();
     assert_eq!(c.0.borrow().len(), 2);
     assert!(w.blocked_until > c.elapsed_ms());
+    let health = db.provider_health().unwrap().unwrap();
+    assert_eq!(health.state, "quota");
+    assert_eq!(health.quota_hits, 1);
+    assert!(health.retry_at.is_some());
     t.join().unwrap();
     assert!(!db.reserve_cloud(0, 1, 1, 100000, 30).unwrap());
     assert!(!db.reserve_cloud(1, 2, 1, 1, 30).unwrap());

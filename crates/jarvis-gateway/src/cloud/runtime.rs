@@ -107,6 +107,7 @@ pub(crate) fn start() -> crate::Result<()> {
     let mut worker = Worker::new(
         http,
         Config {
+            provider: optional("PROFILE").unwrap_or_else(|| "custom".into()),
             policy,
             private,
             daily_tokens: number("TOKENS")?,

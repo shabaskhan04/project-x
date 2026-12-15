@@ -6,7 +6,74 @@ pub struct CloudJob {
     pub payload: String,
 }
 
+pub struct ProviderHealth {
+    pub provider: String,
+    pub state: String,
+    pub reason: String,
+    pub updated_at: i64,
+    pub retry_at: Option<i64>,
+    pub quota_hits: i64,
+}
+
 impl Store {
+    /// Last recorded provider health and quota state, if a cloud worker has run.
+    pub fn provider_health(&self) -> Result<Option<ProviderHealth>> {
+        let raw: Option<String> = self
+            .0
+            .query_row("select v from meta where k='provider_health'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let v: serde_json::Value = serde_json::from_str(&raw).map_err(|_| Error::Invalid)?;
+        Ok(Some(ProviderHealth {
+            provider: v["provider"].as_str().unwrap_or("cloud").into(),
+            state: v["state"].as_str().unwrap_or("unknown").into(),
+            reason: v["reason"].as_str().unwrap_or("").into(),
+            updated_at: v["updated_at"].as_i64().unwrap_or(0),
+            retry_at: v["retry_at"].as_i64(),
+            quota_hits: v["quota_hits"].as_i64().unwrap_or(0),
+        }))
+    }
+    /// Persist a provider health or quota change. A quota hit increments the count.
+    pub fn record_provider_health(
+        &self,
+        provider: &str,
+        state: &str,
+        reason: &str,
+        now: i64,
+        retry_at: Option<i64>,
+        quota_hit: bool,
+    ) -> Result<()> {
+        if provider.is_empty()
+            || provider.len() > 64
+            || !provider
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+            || !matches!(state, "ok" | "error" | "degraded" | "quota" | "budget")
+        {
+            return Err(Error::Invalid);
+        }
+        let hits = self
+            .provider_health()?
+            .map_or(0, |h| h.quota_hits)
+            .saturating_add(i64::from(quota_hit));
+        let value = serde_json::json!({
+            "provider": provider,
+            "state": state,
+            "reason": reason.chars().take(120).collect::<String>(),
+            "updated_at": now,
+            "retry_at": retry_at,
+            "quota_hits": hits,
+        });
+        self.0.execute(
+            "insert into meta(k,v) values('provider_health',?) on conflict(k) do update set v=excluded.v",
+            [value.to_string()],
+        )?;
+        Ok(())
+    }
     pub fn cloud_control(&self) -> Result<(bool, Option<i64>)> {
         Ok(self
             .0
