@@ -229,7 +229,7 @@ Use stable Rust, Cargo and a C toolchain. No phone and no model weights are
 needed for this check.
 
 ```bash
-. "$HOME/.cargo/env"
+command -v cargo >/dev/null || . "$HOME/.cargo/env"
 cargo build --locked -p jarvis-gateway --bin jarvis
 
 bin="$PWD/target/debug/jarvis"

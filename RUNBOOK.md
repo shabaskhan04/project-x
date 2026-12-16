@@ -16,7 +16,7 @@ Windows only: open PowerShell as admin, run `wsl --install -d Ubuntu`, reboot, t
 unzip jarvis-build-kit.zip -d jarvis-core && cd jarvis-core
 bash scripts/setup-linux.sh        # Debian/Ubuntu/WSL2. On Omarchy/Arch use: bash scripts/setup-arch.sh
                                    # (installs system packages, Rust, Android targets, cargo tools)
-bash scripts/setup-ndk.sh          # downloads the Android NDK, prints two lines to add to ~/.bashrc
+bash scripts/setup-ndk.sh          # downloads the Android NDK and saves its exports in ~/.bashrc
 source ~/.bashrc
 rustc --version && cargo ndk --version && echo $ANDROID_NDK_HOME
 ```

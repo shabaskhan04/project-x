@@ -70,7 +70,8 @@ The script installs the system tools (compiler, CMake, Git, curl, zstd, jq,
 Python 3, sqlite3, shellcheck, QEMU user mode), Rust stable with the `clippy`
 and `rustfmt` components, the two Android Rust targets, and `cargo-ndk`,
 `cargo-deny` and `cargo-audit`. It warns if Node 20+ or Docker is missing; it
-does not install those for you.
+does not install those for you. On Omarchy it installs missing packages only
+and skips the direct `pacman -Syu` upgrade, which Omarchy blocks.
 
 Only needed for the A10 packages, run this once too:
 
@@ -81,11 +82,15 @@ bash scripts/setup-ndk.sh
 The NDK goes to `~/android-ndk/android-ndk-r26d`. If you keep it elsewhere, set
 `ANDROID_NDK_HOME` when you build.
 
-Open a new shell, or load Rust in the current one:
+Open a new shell, or load Rust in the current one if `cargo` is not already on
+`PATH`:
 
 ```bash
-. "$HOME/.cargo/env"
+command -v cargo >/dev/null || . "$HOME/.cargo/env"
 ```
+
+`setup-ndk.sh` saves `ANDROID_NDK_HOME` and `ANDROID_NDK_ROOT` in `~/.bashrc`.
+Open a new shell, or run the export lines it prints, before building packages.
 
 For the voice tests, install `ffmpeg` with `libopus`. Without it, the opus test
 skips and says why.

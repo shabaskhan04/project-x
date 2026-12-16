@@ -407,31 +407,54 @@ pub async fn run(args: &[&str]) -> Result<()> {
     println!();
     Ok(())
 }
+fn start_failed(step: &str, code: Code) -> Code {
+    eprintln!("jarvis: start failed: {step}");
+    code
+}
+
 async fn serve() -> Result<()> {
     let lock = std::fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open("daemon.lock")
-        .map_err(|_| DOWN)?;
-    lock.try_lock().map_err(|_| DOWN)?;
+        .map_err(|_| start_failed("open daemon.lock", DOWN))?;
+    lock.try_lock().map_err(|_| {
+        start_failed(
+            "lock daemon.lock (is another gateway already running?)",
+            DOWN,
+        )
+    })?;
     if std::fs::symlink_metadata(SOCKET).is_ok_and(|m| m.file_type().is_socket()) {
-        std::fs::remove_file(SOCKET).map_err(|_| DOWN)?;
+        std::fs::remove_file(SOCKET)
+            .map_err(|_| start_failed("remove the old socket jarvis.sock", DOWN))?;
     }
-    let unix = UnixListener::bind(SOCKET).map_err(|_| DOWN)?;
-    std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o600)).map_err(|_| DOWN)?;
+    let unix = UnixListener::bind(SOCKET)
+        .map_err(|_| start_failed("bind the local socket jarvis.sock", DOWN))?;
+    std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| start_failed("set permissions on jarvis.sock", DOWN))?;
     let port = std::env::var("JARVIS_PORT")
         .unwrap_or_else(|_| "8765".into())
         .parse::<u16>()
-        .map_err(|_| BAD)?;
+        .map_err(|_| start_failed("parse JARVIS_PORT", BAD))?;
     let tcp = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         .await
-        .map_err(|_| DOWN)?;
+        .map_err(|_| {
+            start_failed(
+                &format!("bind HTTP port 127.0.0.1:{port} (is another service using it?)"),
+                DOWN,
+            )
+        })?;
     let delay = std::env::var("JARVIS_DELETE_SECONDS")
         .unwrap_or_else(|_| "60".into())
         .parse()
-        .map_err(|_| BAD)?;
-    let gate = Gateway::open("jarvis.db", "gateway.db", delay)?;
+        .map_err(|_| start_failed("parse JARVIS_DELETE_SECONDS", BAD))?;
+    let gate = Gateway::open("jarvis.db", "gateway.db", delay).map_err(|code| {
+        start_failed(
+            "open the database files (check free disk space and directory permissions)",
+            code,
+        )
+    })?;
     let loop_gate = gate.clone();
     std::thread::Builder::new()
         .name("tasks".into())
@@ -450,7 +473,7 @@ async fn serve() -> Result<()> {
                 eprintln!("Brief schedule unavailable")
             }
         })
-        .map_err(|_| DOWN)?;
+        .map_err(|_| start_failed("start the task and brief loop", DOWN))?;
     let index_gate = gate.clone();
     std::thread::Builder::new()
         .name("indexing".into())
@@ -466,7 +489,7 @@ async fn serve() -> Result<()> {
                 eprintln!("Indexing loop unavailable")
             }
         })
-        .map_err(|_| DOWN)?;
+        .map_err(|_| start_failed("start the indexing loop", DOWN))?;
     let reminder_gate = gate.clone();
     std::thread::Builder::new()
         .name("reminders".into())
@@ -481,7 +504,7 @@ async fn serve() -> Result<()> {
                 eprintln!("Reminder loop unavailable")
             }
         })
-        .map_err(|_| DOWN)?;
+        .map_err(|_| start_failed("start the reminder loop", DOWN))?;
     if std::env::var("SUPABASE_URL").is_ok_and(|v| !v.is_empty()) {
         let interval = std::env::var("JARVIS_SYNC_INTERVAL")
             .ok()
@@ -496,9 +519,9 @@ async fn serve() -> Result<()> {
                     super::start_sync(ts);
                 }
             })
-            .map_err(|_| DOWN)?;
+            .map_err(|_| start_failed("start the sync loop", DOWN))?;
     }
-    super::cloud::start()?;
+    super::cloud::start().map_err(|code| start_failed("start the cloud worker", code))?;
     super::voice::start(gate.clone());
     if let Ok(token) = std::env::var("JARVIS_BOT_TOKEN") {
         let g = gate.clone();
@@ -508,11 +531,14 @@ async fn serve() -> Result<()> {
                     eprintln!("Telegram unavailable")
                 }
             })
-            .map_err(|_| DOWN)?;
+            .map_err(|_| start_failed("start the Telegram loop", DOWN))?;
     }
     let lan = std::env::var("JARVIS_LAN")
         .ok()
-        .map(|ip| ip.parse::<std::net::Ipv4Addr>().map_err(|_| BAD))
+        .map(|ip| {
+            ip.parse::<std::net::Ipv4Addr>()
+                .map_err(|_| start_failed("parse JARVIS_LAN", BAD))
+        })
         .transpose()?;
     let external = gate.clone();
     let serve_lan = async move {
@@ -531,7 +557,7 @@ async fn serve() -> Result<()> {
         axum::serve(unix, router(gate.clone(), true)).into_future(),
         axum::serve(tcp, router(gate, false)).into_future()
     )
-    .map_err(|_| DOWN)?;
+    .map_err(|_| start_failed("run the local socket and HTTP servers", DOWN))?;
     Ok(())
 }
 use std::future::IntoFuture;

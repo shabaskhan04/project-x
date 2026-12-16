@@ -33,11 +33,14 @@ Legend: `[ ]` not run, `[x]` passed, `[!]` failed or blocked. Write the evidence
 
 ```bash
 bash scripts/setup-linux.sh
+command -v cargo >/dev/null || . "$HOME/.cargo/env"
 bash scripts/setup-ndk.sh
-. "$HOME/.cargo/env"
 ```
 
-Expected: `rustc --version`, `cargo --version`, `cargo ndk --version` and `echo "$ANDROID_NDK_HOME"` print values. Install Node 22 or newer and `ffmpeg` with `libopus` for the dashboard and voice tests.
+Open a new shell, or run the NDK export lines that `setup-ndk.sh` prints, so
+`ANDROID_NDK_HOME` is set. Expected: `rustc --version`, `cargo --version`,
+`cargo ndk --version` and `echo "$ANDROID_NDK_HOME"` print values. Install Node
+22 or newer and `ffmpeg` with `libopus` for the dashboard and voice tests.
 
 - [ ] Linux setup script finished.
 - [ ] NDK setup finished and `ANDROID_NDK_HOME` is set.
@@ -161,7 +164,7 @@ Use this section when you want to see the local API and CLI directly.
 Terminal 1, from the repository root:
 
 ```bash
-. "$HOME/.cargo/env"
+command -v cargo >/dev/null || . "$HOME/.cargo/env"
 cargo build --locked -p jarvis-gateway --bin jarvis
 bin="$PWD/target/debug/jarvis"
 work=$(mktemp -d)

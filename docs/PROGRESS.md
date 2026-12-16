@@ -1,5 +1,38 @@
 # PROGRESS
 
+## Owner pre-test fixes · 2026-12-16
+
+Fixed the failures seen during the first Linux owner pre-test on Omarchy:
+
+- `scripts/setup-arch.sh`: Omarchy blocks direct `pacman -Syu` through its
+  update guard. The script now detects Omarchy, installs missing packages with
+  `pacman -S --needed` only, and points to `omarchy update` if install fails.
+- `scripts/setup-ndk.sh`: normal runs save the `ANDROID_NDK_HOME` and
+  `ANDROID_NDK_ROOT` exports once in `~/.bashrc`; the CI NDK test keeps its
+  non-interactive behaviour.
+- `tools/worker/worker.py`: the filesystem sandbox now creates a PID namespace
+  with `--pid --fork` so mounting a fresh `/proc` works for unprivileged users
+  on standard kernels. Mount failures print a clear message instead of the bare
+  mount exit code 32.
+- `crates/jarvis-gateway/src/cli.rs`: gateway startup errors now print the
+  failed step before the status code (for example bind HTTP port, open the
+  database files, lock `daemon.lock`, start the cloud worker) instead of only
+  `503 Service Unavailable`.
+- `scripts/pretest-linux.sh`: one command for the pre-test. It checks free disk
+  space, runs tool setup, loads Rust, sets up the NDK, runs `check.sh`, the
+  offline acceptance test and the worker tests, creates the private
+  `$XCORE_HOME` alpha directory, then starts X.
+- Docs (`OWNER_PRETEST_LINUX.md`, `OWNER_TEST.md`, `SETUP.md`, `README.md`,
+  `RUNBOOK.md`): load `~/.cargo/env` only when `cargo` is missing, load the NDK
+  exports after setup, note the free disk space needed for `check.sh` and the
+  gateway start, and point to the one-command pre-test script.
+
+Verified on host: `cargo fmt --check`, `cargo check -p jarvis-gateway
+--all-targets`, `cargo clippy -p jarvis-gateway --all-targets -- -D warnings`,
+the gateway binary build, a busy-port startup shows the new step message, the
+worker tests pass and the NDK CI test passes. Not verified on a real Omarchy
+host or with the full `check.sh` run here.
+
 ## Final RC owner-testing pass · 2026-12-15
 
 Completed the unblocked final-pass work on host with synthetic data only:

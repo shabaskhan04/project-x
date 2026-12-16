@@ -4,9 +4,16 @@
 set -euo pipefail
 
 echo "== system packages =="
-sudo pacman -Syu --needed --noconfirm
+if command -v omarchy >/dev/null 2>&1; then
+  echo "Omarchy detected: skipping the full system upgrade. Run 'omarchy update' when convenient."
+else
+  sudo pacman -Syu --needed --noconfirm
+fi
 sudo pacman -S --needed --noconfirm base-devel cmake pkgconf git curl unzip zstd jq \
-  python python-pip sqlite shellcheck ca-certificates qemu-user github-cli nodejs npm
+  python python-pip sqlite shellcheck ca-certificates qemu-user github-cli nodejs npm || {
+  echo "Package install failed. Update the system first (on Omarchy: 'omarchy update'), then re-run this script." >&2
+  exit 1
+}
 
 echo "== Rust toolchain (rustup) =="
 if ! command -v rustup >/dev/null; then

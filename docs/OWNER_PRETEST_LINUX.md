@@ -7,16 +7,15 @@ the A10 arrives. Run every step with synthetic data only. A pass here is
 The short version starts here:
 
 ```bash
-bash scripts/setup-linux.sh
-export XCORE_HOME="$HOME/.local/share/project-x-alpha"
-mkdir -p "$XCORE_HOME" && chmod 700 "$XCORE_HOME"
-bash xcore.sh
+bash scripts/pretest-linux.sh
 ```
 
-Press Enter when asked for a Groq API key to stay offline. Type `/exit` after
-the chat opens. Then use the sections below to test launch, connection, memory,
-vault, reminders, tasks, restart, HTTP, the dashboard, the worker and optional
-Telegram.
+This one script installs the tools, sets up the Android NDK, runs the automated
+checks, prepares the private `$XCORE_HOME` test directory, and starts X. Press
+Enter when asked for a Groq API key to stay offline. Type `/exit` after the chat
+opens. Then use the sections below to test launch, connection, memory, vault,
+reminders, tasks, restart, HTTP, the dashboard, the worker and optional
+Telegram. The manual steps below do the same work one part at a time.
 
 ---
 
@@ -56,9 +55,14 @@ write the exact command, output and machine state. Do not tick the box.
 
 ```bash
 bash scripts/setup-linux.sh
-. "$HOME/.cargo/env"
+command -v cargo >/dev/null || . "$HOME/.cargo/env"
 bash scripts/setup-ndk.sh
 ```
+
+On Omarchy the setup script installs missing packages only and skips the direct
+`pacman -Syu` upgrade, which Omarchy blocks. Run `omarchy update` separately if
+packages need updating. `setup-ndk.sh` saves the NDK exports to `~/.bashrc`;
+open a new shell, or run the two export lines it prints.
 
 Expected: the scripts finish, `cargo --version` works, and
 `ANDROID_NDK_HOME` is set after loading the shell. Install Node 22 or newer for
@@ -82,6 +86,10 @@ python3 -m unittest tools/worker/test_worker.py
 Expected: all commands exit with code 0. `scripts/check.sh` ends with
 `ALL CHECKS PASSED` and `no leaks found`. The offline scenario test reports
 `1 passed`. The worker unit tests report `OK`.
+
+Note: the Rust build and tests need about 3 GB of free disk space. If a command
+reports `No space left on device`, free space (for example with `cargo clean`)
+and run the commands again.
 
 - [ ] `scripts/check.sh` passed.
 - [ ] Offline acceptance scenario test passed.
@@ -125,7 +133,10 @@ Verify the private settings file:
 ls -l "$XCORE_HOME/env.sh"
 ```
 
-Expected: mode is `-rw-------` and the owner is you.
+Expected: mode is `-rw-------` and the owner is you. If X reports
+`503 Service Unavailable` and does not start, check free disk space with
+`df -h` and check that port 8765 is free with `ss -ltnp | grep 8765`; the
+gateway cannot start if it cannot create its database or bind the port.
 
 - [ ] `xcore.sh` finished without errors.
 - [ ] `env.sh` has mode `600`.

@@ -167,7 +167,8 @@ SANDBOX_SCRIPT = r'''
 set -eu
 root="$1"; work="$2"; shift 2
 [ -d "$root" ] && [ -d "$work" ]
-mount -t tmpfs tmpfs "$root"
+fail() { echo "worker sandbox: $1" >&2; exit 70; }
+mount -t tmpfs tmpfs "$root" || fail "cannot mount tmpfs root"
 for d in usr bin sbin lib lib64 etc opt; do
   if [ -e "/$d" ]; then
     mkdir -p "$root/$d"
@@ -176,18 +177,21 @@ for d in usr bin sbin lib lib64 etc opt; do
   fi
 done
 mkdir -p "$root/proc" "$root/dev" "$root/tmp/home" "$root/work"
-mount -t proc proc "$root/proc"
+mount -t proc proc "$root/proc" 2>/dev/null || echo "worker sandbox: proc not mounted" >&2
 mount --bind /dev "$root/dev" 2>/dev/null || true
-mount --bind "$work" "$root/work"
+mount --bind "$work" "$root/work" || fail "cannot mount checkout"
 chmod 1777 "$root/tmp"
 cd "$root"
-/usr/sbin/chroot "$root" /bin/sh -c 'cd /work; export HOME=/tmp/home TMPDIR=/tmp; exec "$@"' sandbox "$@"
+PATH="$PATH:/usr/sbin:/sbin"
+chroot "$root" /bin/sh -c 'cd /work; export HOME=/tmp/home TMPDIR=/tmp; exec "$@"' sandbox "$@"
 '''
 
 
 def sandbox_prefix(work_root, checkout, network):
     """Return a filesystem-isolated argv prefix, or None if unsupported."""
-    extra = ["--mount"] + ([] if network else ["--net"])
+    # Mounting a fresh procfs needs a PID namespace owned by the user
+    # namespace (user_namespaces(7)), so the sandbox owns one via --pid --fork.
+    extra = ["--mount", "--pid", "--fork"] + ([] if network else ["--net"])
     if not _unshare_probe(extra):
         return None
     root = work_root / "sandbox-root"
