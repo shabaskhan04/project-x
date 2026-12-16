@@ -226,7 +226,20 @@ Android boot service. Use one A10 as the primary computer for now.
 
 ### One command
 
-From a fresh checkout:
+From a source checkout, run the full interactive laptop setup once:
+
+```bash
+bash scripts/setup-all.sh
+```
+
+It checks and offers to install laptop packages, Rust targets and cargo tools,
+checks or downloads the Android NDK, builds the gateway, runs the interactive X
+setup and offers the automated checks. It asks before using sudo or downloading
+the NDK. Press Enter at the optional Groq, Telegram and Supabase prompts to skip
+them. Use `--yes`, `--run-checks` or `--no-checks` for non-interactive choices.
+
+For a no-root install that only sets up X (tools and NDK must already exist),
+or from a Linux release package, run `scripts/install-linux.sh`:
 
 ```bash
 bash scripts/install-linux.sh

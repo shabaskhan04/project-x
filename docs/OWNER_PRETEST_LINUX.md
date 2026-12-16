@@ -10,6 +10,10 @@ The short version starts here:
 bash scripts/pretest-linux.sh
 ```
 
+For a full one-command bootstrap (tools, NDK, build, X configuration and
+optional checks), run `bash scripts/setup-all.sh`. The pretest script below
+additionally runs the alpha checks before launching X.
+
 This one script installs the tools, sets up the Android NDK, runs the automated
 checks, prepares the private `$XCORE_HOME` test directory, and starts X. Press
 Enter at each setup prompt (Groq key, Telegram token, Supabase URL) to stay

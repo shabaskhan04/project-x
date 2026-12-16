@@ -1,5 +1,42 @@
 # PROGRESS
 
+## Dashboard dependency refresh · 2026-12-16
+
+- `xcore.sh`: `dashboard_packages_ready` now checks for `node_modules`, the
+  hidden npm lockfile, a newer `package-lock.json`, and `npm ls --depth=0`
+  before starting the dashboard. A stale tree from an older lockfile is
+  refreshed with `npm ci` instead of failing the Next.js build with missing
+  packages (`lucide-react`, `recharts`, `class-variance-authority`).
+- Verified on host: `npm ci` added the missing packages, `npm run build`
+  compiled and type-checked, and `xcore dashboard` started the local preview on
+  the next free port (3000 and 3001 were busy; port 3002 chosen and saved in
+  `env.sh`).
+
+## Interactive all-in-one laptop setup · 2026-12-16
+
+- `scripts/setup-all.sh`: one interactive entry point for a Linux source
+  checkout. Five steps: check and offer to install missing laptop tools, Rust
+  targets and cargo tools with `scripts/setup-linux.sh` (which dispatches to
+  `setup-arch.sh` on Arch/Omarchy); check or download the Android NDK with
+  `scripts/setup-ndk.sh`; build `jarvis-gateway`; run `xcore.sh setup` for the
+  optional Groq, Telegram and Supabase/dashboard prompts and start X; offer the
+  automated checks. It asks before sudo or an NDK download, warns when free
+  space is below 3 GiB, and supports `--yes`, `--run-checks`, `--no-checks` and
+  `--help`. `XCORE_HOME` still selects the data directory.
+- `ci/setup-all-test.sh`: stubbed host test for the help text, the happy path
+  with tools and NDK present, the missing-tool setup path and the missing-NDK
+  setup path. Added to `scripts/check.sh`.
+- Updated `README.md`, `SETUP.md` and `docs/OWNER_PRETEST_LINUX.md` with the
+  one-command setup entry point.
+
+Verified on host: `bash -n`, `shellcheck` and `ci/setup-all-test.sh` pass. A
+non-interactive run with temporary `HOME` and `XCORE_HOME` built the gateway,
+started it on a free port (8765/8766 were busy), wrote mode-600 settings and
+passed the offline `calculate 24 * 7` -> `168` self-test. Not verified: fresh
+machine sudo package installation, an actual NDK download (NDK was already
+present), interactive terminal prompts on a new host, or `--run-checks` from
+this script.
+
 ## Device telemetry, quick start and two-A10 status · 2026-12-16
 
 - `crates/jarvis-gateway/src/telemetry.rs`: new `GET /v1/telemetry` (scope

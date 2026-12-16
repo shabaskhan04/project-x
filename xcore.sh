@@ -717,6 +717,15 @@ stop_dashboard() {
   fi
 }
 
+dashboard_packages_ready() {
+  [ -d "$DASH_DIR/node_modules" ] || return 1
+  [ -f "$DASH_DIR/package-lock.json" ] || return 1
+  [ -f "$DASH_DIR/node_modules/.package-lock.json" ] || return 1
+  # A newer lockfile or a missing/invalid package tree needs npm ci.
+  [ "$DASH_DIR/package-lock.json" -nt "$DASH_DIR/node_modules/.package-lock.json" ] && return 1
+  (cd "$DASH_DIR" && npm ls --depth=0 >/dev/null 2>&1)
+}
+
 start_dashboard() {
   [ -f "$DASH_ENV" ] || die "Dashboard is not set up. Run: xcore setup"
   command -v npm >/dev/null 2>&1 || die "Node.js and npm are needed for the dashboard (Node 22 or newer)."
@@ -725,7 +734,7 @@ start_dashboard() {
   if dashboard_running; then
     return 0
   fi
-  if [ ! -d "$DASH_DIR/node_modules" ]; then
+  if ! dashboard_packages_ready; then
     say "Installing dashboard packages (npm ci)..."
     (cd "$DASH_DIR" && npm ci) || die "Dashboard package install failed."
   fi

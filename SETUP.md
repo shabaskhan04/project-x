@@ -21,7 +21,19 @@ names and CLI commands stay `jarvis` for compatibility.
 
 ### A0. One-command start
 
-If you only want to use X on Linux, run this from the repository root:
+For complete one-command laptop setup from a source checkout, run:
+
+```bash
+bash scripts/setup-all.sh
+```
+
+It checks and offers to install the laptop tools, Rust targets and cargo tools,
+checks or downloads the Android NDK, builds the gateway, runs the interactive X
+setup and optionally runs the automated checks. It asks before using sudo or
+downloading the NDK.
+
+If the tools and NDK are already ready and you only want to configure and use X
+on Linux, run this from the repository root:
 
 ```bash
 bash xcore.sh
