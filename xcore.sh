@@ -283,6 +283,7 @@ install_launcher() {
   chmod 700 "$BIN_DIR" 2>/dev/null || true
   {
     printf '#!/usr/bin/env bash\n'
+    printf 'if [ -z "${XCORE_HOME:-}" ]; then export XCORE_HOME=%q; fi\n' "$DATA_DIR"
     printf 'exec'
     printf ' %q' "$SELF"
     printf ' "${@:-open}"\n'
@@ -425,6 +426,7 @@ open_chat() {
 case "${1:-}" in
   "")
     if [ -f "$ENV_FILE" ] && [ -x "$LAUNCHER" ]; then
+      install_launcher
       open_chat
     else
       setup

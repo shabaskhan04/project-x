@@ -1,5 +1,20 @@
 # PROGRESS
 
+## Launcher remembers XCORE_HOME · 2026-12-16
+
+- `xcore.sh`: the installed `xcore` launcher now sets `XCORE_HOME` to the data
+  directory used during setup when `XCORE_HOME` is not set. An explicit
+  `XCORE_HOME` still overrides it. Running `bash xcore.sh` refreshes the
+  launcher for the current directory. This fixes a new terminal reporting
+  "Not set up yet" and the follow-up setup trying to start a second gateway on
+  busy port 8765.
+- `docs/OWNER_PRETEST_LINUX.md`: says that the launcher keeps the setup
+  directory, so exporting `XCORE_HOME` in every terminal is optional.
+
+Verified on host with a temporary HOME and port: setup wrote a launcher that
+remembered the temporary data directory; `xcore status` from a new environment
+without `XCORE_HOME` reached the gateway, and `xcore stop` stopped it.
+
 ## Owner pre-test fixes · 2026-12-16
 
 Fixed the failures seen during the first Linux owner pre-test on Omarchy:

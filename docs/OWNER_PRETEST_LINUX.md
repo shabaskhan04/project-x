@@ -105,8 +105,8 @@ mkdir -p "$XCORE_HOME"
 chmod 700 "$XCORE_HOME"
 ```
 
-Keep `XCORE_HOME` exported in every terminal you use for this test. The
-`xcore` launcher reads `XCORE_HOME` from its environment.
+The `xcore` launcher remembers the directory used during setup. You can set
+`XCORE_HOME` in a terminal to use a different directory for that session.
 
 - [ ] `XCORE_HOME` points to a private test directory.
 
@@ -144,10 +144,10 @@ gateway cannot start if it cannot create its database or bind the port.
 
 ### 2.2 Connect with the launcher
 
-Open a new terminal, set the same `XCORE_HOME`, and load the launcher path:
+Open a new terminal and load the launcher path if needed. The launcher uses the
+directory from setup (`$XCORE_HOME` is optional here):
 
 ```bash
-export XCORE_HOME="$HOME/.local/share/project-x-alpha"
 export PATH="$HOME/.local/bin:$PATH"
 xcore status
 xcore chat "calculate 24 * 7"
