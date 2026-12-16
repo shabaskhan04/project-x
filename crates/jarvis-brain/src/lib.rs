@@ -83,6 +83,10 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
         self.route_complexity
             .is_some_and(|n| s.split_whitespace().count() >= n)
     }
+    /// The configured cloud queue word threshold, if any.
+    pub fn route_threshold(&self) -> Option<usize> {
+        self.route_complexity
+    }
     pub fn handle(&mut self, input: &str, mut ctx: Context) -> Result<Reply> {
         if input.len() > 1024 || input.trim().is_empty() || input.chars().any(char::is_control) {
             return Ok(fixed("invalid"));

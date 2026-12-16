@@ -2,6 +2,12 @@ use super::*;
 use crate::{now, providers, store, system, BAD, DOWN, MISS};
 use rusqlite::Connection;
 use std::env;
+#[derive(PartialEq, Eq, Debug)]
+pub(crate) enum DirectAnswer {
+    Answered(String),
+    Unavailable,
+    Failed,
+}
 pub(crate) fn control(args: &[&str]) -> crate::Result<()> {
     let db = store(Store::open("jarvis.db"))?;
     match args {
@@ -182,6 +188,61 @@ impl Provider for Managed {
     }
 }
 
+enum Backend {
+    Managed(Managed),
+    Http(Http),
+}
+impl Provider for Backend {
+    fn permitted(&self, db: &Store, prompt: &str) -> bool {
+        match self {
+            Self::Managed(p) => p.permitted(db, prompt),
+            Self::Http(p) => p.permitted(db, prompt),
+        }
+    }
+    fn prepare(&self, prompt: &str, tools: bool) -> String {
+        match self {
+            Self::Managed(p) => p.prepare(prompt, tools),
+            Self::Http(p) => p.prepare(prompt, tools),
+        }
+    }
+    fn send(&self, body: &str, timeout: Duration) -> Result<Reply, Failure> {
+        match self {
+            Self::Managed(p) => p.send(body, timeout),
+            Self::Http(p) => p.send(body, timeout),
+        }
+    }
+    fn target(&self) -> Option<TargetInfo> {
+        match self {
+            Self::Managed(p) => p.target(),
+            Self::Http(p) => p.target(),
+        }
+    }
+    fn ready(&self) -> bool {
+        match self {
+            Self::Managed(p) => p.ready(),
+            Self::Http(p) => p.ready(),
+        }
+    }
+    fn has_fallback(&self) -> bool {
+        match self {
+            Self::Managed(p) => p.has_fallback(),
+            Self::Http(p) => p.has_fallback(),
+        }
+    }
+    fn rotate(&self) {
+        match self {
+            Self::Managed(p) => p.rotate(),
+            Self::Http(p) => p.rotate(),
+        }
+    }
+    fn endpoint(&self) -> Option<String> {
+        match self {
+            Self::Managed(p) => p.endpoint(),
+            Self::Http(p) => p.endpoint(),
+        }
+    }
+}
+
 fn spawn_loop<P: Provider + Send + 'static>(
     db: Store,
     mut worker: Worker<P>,
@@ -223,9 +284,8 @@ fn spawn_loop<P: Provider + Send + 'static>(
     Ok(())
 }
 
-pub(crate) fn start() -> crate::Result<()> {
-    let db = store(Store::open("jarvis.db"))?;
-    store(db.recover_cloud(now()?))?;
+type ConfiguredWorker = (Worker<Backend>, Option<[String; 2]>);
+fn configured() -> crate::Result<Option<ConfiguredWorker>> {
     let optional = |key: &str| {
         env::var(format!("JARVIS_CLOUD_{key}"))
             .ok()
@@ -255,10 +315,12 @@ pub(crate) fn start() -> crate::Result<()> {
     // loop stays alive so a provider added through the dashboard later works
     // without restarting the gateway. The legacy env profile remains supported
     // when no managed provider exists.
-    let managed_ready = configured_all("gateway.db").is_ok_and(|c| !c.is_empty());
-    if managed_ready || (!legacy_requested && Connection::open("gateway.db").is_ok()) {
+    let managed_exists = std::path::Path::new("gateway.db").exists();
+    let managed_ready = managed_exists && configured_all("gateway.db").is_ok_and(|c| !c.is_empty());
+    let managed_state = managed_exists && Connection::open("gateway.db").is_ok();
+    if managed_ready || (!legacy_requested && managed_state) {
         let worker = Worker::new(
-            Managed::new("gateway.db".into()),
+            Backend::Managed(Managed::new("gateway.db".into())),
             Config {
                 provider: "managed".into(),
                 policy: Policy::Always,
@@ -269,12 +331,12 @@ pub(crate) fn start() -> crate::Result<()> {
                 timeout_ms: 20_000,
             },
         );
-        return spawn_loop(db, worker, probes);
+        return Ok(Some((worker, probes)));
     }
     let policy = match env_policy.as_deref() {
         Some("always") => Policy::Always,
         Some("ask") => Policy::Ask,
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     let get = |key: &str| {
         env::var(format!("JARVIS_CLOUD_{key}"))
@@ -310,7 +372,7 @@ pub(crate) fn start() -> crate::Result<()> {
         return Err(BAD);
     }
     let worker = Worker::new(
-        http,
+        Backend::Http(http),
         Config {
             provider: optional("PROFILE").unwrap_or_else(|| "custom".into()),
             policy,
@@ -321,7 +383,40 @@ pub(crate) fn start() -> crate::Result<()> {
             timeout_ms: number("TIMEOUT_MS")? as u64,
         },
     );
-    spawn_loop(db, worker, Some(targets))
+    Ok(Some((worker, Some(targets))))
+}
+
+pub(crate) fn start() -> crate::Result<()> {
+    let db = store(Store::open("jarvis.db"))?;
+    store(db.recover_cloud(now()?))?;
+    let Some((worker, targets)) = configured()? else {
+        return Ok(());
+    };
+    spawn_loop(db, worker, targets)
+}
+
+/// Answer one chat message synchronously with the configured provider. This
+/// reuses the worker's redaction, secret checks, cloud switch, policy and
+/// budget controls. It never queues or retries ambiguous work itself.
+pub(crate) fn answer(db: &Store, text: &str) -> DirectAnswer {
+    if text.trim().is_empty()
+        || text.len() > 4096
+        || text.to_ascii_lowercase().contains("[private]")
+        || db.contains_secret(text).unwrap_or(true)
+    {
+        return DirectAnswer::Unavailable;
+    }
+    let Ok(Some((mut worker, _))) = configured() else {
+        return DirectAnswer::Unavailable;
+    };
+    if !worker.ready() {
+        return DirectAnswer::Unavailable;
+    }
+    match worker.respond(db, &system(), text) {
+        Ok(s) => DirectAnswer::Answered(s),
+        Err(Failure::Paused) => DirectAnswer::Unavailable,
+        Err(_) => DirectAnswer::Failed,
+    }
 }
 
 trait Notification {

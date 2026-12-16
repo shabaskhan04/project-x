@@ -350,7 +350,7 @@ install_launcher() {
 
 setup() {
   say "Project-X setup"
-  say "X answers offline for rules, memory and reminders. Groq answers open questions when online."
+  say "X answers offline for rules, memory and reminders. Groq answers open questions when cloud is on."
   say ""
   ask_key
   build_jarvis
@@ -367,7 +367,7 @@ setup() {
   fi
   if [ -n "$GROQ_KEY" ]; then
     say "Cloud: on with Groq (policy always). Settings: $ENV_FILE (mode 600)."
-    say "Unanswered questions go to Groq. Vault values never leave this machine."
+    say "Open questions go to Groq. Vault values never leave this machine."
   else
     say "Cloud: off. Settings: $ENV_FILE (mode 600)."
   fi
@@ -422,7 +422,7 @@ open_chat() {
   fi
   say ""
   if [ -n "${JARVIS_CLOUD_KEY:-}" ]; then
-    say "Project-X (X) is ready, online with Groq."
+    say "Project-X (X) is ready. Groq cloud is on."
   else
     say "Project-X (X) is ready, offline mode."
   fi

@@ -1060,6 +1060,23 @@ impl Gateway {
             Reply::Text(s) => s,
             Reply::Vault(_) => return Err(DENY),
         };
+        if ready && reply == "Could you clarify?" {
+            match cloud::answer(&self.db, text) {
+                cloud::DirectAnswer::Answered(answer) => {
+                    if !answer.is_empty()
+                        && answer.len() <= 16384
+                        && !store(self.db.contains_secret(&answer))?
+                    {
+                        return Ok(answer);
+                    }
+                    return Ok(reply);
+                }
+                // A send was attempted but did not succeed. Do not enqueue a
+                // second copy that could duplicate paid provider work.
+                cloud::DirectAnswer::Failed => return Ok(reply),
+                cloud::DirectAnswer::Unavailable => {}
+            }
+        }
         let question = text.trim_end().ends_with('?')
             || matches!(
                 text.split_whitespace()
@@ -1080,7 +1097,9 @@ impl Gateway {
                         | "tell"
                 )
             );
-        if ready && question && reply == "Could you clarify?" && self.brain.routes_complex(text) {
+        let threshold_ok =
+            self.brain.route_threshold().is_none() || self.brain.routes_complex(text);
+        if ready && question && reply == "Could you clarify?" && threshold_ok {
             store(self.db.queue_question(text, now()?))?;
             return Ok("I don't know offline. I've queued it.".into());
         }

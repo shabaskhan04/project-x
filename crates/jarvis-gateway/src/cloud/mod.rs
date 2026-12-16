@@ -1,5 +1,5 @@
 mod runtime;
-pub(crate) use runtime::{control, service_reachability, start};
+pub(crate) use runtime::{answer, control, service_reachability, start, DirectAnswer};
 mod agent;
 mod http;
 #[cfg(test)]
@@ -200,6 +200,124 @@ impl<P: Provider> Worker<P> {
     /// Current endpoint for reachability monitoring, if managed dynamically.
     pub fn endpoint(&self) -> Option<String> {
         self.provider.endpoint()
+    }
+    /// Answer one message synchronously under the same controls as queued
+    /// cloud jobs. Ask and Never policies pause instead of sending.
+    pub(crate) fn respond(
+        &mut self,
+        db: &Store,
+        c: &impl Clock,
+        text: &str,
+    ) -> Result<String, Failure> {
+        if text.trim().is_empty()
+            || text.len() > 4096
+            || db.contains_secret(text).unwrap_or(true)
+            || self.config.policy != Policy::Always
+        {
+            return Err(Failure::Paused);
+        }
+        let now = c.unix_seconds().ok_or(Failure::Invalid)?;
+        if let Some(health) = db.provider_health().map_err(|_| Failure::Invalid)? {
+            if health.state == "quota" {
+                if let Some(until) = health.retry_at.filter(|until| *until > now) {
+                    let remaining = u128::try_from(until - now)
+                        .unwrap_or(0)
+                        .saturating_mul(1000);
+                    self.blocked_until = self
+                        .blocked_until
+                        .max(c.elapsed_ms().saturating_add(remaining));
+                }
+            }
+        }
+        if self.blocked_until > c.elapsed_ms() {
+            return Err(Failure::Paused);
+        }
+        let provider_name = self
+            .provider
+            .target()
+            .map(|t| t.provider)
+            .unwrap_or_else(|| self.config.provider.clone());
+        let job = jarvis_storage::CloudJob {
+            id: 0,
+            agent: false,
+            payload: text.to_string(),
+        };
+        let result = self.execute(db, c, job);
+        let now_ms = c.elapsed_ms();
+        match result {
+            Ok(s) => {
+                if !s.is_empty()
+                    && s.len() <= 16384
+                    && !db.contains_secret(&s).map_err(|_| Failure::Invalid)?
+                {
+                    db.record_provider_health(&provider_name, "ok", "", now, None, false)
+                        .map_err(|_| Failure::Invalid)?;
+                    Ok(s)
+                } else {
+                    db.record_provider_health(
+                        &provider_name,
+                        "error",
+                        "invalid provider reply",
+                        now,
+                        None,
+                        false,
+                    )
+                    .map_err(|_| Failure::Invalid)?;
+                    Err(Failure::Invalid)
+                }
+            }
+            Err(Failure::Unknown) => {
+                db.record_provider_health(
+                    &provider_name,
+                    "degraded",
+                    "unknown provider result",
+                    now,
+                    None,
+                    false,
+                )
+                .map_err(|_| Failure::Invalid)?;
+                Err(Failure::Unknown)
+            }
+            Err(Failure::Rate) => {
+                let wait: i64 = 300;
+                self.blocked_until = now_ms.saturating_add((wait as u128) * 1000);
+                db.record_provider_health(
+                    &provider_name,
+                    "quota",
+                    "rate limit or quota reached",
+                    now,
+                    Some(now.saturating_add(wait)),
+                    true,
+                )
+                .map_err(|_| Failure::Invalid)?;
+                Err(Failure::Rate)
+            }
+            Err(Failure::Budget) => {
+                db.record_provider_health(
+                    &provider_name,
+                    "budget",
+                    "daily budget reached",
+                    now,
+                    None,
+                    false,
+                )
+                .map_err(|_| Failure::Invalid)?;
+                Err(Failure::Budget)
+            }
+            Err(Failure::Paused) => Err(Failure::Paused),
+            Err(Failure::Invalid) => {
+                db.record_provider_health(
+                    &provider_name,
+                    "error",
+                    "provider rejected the request",
+                    now,
+                    None,
+                    false,
+                )
+                .map_err(|_| Failure::Invalid)?;
+                Err(Failure::Invalid)
+            }
+        }
     }
     pub fn tick(
         &mut self,

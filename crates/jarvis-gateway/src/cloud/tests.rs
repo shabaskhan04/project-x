@@ -278,6 +278,39 @@ fn read_only_and_limits() {
     assert!(!monitor.is_online());
 }
 #[test]
+fn direct_answer_uses_cloud_safely() {
+    let db = Store::open(":memory:").unwrap();
+    db.set_cloud(true).unwrap();
+    let (http, t) = server(vec![(200, answer("[MASK_0]"))]);
+    let mut w = worker(http);
+    let c = Time::default();
+    let reply = w.respond(&db, &c, "hi 123456").unwrap();
+    assert_eq!(reply, "123456");
+    assert_eq!(db.provider_health().unwrap().unwrap().state, "ok");
+    assert!(db
+        .listing(jarvis_storage::Listing::Jobs)
+        .unwrap()
+        .is_empty());
+    t.join().unwrap();
+}
+#[test]
+fn direct_answer_respects_switch_policy_and_health() {
+    let db = Store::open(":memory:").unwrap();
+    let (http, t) = server(vec![]);
+    let mut w = worker(http);
+    let c = Time::default();
+    assert!(matches!(w.respond(&db, &c, "hi"), Err(Failure::Paused)));
+    db.set_cloud(true).unwrap();
+    w.config.policy = Policy::Ask;
+    assert!(matches!(w.respond(&db, &c, "hi"), Err(Failure::Paused)));
+    t.join().unwrap();
+    let (http, t) = server(vec![(500, Value::Null)]);
+    let mut w = worker(http);
+    assert!(matches!(w.respond(&db, &c, "hi"), Err(Failure::Unknown)));
+    assert_eq!(db.provider_health().unwrap().unwrap().state, "degraded");
+    t.join().unwrap();
+}
+#[test]
 fn masks() {
     let mut m = Masks::default();
     let input = "OTP 555555 card 4111-1111-1111-1111 ID AB1234XY Bearer abcdef private phrase";

@@ -1,5 +1,28 @@
 # PROGRESS
 
+## Cloud answers chat directly · 2026-12-16
+
+- `crates/jarvis-gateway/src/cloud/`: added a direct answer path for chat when
+  cloud is enabled with automatic policy. It uses the same configured provider,
+  redaction, secret checks, confirmation re-check, limits and budget accounting
+  as queued cloud jobs, and records provider health. Ask and Never policies do
+  not send synchronously.
+- `crates/jarvis-gateway/src/lib.rs`: when cloud is ready and the offline brain
+  asks for clarification, the gateway tries the configured cloud provider first.
+  This answers greetings and open questions such as `hi`, `hii` and
+  `who are you` with the cloud model instead of `Could you clarify?`. If a send
+  was attempted but failed, it does not enqueue a duplicate copy. When no
+  synchronous answer is available, the existing queued fallback still applies;
+  with no complexity threshold set, unanswered questions queue as before.
+- `xcore.sh`: the chat banner now says the Groq cloud is on instead of claiming
+  the network is online.
+
+New tests: direct_answer_uses_cloud_safely and
+direct_answer_respects_switch_policy_and_health in `cloud::tests`.
+
+Verified on host with the Rust checks and tests. Not verified against a live
+Groq endpoint.
+
 ## Automatic free HTTP port · 2026-12-16
 
 - `xcore.sh`: when starting the gateway, `xcore.sh` checks the requested HTTP
