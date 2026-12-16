@@ -1,5 +1,18 @@
 # PROGRESS
 
+## Automatic free HTTP port · 2026-12-16
+
+- `xcore.sh`: when starting the gateway, `xcore.sh` checks the requested HTTP
+  port (`JARVIS_PORT`, default 8765). If it is busy, it uses the next free
+  loopback port, prints a note, and saves `JARVIS_PORT` in the data directory
+  `env.sh` with mode 600. This stops a busy port from blocking X start.
+- `docs/OWNER_PRETEST_LINUX.md`: says that `xcore.sh` picks the next free port
+  and where to find the saved `JARVIS_PORT` for the HTTP and dashboard steps.
+
+Verified on host with temporary HOME and dummy listeners on 8765 and 8766:
+setup and restart moved to 8767 and saved it in `env.sh`; `xcore status`
+reached the gateway and `xcore stop` stopped it.
+
 ## Launcher remembers XCORE_HOME · 2026-12-16
 
 - `xcore.sh`: the installed `xcore` launcher now sets `XCORE_HOME` to the data

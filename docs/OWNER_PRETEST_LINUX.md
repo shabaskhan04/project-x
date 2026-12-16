@@ -134,9 +134,11 @@ ls -l "$XCORE_HOME/env.sh"
 ```
 
 Expected: mode is `-rw-------` and the owner is you. If X reports
-`503 Service Unavailable` and does not start, check free disk space with
-`df -h` and check that port 8765 is free with `ss -ltnp | grep 8765`; the
-gateway cannot start if it cannot create its database or bind the port.
+`503 Service Unavailable`, read the step line above it: it names the failed
+step and gives a hint. If port 8765 is busy, `xcore.sh` uses the next free port
+and saves `JARVIS_PORT` in `$XCORE_HOME/env.sh`; use that port in the HTTP and
+dashboard steps. If the step is opening the database, check free disk space
+with `df -h`.
 
 - [ ] `xcore.sh` finished without errors.
 - [ ] `env.sh` has mode `600`.
@@ -394,8 +396,8 @@ chmod 600 "$XCORE_HOME/alpha-token.json"
 export JARVIS_TEST_TOKEN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["token"])' "$XCORE_HOME/alpha-token.json")"
 ```
 
-The gateway listens on `http://127.0.0.1:8765` by default. Use the same port
-if you set `JARVIS_PORT`.
+The gateway listens on `http://127.0.0.1:8765` by default. Use the port saved as
+`JARVIS_PORT` in `$XCORE_HOME/env.sh` if port 8765 was busy.
 
 ```bash
 curl -sS -H "Authorization: Bearer $JARVIS_TEST_TOKEN" http://127.0.0.1:8765/v1/status

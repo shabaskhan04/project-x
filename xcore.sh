@@ -210,6 +210,48 @@ is_running() {
   (cd "$DATA_DIR" && "$JARVIS" status >/dev/null 2>&1)
 }
 
+choose_port() {
+  local requested=$1 port=""
+  if command -v python3 >/dev/null 2>&1; then
+    port=$(python3 - "$requested" <<'PY' || true
+import socket, sys
+try:
+    start = int(sys.argv[1])
+except ValueError:
+    start = 8765
+if not 1 <= start <= 65535:
+    start = 8765
+for number in range(start, min(start + 64, 65536)):
+    sock = socket.socket()
+    try:
+        sock.bind(("127.0.0.1", number))
+    except OSError:
+        continue
+    finally:
+        sock.close()
+    print(number)
+    break
+else:
+    sys.exit(1)
+PY
+)
+  fi
+  if [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; then
+    printf '%s' "$port"
+  else
+    printf '%s' "$requested"
+  fi
+}
+
+save_port() {
+  local port=$1 tmp="$DATA_DIR/.env.sh.tmp"
+  [ -f "$ENV_FILE" ] || return 0
+  grep -v '^export JARVIS_PORT=' "$ENV_FILE" >"$tmp" || true
+  printf 'export JARVIS_PORT=%s\n' "$port" >>"$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$ENV_FILE"
+}
+
 start_gateway() {
   mkdir -p "$DATA_DIR"
   chmod 700 "$DATA_DIR"
@@ -218,6 +260,13 @@ start_gateway() {
   fi
   [ -x "$JARVIS" ] || build_jarvis
   load_env
+  local requested="${JARVIS_PORT:-8765}" port
+  port=$(choose_port "$requested")
+  if [ "$port" != "$requested" ]; then
+    printf 'xcore: port %s is busy; using HTTP port %s (saved in %s).\n' "$requested" "$port" "$ENV_FILE" >&2
+    export JARVIS_PORT="$port"
+    save_port "$port"
+  fi
   touch "$LOG_FILE"
   chmod 600 "$LOG_FILE"
   (
