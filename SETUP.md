@@ -39,10 +39,13 @@ value.
 - **Dashboard:** Supabase project URL, the public anon key and the owner Auth
   user UUID. Setup checks the project, creates a gateway token with the
   dashboard scopes, writes `dashboard/.env.local` (mode 600) and saves the
-  token in `$XCORE_HOME/dashboard-token.json` (mode 600). It then offers to
-  build and start the dashboard at `http://127.0.0.1:3000`. Run both SQL
-  migration files in the Supabase SQL editor once, and create the owner user
-  in Supabase Authentication.
+  token in `$XCORE_HOME/dashboard-token.json` (mode 600). It also asks for an
+  optional public HTTPS gateway URL for a Vercel-hosted dashboard. Run both
+  SQL migration files in the Supabase SQL editor once, and create the owner
+  user in Supabase Authentication. Host the dashboard on Vercel; the phone
+  serves only the gateway API. See
+  [docs/VERCEL_DASHBOARD.md](docs/VERCEL_DASHBOARD.md). Setup can also start a
+  local preview at `http://127.0.0.1:3000`.
 
 If Rust is missing, setup offers to run the Linux setup script. Then it builds
 the gateway, writes private settings to `~/.local/share/project-x/env.sh`
@@ -59,8 +62,8 @@ xcore status          # gateway state
 xcore stop            # stop the background gateway
 xcore restart         # reload settings after editing env.sh
 xcore setup           # change cloud, Telegram or dashboard settings
-xcore dashboard       # build if needed and start the dashboard
-xcore dashboard stop  # stop the dashboard
+xcore dashboard       # build if needed and start a local dashboard preview
+xcore dashboard stop  # stop the local preview
 ```
 
 Settings and databases live in `~/.local/share/project-x/`. To use another
@@ -288,9 +291,11 @@ These need a real Supabase project and owner account. Run `bash xcore.sh setup`
 and give the Supabase URL, anon key and owner Auth UUID. Setup writes the
 dashboard settings and gateway token for you. You still create the Supabase
 project and owner user, and run the two SQL migration files in the Supabase SQL
-editor. Follow [docs/stage-12.md](docs/stage-12.md) for encrypted backup and
-restore, and [docs/stage-13.md](docs/stage-13.md) for the Next.js dashboard.
-Never install the service role key in the dashboard.
+editor. Host the dashboard on Vercel with the A10 gateway API behind an HTTPS
+tunnel; follow [docs/VERCEL_DASHBOARD.md](docs/VERCEL_DASHBOARD.md). For
+encrypted backup and restore see [docs/stage-12.md](docs/stage-12.md), and for
+the dashboard contract see [docs/stage-13.md](docs/stage-13.md). Never install
+the service role key in the dashboard.
 
 ### A12. Run the checks
 

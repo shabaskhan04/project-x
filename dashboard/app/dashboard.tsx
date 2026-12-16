@@ -1,7 +1,51 @@
 "use client";
+
 import { useEffect, useState } from "react";
-import { derive, seal, openBox } from "./crypto";
+import type { LucideIcon } from "lucide-react";
+import {
+  Activity,
+  Archive,
+  Bell,
+  Brain,
+  Calendar,
+  Cpu,
+  FileDiff,
+  KeyRound,
+  Layers,
+  LayoutDashboard,
+  Lightbulb,
+  ListChecks,
+  Lock,
+  LogOut,
+  MessageSquare,
+  Mic,
+  Plug,
+  Route,
+  Search,
+  Send,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  Vault as VaultIcon,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { derive, openBox, seal } from "./crypto";
 import Vault from "./vault";
+import Overview from "./overview";
 import {
   Backup,
   Embeddings,
@@ -24,30 +68,73 @@ type Mail = {
 type Snapshot = { revision: number; ts: string; full_snapshot: boolean };
 type Report = Record<string, string[]>;
 type Api = (path: string, body?: unknown) => Promise<any>;
-const pages = [
-  "Overview",
-  "Chat",
-  "Tasks",
-  "Approvals",
-  "Progress",
-  "Memory",
-  "Decisions",
-  "Reminders",
-  "Providers",
-  "Routing",
-  "Local models",
-  "Embeddings",
-  "Google",
-  "MCP",
-  "Telegram",
-  "Voice",
-  "Workers",
-  "Patches",
-  "Backup",
-  "Device",
-  "Privacy",
-  "Vault",
+
+const pageGroups: { label: string; pages: string[] }[] = [
+  {
+    label: "Workspace",
+    pages: ["Overview", "Chat", "Tasks", "Approvals", "Progress"],
+  },
+  { label: "Memory", pages: ["Memory", "Decisions", "Reminders"] },
+  { label: "Models", pages: ["Providers", "Routing", "Local models", "Embeddings"] },
+  {
+    label: "Integrations",
+    pages: ["Google", "MCP", "Telegram", "Voice", "Workers", "Patches"],
+  },
+  { label: "System", pages: ["Backup", "Device", "Privacy", "Vault"] },
 ];
+
+const pageIcons: Record<string, LucideIcon> = {
+  Overview: LayoutDashboard,
+  Chat: MessageSquare,
+  Tasks: ListChecks,
+  Approvals: ShieldCheck,
+  Progress: Activity,
+  Memory: Brain,
+  Decisions: Lightbulb,
+  Reminders: Bell,
+  Providers: KeyRound,
+  Routing: Route,
+  "Local models": Cpu,
+  Embeddings: Layers,
+  Google: Calendar,
+  MCP: Plug,
+  Telegram: Send,
+  Voice: Mic,
+  Workers: Server,
+  Patches: FileDiff,
+  Backup: Archive,
+  Device: Smartphone,
+  Privacy: ShieldAlert,
+  Vault: VaultIcon,
+};
+
+const pageDescriptions: Record<string, string> = {
+  Overview:
+    "Live status, task activity and recent work from the phone gateway.",
+  Chat: "Talk to X. Replies come from the gateway; vault values stay out of requests.",
+  Tasks: "Durable task list from the gateway. Approve, cancel or resume work.",
+  Approvals: "Tasks that wait for your explicit approval before they run.",
+  Progress: "Finished and closed tasks with their recorded results.",
+  Memory: "Browse reported facts and chunks, and correct them safely.",
+  Decisions: "Recorded choices with their reasons and sources.",
+  Reminders: "Local reminders stored on the phone. They survive restarts.",
+  Providers: "Bring your own provider key. Keys stay sealed on the gateway.",
+  Routing: "Choose which backend serves each role. Manual mode never falls back.",
+  "Local models": "Register local GGUF models for offline answers.",
+  Embeddings: "Versioned embedding indexes for private retrieval.",
+  Google: "Shared Google OAuth accounts with minimum scopes.",
+  MCP: "Configured MCP servers and integrations.",
+  Telegram: "Telegram bot pairing and delivery settings.",
+  Voice: "Voice input and audio reply settings.",
+  Workers: "Linux worker nodes and their leases.",
+  Patches: "Proposed worker patches that wait for your decision.",
+  Backup: "Encrypted Supabase backup and local snapshots.",
+  Device: "Phone status, nodes and reachability.",
+  Privacy: "Privacy guarantees reported by the live gateway.",
+  Vault: "Open a private vault file on this device. Values hide after 15 seconds.",
+};
+
+const quickPages = ["Overview", "Chat", "Tasks", "Memory", "Workers", "Backup"];
 const groups: Record<string, string[]> = {
   Status: ["Health", "Queues", "Errors"],
   Memory: ["Facts", "Chunks"],
@@ -56,6 +143,30 @@ const groups: Record<string, string[]> = {
   Nodes: ["Nodes"],
   Settings: ["Policies", "MCP servers", "Spend caps"],
 };
+
+function BrandMark({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "flex size-10 shrink-0 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-[0_0_26px_rgba(99,226,138,0.35)]",
+        className,
+      )}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        className="size-5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M5 18V6l7 6 7-6v12" />
+      </svg>
+    </span>
+  );
+}
 
 export default function Dashboard({
   url,
@@ -109,125 +220,229 @@ export default function Dashboard({
     };
   }, [session, key]);
   const api: Api = (path, body) => request("/rest/v1/" + path, body);
+
+  if (!session) {
+    return (
+      <main className="surface-grid flex min-h-svh items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-md">
+          <div className="mb-6 flex items-center justify-center gap-3">
+            <BrandMark />
+            <span className="text-xs font-medium uppercase tracking-[0.22em] text-muted-foreground">
+              Project-X
+            </span>
+          </div>
+          <Card className="rounded-3xl border-border/70 bg-card/90 py-7 shadow-2xl shadow-black/50">
+            <CardHeader className="px-6">
+              <div className="mb-3 flex size-10 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+                <Sparkles className="size-5" aria-hidden="true" />
+              </div>
+              <h1 className="text-2xl font-medium tracking-tight">
+                Owner access
+              </h1>
+              <CardDescription>
+                Sign in to view your devices and manage queued requests.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="px-6">
+              <form
+                className="space-y-4"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  wait(true);
+                  fail("");
+                  const data = new FormData(e.currentTarget);
+                  e.currentTarget.reset();
+                  try {
+                    const auth = await request(
+                      "/auth/v1/token?grant_type=password",
+                      Object.fromEntries(data),
+                    );
+                    if (!owner || auth.user.id !== owner || !auth.access_token)
+                      throw Error();
+                    const devices = await request(
+                      "/rest/v1/devices?select=device_id,name&limit=100",
+                      undefined,
+                      auth.access_token,
+                    );
+                    login({
+                      token: auth.access_token,
+                      devices,
+                      expires: auth.expires_at * 1000,
+                    });
+                    // Direct mode does not need an encrypted device report.
+                    // When no report-producing device is paired, open the
+                    // live gateway views immediately instead of blocking on a
+                    // relay.
+                    if (!devices.length) {
+                      select("direct");
+                      unlock(new Uint8Array(32));
+                    }
+                  } catch {
+                    fail("Access denied");
+                  } finally {
+                    wait(false);
+                  }
+                }}
+              >
+                <div className="space-y-2">
+                  <Label htmlFor="email">Email</Label>
+                  <Input
+                    id="email"
+                    name="email"
+                    type="email"
+                    autoComplete="username"
+                    required
+                    placeholder="owner@example.com"
+                    className="h-11 rounded-xl bg-background/60"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="password">Password</Label>
+                  <Input
+                    id="password"
+                    name="password"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    className="h-11 rounded-xl bg-background/60"
+                  />
+                </div>
+                <Button
+                  type="submit"
+                  disabled={busy}
+                  className="h-11 w-full rounded-xl text-sm font-medium"
+                >
+                  Sign in
+                </Button>
+                <output className="block min-h-5 text-sm text-destructive">
+                  {error}
+                </output>
+              </form>
+            </CardContent>
+          </Card>
+          <p className="mt-5 text-center text-xs text-muted-foreground">
+            Dashboard on Vercel · gateway API from X on the phone.
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  if (!key) {
+    return (
+      <main className="surface-grid flex min-h-svh items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-md">
+          <div className="mb-6 flex items-center justify-center gap-3">
+            <BrandMark />
+            <span className="text-xs font-medium uppercase tracking-[0.22em] text-muted-foreground">
+              Project-X
+            </span>
+          </div>
+          <Card className="rounded-3xl border-border/70 bg-card/90 py-7 shadow-2xl shadow-black/50">
+            <CardHeader className="px-6">
+              <div className="mb-3 flex size-10 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+                <Lock className="size-5" aria-hidden="true" />
+              </div>
+              <h1 className="text-2xl font-medium tracking-tight">
+                Unlock device
+              </h1>
+              <CardDescription>
+                Choose a paired device and enter its dashboard passphrase.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="px-6">
+              <form
+                className="space-y-4"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  wait(true);
+                  fail("");
+                  const pass = String(
+                    new FormData(e.currentTarget).get("pass"),
+                  );
+                  e.currentTarget.reset();
+                  try {
+                    const candidate = await derive(pass, device);
+                    const [row] = await api(
+                      "dashboard_reports?device_id=eq." + device,
+                    );
+                    if (row) openBox(candidate, "report", row.box);
+                    unlock(candidate);
+                  } catch {
+                    fail("Unable to unlock report");
+                  } finally {
+                    wait(false);
+                  }
+                }}
+              >
+                <div className="space-y-2">
+                  <Label htmlFor="device">Device</Label>
+                  <select
+                    id="device"
+                    required
+                    value={device}
+                    onChange={(e) => select(e.target.value)}
+                    disabled={busy}
+                    className="h-11 w-full rounded-xl border border-input bg-background/60 px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  >
+                    <option value="">Choose a device</option>
+                    {session.devices.map((d) => (
+                      <option key={d.device_id} value={d.device_id}>
+                        {d.name} · {d.device_id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="pass">Dashboard passphrase</Label>
+                  <Input
+                    id="pass"
+                    required
+                    name="pass"
+                    type="password"
+                    autoComplete="off"
+                    className="h-11 rounded-xl bg-background/60"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    type="submit"
+                    disabled={busy}
+                    className="h-11 flex-1 rounded-xl"
+                  >
+                    Unlock
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={lock}
+                    className="h-11 rounded-xl"
+                  >
+                    <LogOut className="size-4" aria-hidden="true" />
+                    Sign out
+                  </Button>
+                </div>
+                <output className="block min-h-5 text-sm text-destructive">
+                  {error}
+                </output>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      </main>
+    );
+  }
+
   return (
-    <>
-      {session && (
-        <button className="secondary" onClick={lock} disabled={busy}>
-          Sign out
-        </button>
-      )}
-      {!session ? (
-        <>
-          <h1>Owner access</h1>
-          <p>Sign in to view your devices and manage queued requests.</p>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              wait(true);
-              fail("");
-              const data = new FormData(e.currentTarget);
-              e.currentTarget.reset();
-              try {
-                const auth = await request(
-                  "/auth/v1/token?grant_type=password",
-                  Object.fromEntries(data),
-                );
-                if (!owner || auth.user.id !== owner || !auth.access_token)
-                  throw Error();
-                const devices = await request(
-                  "/rest/v1/devices?select=device_id,name&limit=100",
-                  undefined,
-                  auth.access_token,
-                );
-                login({
-                  token: auth.access_token,
-                  devices,
-                  expires: auth.expires_at * 1000,
-                });
-                // Direct mode does not need an encrypted device report. When
-                // no report-producing device is paired, open the live gateway
-                // views immediately instead of blocking on a relay.
-                if (!devices.length) {
-                  select("direct");
-                  unlock(new Uint8Array(32));
-                }
-              } catch {
-                fail("Access denied");
-              } finally {
-                wait(false);
-              }
-            }}
-          >
-            <label>
-              Email
-              <input
-                name="email"
-                type="email"
-                autoComplete="username"
-                required
-              />
-            </label>
-            <label>
-              Password
-              <input
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                required
-              />
-            </label>
-            <button disabled={busy}>Sign in</button>
-          </form>
-        </>
-      ) : !key ? (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            wait(true);
-            fail("");
-            const pass = String(new FormData(e.currentTarget).get("pass"));
-            e.currentTarget.reset();
-            try {
-              const candidate = await derive(pass, device);
-              const [row] = await api(
-                "dashboard_reports?device_id=eq." + device,
-              );
-              if (row) openBox(candidate, "report", row.box);
-              unlock(candidate);
-            } catch {
-              fail("Unable to unlock report");
-            } finally {
-              wait(false);
-            }
-          }}
-        >
-          <label>
-            Device
-            <select
-              required
-              value={device}
-              onChange={(e) => select(e.target.value)}
-              disabled={busy}
-            >
-              <option value="">Choose a device</option>
-              {session.devices.map((d) => (
-                <option key={d.device_id} value={d.device_id}>
-                  {d.name} · {d.device_id}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Dashboard passphrase
-            <input required name="pass" type="password" autoComplete="off" />
-          </label>
-          <button disabled={busy}>Unlock</button>
-        </form>
-      ) : (
-        <Room api={api} device={device} secret={key} token={session.token} />
-      )}
-      <output>{error}</output>
-    </>
+    <Room
+      api={api}
+      device={device}
+      secret={key}
+      token={session.token}
+      onLock={lock}
+      busy={busy}
+    />
   );
 }
 
@@ -236,11 +451,15 @@ function Room({
   device,
   secret,
   token,
+  onLock,
+  busy,
 }: {
   api: Api;
   device: string;
   secret: Uint8Array;
   token: string;
+  onLock: () => void;
+  busy: boolean;
 }) {
   const [page, go] = useState("Overview");
   const [report, setReport] = useState<Report>({});
@@ -252,9 +471,11 @@ function Room({
   >([]);
   const [offline, warn] = useState(false);
   const [query, search] = useState("");
+  const [navQuery, filterPages] = useState("");
   const [notice, tell] = useState("");
-  const [busy, wait] = useState(false);
+  const [waiting, wait] = useState(false);
   const [refresh, tick] = useState(0);
+
   useEffect(() => {
     let stopped = false,
       timer: ReturnType<typeof setTimeout>;
@@ -317,6 +538,7 @@ function Room({
       clearTimeout(timer);
     };
   }, [refresh, device, secret, api]);
+
   async function send(kind: string, payload: unknown) {
     if (!stamp) return false;
     wait(true);
@@ -333,170 +555,380 @@ function Room({
       tell("Queued for device");
       return true;
     } catch {
-      tell("Submission unconfirmed. Check recent requests before retrying.");
+      tell(
+        "Submission unconfirmed. Check recent requests before retrying.",
+      );
       return false;
     } finally {
       wait(false);
     }
   }
+
+  const visibleGroups = pageGroups
+    .map((group) => ({
+      ...group,
+      pages: group.pages.filter((name) =>
+        name.toLowerCase().includes(navQuery.trim().toLowerCase()),
+      ),
+    }))
+    .filter((group) => group.pages.length > 0);
+
   return (
-    <>
-      <nav aria-label="Workspace">
-        {pages.map((p) => (
-          <button
-            key={p}
-            aria-pressed={p === page}
-            onClick={() => {
-              go(p);
-              tell("");
-              search("");
-            }}
-          >
-            {p}
-          </button>
-        ))}
-      </nav>
-      <h1>{page}</h1>
-      {!stamp && (
-        <p>Waiting for an encrypted device report. Requests are disabled.</p>
-      )}
-      {offline && <output>Refresh failed. Displayed data may be stale.</output>}
-      {page === "Overview" && (
-        <section>
-          <h2>Live gateway</h2>
-          <Direct token={token} path="/v1/status" />
-          <h2>Device report</h2>
-          <p>
-            Last heartbeat　{heartbeat || "Unknown"} · Report　
-            {stamp || "Waiting"}
-          </p>
-          {["Health", "Queues", "Errors"].map((group) => (
-            <p key={group}>
-              {group}: {(report[group] ?? []).length} entries
-            </p>
-          ))}
-          <p>
-            Direct mode reads live gateway data. Without a gateway URL, requests
-            use the encrypted relay to the phone.
-          </p>
-        </section>
-      )}
-      {page === "Status" && (
-        <section>
-          Last heartbeat　{heartbeat || "Unknown"}
-          <p>Report　{stamp || "Waiting"}</p>
-        </section>
-      )}
-      {page === "Tasks" && <Tasks token={token} />}
-      {page === "Approvals" && <Tasks token={token} status="waiting_approval" />}
-      {page === "Progress" && <Tasks token={token} finished />}
-      {page === "Workers" && <Workers token={token} />}
-      {page === "Patches" && <Workers token={token} patchesOnly />}
-      {page === "MCP" && <Direct token={token} path="/v1/integrations" />}
-      {page === "Providers" && <Providers token={token} />}
-      {page === "Routing" && <Routing token={token} />}
-      {page === "Local models" && <Models token={token} />}
-      {page === "Embeddings" && <Embeddings token={token} />}
-      {page === "Google" && <Google token={token} />}
-      {page === "Reminders" && <Reminders token={token} />}
-      {page === "Decisions" && (
-        <>
-          <Direct token={token} path="/v1/decisions" />
-          <Direct token={token} path="/v1/conflicts" />
-        </>
-      )}
-      {page === "Backup" && <Backup token={token} />}
-      {page === "Device" && (
-        <>
-          <Direct token={token} path="/v1/status" />
-          <Direct token={token} path="/v1/nodes" />
-        </>
-      )}
-      {page === "Telegram" && <SettingsPanel token={token} />}
-      {page === "Voice" && <SettingsPanel token={token} />}
-      {page === "Privacy" && <SettingsPanel token={token} />}
-      {page === "Vault" && <Vault device={device} />}
+    <div className="min-h-svh p-2 sm:p-3 lg:p-5">
+      <div className="mx-auto flex w-full max-w-[1680px] gap-4">
+        <aside className="sticky top-5 hidden h-[calc(100svh-2.5rem)] w-16 shrink-0 flex-col items-center justify-between rounded-[2rem] border border-border/70 bg-card/70 py-5 lg:flex">
+          <div className="flex flex-col items-center gap-6">
+            <BrandMark />
+            <nav aria-label="Shortcuts" className="flex flex-col items-center gap-2">
+              {quickPages.map((name) => {
+                const Icon = pageIcons[name];
+                const active = page === name;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    title={name}
+                    aria-label={`Go to ${name}`}
+                    onClick={() => {
+                      go(name);
+                      tell("");
+                      search("");
+                    }}
+                    className={cn(
+                      "flex size-10 items-center justify-center rounded-full border transition-colors",
+                      active
+                        ? "border-primary/40 bg-primary/15 text-primary"
+                        : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
+                    )}
+                  >
+                    <Icon className="size-4" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+          <div className="flex size-9 items-center justify-center rounded-full border border-primary/30 bg-primary/10 text-xs font-semibold text-primary">
+            X
+          </div>
+        </aside>
 
-      {page === "Chat" && (
-        <Chat token={token} relay={send} canRelay={!!stamp} />
-      )}
-      {page === "Memory" && (
-        <>
-          <MemoryTools token={token} />
-          <Direct token={token} path="/v1/decisions" />
-          <Direct token={token} path="/v1/conflicts" />
-          <label>
-            Search memory
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => search(e.target.value)}
+        <aside className="w-full shrink-0 lg:sticky lg:top-5 lg:h-[calc(100svh-2.5rem)] lg:w-64 lg:overflow-y-auto lg:pr-2 xl:w-72">
+          <div className="flex items-center gap-3 px-1">
+            <BrandMark className="size-9 rounded-xl" />
+            <div className="min-w-0">
+              <div className="text-sm font-medium tracking-tight">Project-X</div>
+              <div className="text-xs text-muted-foreground">Control room</div>
+            </div>
+          </div>
+
+          <div className="mt-6 hidden items-center gap-3 px-1 lg:flex">
+            <div className="flex size-10 items-center justify-center rounded-full border border-primary/30 bg-primary/10 text-sm font-semibold text-primary">
+              X
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-medium">Owner</div>
+              <div className="truncate text-xs text-muted-foreground">
+                Private workspace
+              </div>
+            </div>
+            <span className="ml-auto size-2 rounded-full bg-primary shadow-[0_0_12px_rgba(99,226,138,0.8)]" />
+          </div>
+
+          <div className="mt-6 hidden px-1 lg:block">
+            <div className="text-4xl font-normal leading-[1.05] tracking-tight">
+              Control
+              <br />
+              room
+            </div>
+          </div>
+
+          <div className="relative mt-5 lg:mt-6">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
             />
-          </label>
-        </>
-      )}
+            <Input
+              type="search"
+              value={navQuery}
+              onChange={(e) => filterPages(e.target.value)}
+              placeholder="Search pages"
+              aria-label="Search pages"
+              className="h-10 rounded-full border-border/70 bg-card/70 pl-9 text-sm"
+            />
+          </div>
 
-      {groups[page]?.map((group) => {
-        const entries = report[group] ?? [];
-        return (
-          <section key={group}>
-            <h2>{group}</h2>
-            {!entries.length && "No reported entries"}
-            {entries.map((text, index) => {
-              if (!text.toLowerCase().includes(query.toLowerCase()))
-                return null;
-              return page === "Memory" || page === "Settings" ? (
-                <form
-                  key={index + text}
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    send(
-                      group === "Facts"
-                        ? "fact"
-                        : group === "Chunks"
-                          ? "chunk"
-                          : "settings",
-                      {
-                        group,
-                        index,
-                        previous: text,
-                        value: new FormData(e.currentTarget).get("edit"),
-                      },
+          <nav aria-label="Pages" className="mt-5 space-y-4 px-1">
+            {visibleGroups.map((group) => (
+              <div key={group.label}>
+                <div className="mb-1.5 px-3 text-[0.65rem] font-medium uppercase tracking-[0.18em] text-muted-foreground">
+                  {group.label}
+                </div>
+                <div className="flex flex-wrap gap-1.5 lg:flex-col lg:flex-nowrap lg:gap-1">
+                  {group.pages.map((name) => {
+                    const Icon = pageIcons[name];
+                    const active = page === name;
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          go(name);
+                          tell("");
+                          search("");
+                        }}
+                        className={cn(
+                          "flex items-center justify-start gap-2.5 rounded-full px-3 py-2 text-left text-sm transition-colors",
+                          active
+                            ? "bg-primary font-medium text-primary-foreground"
+                            : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                        )}
+                      >
+                        <Icon className="size-4" aria-hidden="true" />
+                        <span>{name}</span>
+                      </button>
                     );
-                  }}
+                  })}
+                </div>
+              </div>
+            ))}
+            {!visibleGroups.length && (
+              <p className="px-3 text-sm text-muted-foreground">
+                No pages match
+              </p>
+            )}
+          </nav>
+
+          <div className="mt-6 rounded-2xl border border-border/70 bg-card/70 p-3">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="size-2 rounded-full bg-primary" />
+              Hosted on Vercel · API from A10
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onLock}
+              disabled={busy}
+              className="mt-3 w-full justify-start rounded-full text-muted-foreground hover:text-foreground"
+            >
+              <LogOut className="size-4" aria-hidden="true" />
+              Sign out
+            </Button>
+          </div>
+        </aside>
+
+        <main className="min-w-0 flex-1 pb-10">
+          <header className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[1.5rem] border border-border/60 bg-card/50 px-4 py-3">
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <span className="size-1.5 rounded-full bg-primary" />
+              Project-X
+              <span className="text-border">/</span>
+              <span className="text-foreground">{page}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full border border-border/70 bg-background/60 px-3 py-1 text-xs text-muted-foreground">
+                Vercel dashboard
+              </span>
+              <span className="rounded-full border border-border/70 bg-background/60 px-3 py-1 text-xs text-muted-foreground">
+                API from A10
+              </span>
+            </div>
+          </header>
+
+          <div className="mb-6">
+            <h1 className="text-3xl font-medium tracking-tight sm:text-4xl">
+              {page}
+            </h1>
+            <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
+              {pageDescriptions[page]}
+            </p>
+          </div>
+
+          <div className="space-y-4">
+            {!stamp && (
+              <p className="rounded-xl border border-border/60 bg-card/60 px-4 py-3 text-sm text-muted-foreground">
+                Waiting for an encrypted device report. Requests are disabled.
+              </p>
+            )}
+            {offline && (
+              <output className="block rounded-xl border border-amber-400/25 bg-amber-400/10 px-4 py-3 text-sm text-amber-200">
+                Refresh failed. Displayed data may be stale.
+              </output>
+            )}
+
+            {page === "Overview" && (
+              <Overview
+                token={token}
+                report={report}
+                stamp={stamp}
+                heartbeat={heartbeat}
+                history={history}
+                offline={offline}
+                onNavigate={go}
+              />
+            )}
+            {page === "Tasks" && <Tasks token={token} />}
+            {page === "Approvals" && (
+              <Tasks token={token} status="waiting_approval" />
+            )}
+            {page === "Progress" && <Tasks token={token} finished />}
+            {page === "Workers" && <Workers token={token} />}
+            {page === "Patches" && <Workers token={token} patchesOnly />}
+            {page === "MCP" && <Direct token={token} path="/v1/integrations" />}
+            {page === "Providers" && <Providers token={token} />}
+            {page === "Routing" && <Routing token={token} />}
+            {page === "Local models" && <Models token={token} />}
+            {page === "Embeddings" && <Embeddings token={token} />}
+            {page === "Google" && <Google token={token} />}
+            {page === "Reminders" && <Reminders token={token} />}
+            {page === "Decisions" && (
+              <div className="space-y-4">
+                <Direct token={token} path="/v1/decisions" />
+                <Direct token={token} path="/v1/conflicts" />
+              </div>
+            )}
+            {page === "Backup" && <Backup token={token} />}
+            {page === "Device" && (
+              <div className="space-y-4">
+                <Direct token={token} path="/v1/status" />
+                <Direct token={token} path="/v1/nodes" />
+              </div>
+            )}
+            {page === "Telegram" && <SettingsPanel token={token} />}
+            {page === "Voice" && <SettingsPanel token={token} />}
+            {page === "Privacy" && <SettingsPanel token={token} />}
+            {page === "Vault" && <Vault device={device} />}
+
+            {page === "Chat" && (
+              <Chat token={token} relay={send} canRelay={!!stamp} />
+            )}
+            {page === "Memory" && (
+              <div className="space-y-4">
+                <MemoryTools token={token} />
+                <div className="relative">
+                  <Label
+                    htmlFor="memory-search"
+                    className="mb-2 block text-sm text-muted-foreground"
+                  >
+                    Search memory
+                  </Label>
+                  <Input
+                    id="memory-search"
+                    type="search"
+                    value={query}
+                    onChange={(e) => search(e.target.value)}
+                    placeholder="Filter reported entries"
+                    className="h-10 rounded-xl bg-card/70"
+                  />
+                </div>
+                <Direct token={token} path="/v1/decisions" />
+                <Direct token={token} path="/v1/conflicts" />
+              </div>
+            )}
+
+            {groups[page]?.map((group) => {
+              const entries = report[group] ?? [];
+              return (
+                <Card
+                  key={group}
+                  className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none"
                 >
-                  <label>
-                    {group} {index + 1}
-                    <textarea
-                      name="edit"
-                      defaultValue={text}
-                      required
-                      maxLength={2000}
-                    />
-                  </label>
-                  <button disabled={busy}>Request edit</button>
-                </form>
-              ) : (
-                <p key={index}>{text}</p>
+                  <CardHeader className="flex flex-row items-center justify-between gap-3 px-5">
+                    <CardTitle className="text-base font-medium">{group}</CardTitle>
+                    <Badge variant="secondary">{entries.length}</Badge>
+                  </CardHeader>
+                  <CardContent className="space-y-3 px-5">
+                    {!entries.length && (
+                      <p className="text-sm text-muted-foreground">
+                        No reported entries
+                      </p>
+                    )}
+                    {entries.map((text, index) => {
+                      if (!text.toLowerCase().includes(query.toLowerCase()))
+                        return null;
+                      return page === "Memory" || page === "Settings" ? (
+                        <form
+                          key={index + text}
+                          className="space-y-3 rounded-2xl border border-border/60 bg-background/40 p-4"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            send(
+                              group === "Facts"
+                                ? "fact"
+                                : group === "Chunks"
+                                  ? "chunk"
+                                  : "settings",
+                              {
+                                group,
+                                index,
+                                previous: text,
+                                value: new FormData(e.currentTarget).get("edit"),
+                              },
+                            );
+                          }}
+                        >
+                          <label className="block text-sm text-muted-foreground">
+                            {group} {index + 1}
+                            <Textarea
+                              name="edit"
+                              defaultValue={text}
+                              required
+                              maxLength={2000}
+                              className="mt-2 min-h-20 bg-background/60"
+                            />
+                          </label>
+                          <Button type="submit" size="sm" disabled={busy}>
+                            Request edit
+                          </Button>
+                        </form>
+                      ) : (
+                        <p key={index} className="text-sm text-muted-foreground">
+                          {text}
+                        </p>
+                      );
+                    })}
+                  </CardContent>
+                </Card>
               );
             })}
-          </section>
-        );
-      })}
-      <output>{notice}</output>
-      {["Chat", "Memory", "Settings", "Status"].includes(page) && (
-        <>
-          <h2>Recent requests</h2>
-          {history.map((m) => (
-            <article key={m.id}>
-              <strong>{m.kind}</strong>
-              <p>{m.text}</p>
-              <span>{m.result ?? "pending"}</span>
-            </article>
-          ))}
-        </>
-      )}
-    </>
+
+            <output className="block text-sm text-amber-200">{notice}</output>
+
+            {["Chat", "Memory", "Settings", "Status"].includes(page) && (
+              <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+                <CardHeader className="px-5">
+                  <CardTitle className="text-base font-medium">
+                    Recent requests
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3 px-5">
+                  {!history.length && (
+                    <p className="text-sm text-muted-foreground">
+                      No recent requests
+                    </p>
+                  )}
+                  {history.map((m) => (
+                    <article
+                      key={m.id}
+                      className="rounded-2xl border border-border/60 bg-background/40 p-4"
+                    >
+                      <strong className="text-xs uppercase tracking-[0.16em] text-primary">
+                        {m.kind}
+                      </strong>
+                      <p className="mt-1 text-sm">{m.text}</p>
+                      <span className="text-xs text-muted-foreground">
+                        {m.result ?? "pending"}
+                      </span>
+                    </article>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </main>
+      </div>
+    </div>
   );
 }
 
@@ -514,6 +946,13 @@ type Task = {
   retries?: number;
   checkpoint?: string | null;
 };
+
+function taskBadge(status: string) {
+  if (status === "done") return "default" as const;
+  if (status === "waiting_approval" || status === "queued") return "secondary" as const;
+  if (status === "failed" || status === "unknown") return "destructive" as const;
+  return "outline" as const;
+}
 
 // Direct mode reads the real task table from the phone gateway. The server
 // route checks the Supabase session and holds the gateway token.
@@ -586,43 +1025,86 @@ function Tasks({
     return () => clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
+  const visible = items.filter(
+    (t) =>
+      (!status || t.status === status) &&
+      (!kind || t.kind === kind) &&
+      (!finished ||
+        ["done", "failed", "cancelled", "unknown"].includes(t.status)),
+  );
   return (
-    <section>
-      <p>
-        Live task state from the phone. A task that waits for approval shows
-        the approval count. The result is the recorded reply.
+    <section className="space-y-3">
+      <p className="text-sm text-muted-foreground">
+        Live task state from the phone. A task that waits for approval shows the
+        approval count. The result is the recorded reply.
       </p>
-      {!items.length && "No tasks reported"}
-      {items
-        .filter(
-          (t) =>
-            (!status || t.status === status) &&
-            (!kind || t.kind === kind) &&
-            (!finished || ["done", "failed", "cancelled", "unknown"].includes(t.status)),
-        )
-        .map((t) => (
-        <article key={t.id}>
-          <strong>
-            #{t.id} · {t.status}
-          </strong>
-          <p>{t.title}</p>
-          <span>
-            {t.kind} · {t.channel} · approvals {t.approvals}
-          </span>
-          {t.next_action && <p>Next: {t.next_action}</p>}
-          {t.result && <p>Result: {t.result}</p>}
-          <button disabled={busy} onClick={() => act(t.id, "approve")}>
-            Approve
-          </button>
-          <button disabled={busy} onClick={() => act(t.id, "cancel")}>
-            Cancel
-          </button>
-          <button disabled={busy} onClick={() => act(t.id, "resume")}>
-            Resume
-          </button>
+      {!items.length && (
+        <Card className="rounded-2xl border-dashed border-border/70 bg-card/70 py-10 text-center shadow-none">
+          <CardContent className="text-sm text-muted-foreground">
+            No tasks reported
+          </CardContent>
+        </Card>
+      )}
+      {visible.map((t) => (
+        <article
+          key={t.id}
+          className="rounded-2xl border border-border/70 bg-card/80 p-4 shadow-none"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>#{t.id}</span>
+                <Badge variant={taskBadge(t.status)}>{t.status}</Badge>
+                <span>{t.kind}</span>
+                <span>·</span>
+                <span>{t.channel}</span>
+                <span>·</span>
+                <span>approvals {t.approvals}</span>
+              </div>
+              <p className="mt-2 break-words font-medium">{t.title}</p>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => act(t.id, "approve")}
+                className="rounded-full"
+              >
+                Approve
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => act(t.id, "cancel")}
+                className="rounded-full"
+              >
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => act(t.id, "resume")}
+                className="rounded-full"
+              >
+                Resume
+              </Button>
+            </div>
+          </div>
+          {t.next_action && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Next: {t.next_action}
+            </p>
+          )}
+          {t.result && (
+            <p className="mt-2 rounded-xl border border-border/60 bg-background/40 px-3 py-2 text-sm">
+              Result: {t.result}
+            </p>
+          )}
         </article>
-        ))}
-      <output>{note}</output>
+      ))}
+      <output className="block text-sm text-amber-200">{note}</output>
     </section>
   );
 }
@@ -643,7 +1125,13 @@ type Patch = {
 };
 
 // Direct mode reads workers and proposed patches from the phone gateway.
-function Workers({ token, patchesOnly }: { token: string; patchesOnly?: boolean }) {
+function Workers({
+  token,
+  patchesOnly,
+}: {
+  token: string;
+  patchesOnly?: boolean;
+}) {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [patches, setPatches] = useState<Patch[]>([]);
   const [note, tell] = useState("");
@@ -708,39 +1196,95 @@ function Workers({ token, patchesOnly }: { token: string; patchesOnly?: boolean 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
   return (
-    <section>
-      {!patchesOnly && <h2>Workers</h2>}
-      {!patchesOnly && !workers.length && "No workers registered"}
-      {!patchesOnly && workers.map((w) => (
-        <article key={w.id}>
-          <strong>{w.name}</strong> · {w.status}
-          <p>
-            Last seen {w.last_seen}
-            {w.lease_task != null && ` · task #${w.lease_task}`}
-          </p>
-        </article>
-      ))}
-      <h2>Proposed patches</h2>
-      {!patches.length && "No proposed patches"}
-      {patches.map((p) => (
-        <article key={p.id}>
-          <strong>
-            Patch #{p.id} · task #{p.task_id} · {p.status}
-          </strong>
-          <pre>{p.patch.slice(0, 2000)}</pre>
-          {p.status === "pending" && (
-            <>
-              <button disabled={busy} onClick={() => decide(p.id, "approve")}>
-                Approve
-              </button>
-              <button disabled={busy} onClick={() => decide(p.id, "reject")}>
-                Reject
-              </button>
-            </>
+    <section className="space-y-4">
+      {!patchesOnly && (
+        <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+          <CardHeader className="px-5">
+            <CardTitle className="text-base font-medium">Workers</CardTitle>
+            <CardDescription>
+              Registered worker nodes and their current task.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 px-5">
+            {!workers.length && (
+              <p className="text-sm text-muted-foreground">
+                No workers registered
+              </p>
+            )}
+            {workers.map((w) => (
+              <article
+                key={w.id}
+                className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-background/40 px-4 py-3"
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className={cn(
+                      "size-2 rounded-full",
+                      w.status === "offline" ? "bg-muted-foreground" : "bg-primary",
+                    )}
+                  />
+                  <strong className="text-sm font-medium">{w.name}</strong>
+                  <span className="text-xs text-muted-foreground">
+                    · {w.status}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Last seen {w.last_seen}
+                  {w.lease_task != null && ` · task #${w.lease_task}`}
+                </p>
+              </article>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+      <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+        <CardHeader className="px-5">
+          <CardTitle className="text-base font-medium">Proposed patches</CardTitle>
+          <CardDescription>
+            Nothing is pushed or deployed without your decision.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 px-5">
+          {!patches.length && (
+            <p className="text-sm text-muted-foreground">No proposed patches</p>
           )}
-        </article>
-      ))}
-      <output>{note}</output>
+          {patches.map((p) => (
+            <article
+              key={p.id}
+              className="rounded-2xl border border-border/60 bg-background/40 p-4"
+            >
+              <strong className="text-sm font-medium">
+                Patch #{p.id} · task #{p.task_id} · {p.status}
+              </strong>
+              <pre className="mt-3 max-h-64 overflow-auto rounded-xl border border-border/60 bg-black/50 p-3 text-xs text-muted-foreground">
+                {p.patch.slice(0, 2000)}
+              </pre>
+              {p.status === "pending" && (
+                <div className="mt-3 flex gap-2">
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => decide(p.id, "approve")}
+                    className="rounded-full"
+                  >
+                    Approve
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => decide(p.id, "reject")}
+                    className="rounded-full"
+                  >
+                    Reject
+                  </Button>
+                </div>
+              )}
+            </article>
+          ))}
+          <output className="block text-sm text-amber-200">{note}</output>
+        </CardContent>
+      </Card>
     </section>
   );
 }
@@ -753,11 +1297,14 @@ function Direct({ token, path }: { token: string; path: string }) {
     let stopped = false;
     async function load() {
       try {
-        const response = await fetch("/api/direct?path=" + path, {
-          headers: { Authorization: "Bearer " + token },
-          cache: "no-store",
-          signal: AbortSignal.timeout(15000),
-        });
+        const response = await fetch(
+          "/api/direct?path=" + encodeURIComponent(path),
+          {
+            headers: { Authorization: "Bearer " + token },
+            cache: "no-store",
+            signal: AbortSignal.timeout(15000),
+          },
+        );
         if (response.status === 503) {
           tell(
             "Direct mode is off. Set JARVIS_GATEWAY_URL and JARVIS_GATEWAY_TOKEN on the server.",
@@ -779,10 +1326,14 @@ function Direct({ token, path }: { token: string; path: string }) {
     };
   }, [path, token]);
   return (
-    <section>
-      <pre>{data ? JSON.stringify(data, null, 2) : "Waiting for data"}</pre>
-      <output>{note}</output>
-    </section>
+    <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+      <CardContent className="space-y-3 px-5">
+        <pre className="max-h-[420px] overflow-auto rounded-xl border border-border/60 bg-black/50 p-4 text-xs leading-relaxed text-muted-foreground">
+          {data ? JSON.stringify(data, null, 2) : "Waiting for data"}
+        </pre>
+        <output className="block text-sm text-amber-200">{note}</output>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -836,7 +1387,9 @@ function Chat({
         },
         body: JSON.stringify({ path: "/v1/chat", text }),
         cache: "no-store",
-        signal: AbortSignal.timeout(15000),
+        // Cloud replies through the phone tunnel can take longer than a
+        // pure local rule answer. Vercel allows up to 30s for this route.
+        signal: AbortSignal.timeout(30000),
       });
       if (!response.ok) throw Error();
       const data = await response.json();
@@ -857,46 +1410,97 @@ function Chat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
   return (
-    <section>
-      <p>
-        {direct === true
-          ? "Direct mode: this page reads and writes the live gateway."
-          : direct === false
-            ? "Relay mode: messages are encrypted and queued for the phone."
-            : "Checking gateway..."}
-      </p>
+    <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+      <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+        <CardHeader className="px-5">
+          <CardTitle className="text-base font-medium">Ask X</CardTitle>
+          <CardDescription>
+            {direct === true
+              ? "Direct mode: this page reads and writes the live gateway."
+              : direct === false
+                ? "Relay mode: messages are encrypted and queued for the phone."
+                : "Checking gateway..."}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4 px-5">
+          <form
+            className="space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const form = e.currentTarget;
+              const text = String(
+                new FormData(form).get("question") ?? "",
+              );
+              if (!text.trim()) return;
+              // Clear before the request so a fast next message is not lost
+              // when the reply arrives.
+              form.reset();
+              await ask(text);
+            }}
+          >
+            <Label htmlFor="question" className="text-sm text-muted-foreground">
+              Question
+            </Label>
+            <Textarea
+              id="question"
+              required
+              name="question"
+              maxLength={1000}
+              disabled={busy}
+              placeholder="Ask X something..."
+              className="min-h-24 rounded-xl bg-background/60"
+            />
+            <p className="text-xs text-muted-foreground">
+              Keep vault values and credentials out of requests.
+            </p>
+            <Button
+              type="submit"
+              disabled={busy || (!direct && !canRelay)}
+              className="rounded-full px-5"
+            >
+              Send
+            </Button>
+          </form>
+          <output className="block whitespace-pre-wrap rounded-xl border border-primary/25 bg-primary/10 px-4 py-3 text-sm text-foreground">
+            {note}
+          </output>
+        </CardContent>
+      </Card>
       {direct === true && (
-        <>
-          <h2>Shared chat history</h2>
-          {!items.length && "No chat messages yet"}
-          {items.slice(0, 20).map((t) => (
-            <article key={t.id}>
-              <strong>
-                #{t.id} · {t.status}
-              </strong>
-              <p>{t.title}</p>
-              {t.result && <span>{t.result}</span>}
-            </article>
-          ))}
-        </>
+        <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+          <CardHeader className="px-5">
+            <CardTitle className="text-base font-medium">
+              Shared chat history
+            </CardTitle>
+            <CardDescription>Recent chat tasks from the gateway.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 px-5">
+            {!items.length && (
+              <p className="text-sm text-muted-foreground">
+                No chat messages yet
+              </p>
+            )}
+            {items.slice(0, 20).map((t) => (
+              <article
+                key={t.id}
+                className="rounded-xl border border-border/60 bg-background/40 px-3 py-2"
+              >
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span>#{t.id}</span>
+                  <Badge variant="secondary">{t.status}</Badge>
+                </div>
+                <p className="mt-1 text-sm">{t.title}</p>
+                {t.result && (
+                  <span className="mt-1 block text-xs text-primary">
+                    {t.result}
+                  </span>
+                )}
+              </article>
+            ))}
+          </CardContent>
+        </Card>
       )}
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const form = e.currentTarget;
-          const text = String(new FormData(form).get("question") ?? "");
-          if (text.trim() && (await ask(text))) form.reset();
-        }}
-      >
-        <label>
-          Question
-          <textarea required name="question" maxLength={1000} />
-        </label>
-        <p>Keep vault values and credentials out of requests.</p>
-        <button disabled={busy || (!direct && !canRelay)}>Send</button>
-      </form>
-      <output>{note}</output>
-    </section>
+    </div>
   );
 }
 
@@ -916,7 +1520,7 @@ function MemoryTools({ token }: { token: string }) {
         },
         body: JSON.stringify(body),
         cache: "no-store",
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(20000),
       });
       if (response.status === 503) {
         tell("Direct mode is off. Use the encrypted edit request below.");
@@ -932,63 +1536,125 @@ function MemoryTools({ token }: { token: string }) {
     }
   }
   return (
-    <section>
-      <h2>Corrections, provenance and deletion</h2>
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const form = e.currentTarget;
-          const data = new FormData(form);
-          const key = String(data.get("key") ?? "").trim();
-          const value = String(data.get("value") ?? "").trim();
-          if (!key || !value) return;
-          await post({ path: "/v1/chat", text: `correct my ${key} to ${value}` }, true, "Correction sent.");
-          form.reset();
-        }}
-      >
-        <label>
-          Fact key
-          <input required name="key" maxLength={64} />
-        </label>
-        <label>
-          New value
-          <input required name="value" maxLength={80} />
-        </label>
-        <button disabled={busy}>Correct fact</button>
-      </form>
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const form = e.currentTarget;
-          const key = String(new FormData(form).get("key") ?? "").trim();
-          if (!key) return;
-          await post({ path: "/v1/chat", text: `where did you learn my ${key}?` }, true, "Source lookup sent.");
-          form.reset();
-        }}
-      >
-        <label>
-          Fact key for source lookup
-          <input required name="key" maxLength={64} />
-        </label>
-        <button disabled={busy}>Show source</button>
-      </form>
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const form = e.currentTarget;
-          const key = String(new FormData(form).get("key") ?? "").trim();
-          if (!key || !window.confirm("Delete the live fact for this key?")) return;
-          await post({ path: "/v1/facts/delete", key }, false, "Fact deleted.");
-          form.reset();
-        }}
-      >
-        <label>
-          Fact key to delete
-          <input required name="key" maxLength={64} />
-        </label>
-        <button disabled={busy}>Delete fact</button>
-      </form>
-      <output>{note}</output>
-    </section>
+    <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+      <CardHeader className="px-5">
+        <CardTitle className="text-base font-medium">
+          Corrections, provenance and deletion
+        </CardTitle>
+        <CardDescription>
+          Changes go to the live gateway and keep their source history.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-4 px-5 md:grid-cols-3">
+        <form
+          className="space-y-3 rounded-2xl border border-border/60 bg-background/40 p-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const data = new FormData(form);
+            const key = String(data.get("key") ?? "").trim();
+            const value = String(data.get("value") ?? "").trim();
+            if (!key || !value) return;
+            await post(
+              { path: "/v1/chat", text: `correct my ${key} to ${value}` },
+              true,
+              "Correction sent.",
+            );
+            form.reset();
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor="correct-key">Fact key</Label>
+            <Input
+              id="correct-key"
+              required
+              name="key"
+              maxLength={64}
+              className="bg-background/60"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="correct-value">New value</Label>
+            <Input
+              id="correct-value"
+              required
+              name="value"
+              maxLength={80}
+              className="bg-background/60"
+            />
+          </div>
+          <Button type="submit" size="sm" disabled={busy}>
+            Correct fact
+          </Button>
+        </form>
+        <form
+          className="space-y-3 rounded-2xl border border-border/60 bg-background/40 p-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const key = String(new FormData(form).get("key") ?? "").trim();
+            if (!key) return;
+            await post(
+              { path: "/v1/chat", text: `where did you learn my ${key}?` },
+              true,
+              "Source lookup sent.",
+            );
+            form.reset();
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor="source-key">Fact key for source lookup</Label>
+            <Input
+              id="source-key"
+              required
+              name="key"
+              maxLength={64}
+              className="bg-background/60"
+            />
+          </div>
+          <Button type="submit" size="sm" variant="outline" disabled={busy}>
+            Show source
+          </Button>
+        </form>
+        <form
+          className="space-y-3 rounded-2xl border border-border/60 bg-background/40 p-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const key = String(new FormData(form).get("key") ?? "").trim();
+            if (!key || !window.confirm("Delete the live fact for this key?"))
+              return;
+            await post(
+              { path: "/v1/facts/delete", key },
+              false,
+              "Fact deleted.",
+            );
+            form.reset();
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor="delete-key">Fact key to delete</Label>
+            <Input
+              id="delete-key"
+              required
+              name="key"
+              maxLength={64}
+              className="bg-background/60"
+            />
+          </div>
+          <Button
+            type="submit"
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+          >
+            Delete fact
+          </Button>
+        </form>
+      </CardContent>
+      <CardContent className="px-5">
+        <output className="block text-sm text-amber-200">{note}</output>
+      </CardContent>
+    </Card>
   );
 }

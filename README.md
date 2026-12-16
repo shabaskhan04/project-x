@@ -181,7 +181,7 @@ is not retried automatically.
 | Morning brief | Opt-in, paused by default; read-only MCP tools; seen-line dedupe; vault-safe output | Host-tested |
 | Context packet | `POST /v1/context/packet` gives a provider-scoped packet of approved facts and unconfirmed records; never vault values | Host-tested |
 | Backup | Encrypted snapshots and changes to Supabase, checksummed restore into a fresh database | Host-tested with local Supabase; live account open |
-| Dashboard | Next.js owner view with Supabase Auth and RLS; task list and approve/cancel/resume in direct mode | Host-tested; live session and browser view open |
+| Dashboard | Next.js + Tailwind + shadcn/ui + Recharts owner view on Vercel; Supabase Auth and RLS; direct gateway API from the A10 through an HTTPS tunnel | Host-tested; live Vercel session open |
 | Linux worker | Disposable checkout, no remotes, cleared credentials, namespace-isolated by default, writes `patch.diff` and tests | Host-tested with a fake backend; live worker open |
 | Packaging | ARM64 and ARMv7 Android release archive with checksums, SBOM and startup scripts | Builds on host; not run on the A10 |
 
@@ -208,12 +208,14 @@ source checkout (or verifies package checksums), saves private settings in
 setup asks for optional parts: a Groq API key, a Telegram bot token, and
 Supabase dashboard settings (project URL, public anon key, owner Auth UUID).
 Press Enter to skip any part. With Supabase values, setup writes
-`dashboard/.env.local` and offers to build and start the dashboard. Open a new
-terminal and run `xcore` to chat. Type `/exit` to leave the chat.
+`dashboard/.env.local`, asks for an optional public HTTPS gateway URL and
+prints the variables to add in Vercel. Host the dashboard on Vercel; the phone
+serves only the gateway API. See [docs/VERCEL_DASHBOARD.md](docs/VERCEL_DASHBOARD.md).
+Open a new terminal and run `xcore` to chat. Type `/exit` to leave the chat.
 
 - `xcore start`, `xcore stop`, `xcore restart` control the background gateway.
 - `xcore configure` (alias `xcore setup`) changes cloud, Telegram or dashboard settings.
-- `xcore dashboard` starts the dashboard (builds if needed); `xcore dashboard stop` stops it.
+- `xcore dashboard` starts a local dashboard preview (builds if needed); `xcore dashboard stop` stops it.
 - `xcore diagnose` (alias `doctor`) checks optional services.
 - `xcore backup [file]`, `xcore restore FILE`, `xcore update`, `xcore uninstall`.
 - `xcore status`, `xcore chat "..."` and other CLI commands also work.

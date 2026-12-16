@@ -1,5 +1,34 @@
 # PROGRESS
 
+## shadcn dashboard hosted on Vercel · 2026-12-16
+
+- `dashboard/`: rebuilt the UI with Tailwind CSS 4, shadcn/ui components
+  (Radix, `class-variance-authority`, `clsx`, `tailwind-merge`, `lucide-react`)
+  and Recharts. Dark control-room layout with an icon rail, grouped page
+  sidebar with page search, status cards, task activity area chart, task
+  completion gauge, recent tasks table, and restyled Chat, Tasks, Workers,
+  Vault and control screens. All values still come from the real gateway; empty
+  states stay empty. Playwright labels and routes are unchanged.
+- Vercel hosting: `dashboard/.env.example`, `docs/VERCEL_DASHBOARD.md`, and
+  `/api/direct` and `/api/tasks` now use `maxDuration = 30` with a 25 second
+  gateway proxy timeout. The phone runs only the gateway API; the dashboard is
+  hosted on Vercel and calls the phone through a Cloudflare Tunnel or Tailscale
+  Funnel HTTPS URL. The CSP allows inline style attributes for charts while
+  scripts stay nonce-only.
+- `xcore.sh`: setup asks for an optional public HTTPS gateway URL for Vercel
+  and writes it as `JARVIS_GATEWAY_URL` in `dashboard/.env.local`; local preview
+  starts only when asked (`[y/N]`). Setup prints the Vercel variable names and
+  guide path.
+- Docs updated: `SETUP.md`, `README.md`, `docs/OWNER_PRETEST_LINUX.md`,
+  `docs/stage-13.md`.
+
+Verified on host: `cd dashboard && npm run build` passed; `npx playwright test
+ direct.spec.ts` passed (1 passed) against a real temporary gateway and auth
+fixture; Overview, Tasks and login screens were viewed in Chromium with
+synthetic tasks. Not verified: live Vercel deployment, live Supabase project,
+Cloudflare/Tailscale tunnel on the A10, or `dashboard.spec.ts` (needs the
+Supabase fixture).
+
 ## Keep shell port and dashboard address in sync · 2026-12-16
 
 - `xcore.sh`: `load_env` no longer clears `JARVIS_PORT` or

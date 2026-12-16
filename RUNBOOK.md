@@ -92,9 +92,9 @@ Ask the agent (inside the Stage 4 session) to write `scripts/fetch-models.sh` th
 ```bash
 npx supabase init && npx supabase start      # local Supabase in Docker for tests (needs Docker)
 npx supabase login && npx supabase link --project-ref <your-ref> && npx supabase db push   # cloud project
-npm i -g vercel && cd dashboard && vercel     # deploy the dashboard
+npm i -g vercel && cd dashboard && vercel     # deploy the dashboard (root directory: dashboard)
 ```
-Put keys in Vercel's environment settings and your local `.env` (gitignored). The phone only ever gets a user token, never the service-role key.
+Put `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `OWNER_ID`, `JARVIS_GATEWAY_URL` (HTTPS tunnel to the phone gateway) and `JARVIS_GATEWAY_TOKEN` in Vercel's environment settings. See [docs/VERCEL_DASHBOARD.md](docs/VERCEL_DASHBOARD.md). The phone only ever gets a user token, never the service-role key.
 When Stage 12 asks for the sync passphrase, store it in a password manager AND print/save the recovery key it shows once. Without them the encrypted backup cannot be read.
 
 ## 10. Packaging for the phone (Stage 16)

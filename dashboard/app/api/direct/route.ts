@@ -1,7 +1,10 @@
 // Direct mode: read-only status views and patch decisions from the phone
 // gateway. The browser never sees the gateway token. The Supabase session
 // proves the caller is the owner, then this server route calls the gateway.
+// On Vercel, JARVIS_GATEWAY_URL is the public HTTPS tunnel URL to the phone.
 export const dynamic = "force-dynamic";
+// Allow a cloud reply that goes Vercel -> tunnel -> phone -> provider.
+export const maxDuration = 30;
 
 const LIMIT = 65536;
 const GET_PATHS = new Set([
@@ -115,7 +118,7 @@ async function call(
         "Content-Type": "application/json",
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(25000),
       cache: "no-store",
     });
     const text = (await response.text()).slice(0, LIMIT);

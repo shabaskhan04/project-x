@@ -432,11 +432,15 @@ records, with source and time. It does not contain any vault value.
 
 ---
 
-## 5. Connect the dashboard (direct mode)
+## 5. Connect the dashboard (Vercel host, A10 API)
 
-Direct mode lets the dashboard server call the local gateway. The gateway
-token stays on the server and never goes to the browser. The dashboard also
-needs a Supabase Auth session for the owner.
+The dashboard should run on Vercel, not on the phone. Only the gateway API
+comes from the A10, so the dashboard uses no phone RAM. Direct mode lets the
+Vercel server routes call the gateway over an HTTPS tunnel. The gateway token
+stays on the server and never goes to the browser. The dashboard also needs a
+Supabase Auth session for the owner. The full guide is
+[VERCEL_DASHBOARD.md](VERCEL_DASHBOARD.md). For this alpha test you can use a
+local preview on the laptop.
 
 Create a dashboard token with the scopes used by the direct views:
 
@@ -480,13 +484,17 @@ key in the dashboard.
 3. Run `bash xcore.sh setup`. Give the Supabase project URL, the public anon
    key and the owner Auth UUID. Setup checks the project, creates the
    dashboard gateway token, writes `dashboard/.env.local` with mode `600`,
-   and offers to build and start the dashboard. After a later change use
-   `xcore dashboard`.
-4. Open `http://127.0.0.1:3000` in a browser and sign in as the owner.
+   and asks for an optional public HTTPS gateway URL for the Vercel dashboard.
+   Copy the printed variables into Vercel Project Settings → Environment
+   Variables (see [VERCEL_DASHBOARD.md](VERCEL_DASHBOARD.md)). Setup can also
+   build and start a local preview on the laptop.
+4. Open your Vercel URL, or `http://127.0.0.1:3000` for the local preview, in
+   a browser and sign in as the owner.
 
 The manual path is the same: create `dashboard/.env.local` with `SUPABASE_URL`,
-`SUPABASE_ANON_KEY`, `OWNER_ID`, `JARVIS_GATEWAY_URL` (for example
-`http://127.0.0.1:8766` from `env.sh`) and `JARVIS_GATEWAY_TOKEN` (from
+`SUPABASE_ANON_KEY`, `OWNER_ID`, `JARVIS_GATEWAY_URL` (the HTTPS tunnel URL,
+for example `https://gateway.example.ts.net`, or `http://127.0.0.1:8766` from
+`env.sh` for a local preview) and `JARVIS_GATEWAY_TOKEN` (from
 `$XCORE_HOME/dashboard-token.json`), then run `npm ci && npm run build && npm
 start -- -H 127.0.0.1 -p 3000` in `dashboard/`.
 
@@ -506,7 +514,7 @@ Check:
 Stop the dashboard with `Ctrl+C`. Remove `dashboard/.env.local` after testing.
 Never commit or deploy it.
 
-- [ ] Owner sign-in worked.
+- [ ] Owner sign-in worked (Vercel URL or local preview).
 - [ ] Non-owner access was denied.
 - [ ] Direct Chat and Tasks actions worked.
 - [ ] All pages loaded with real or clear empty state.

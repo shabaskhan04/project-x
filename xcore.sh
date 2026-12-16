@@ -38,6 +38,7 @@ BOT_TOKEN=""
 SUPABASE_URL=""
 SUPABASE_ANON_KEY=""
 OWNER_ID=""
+GATEWAY_PUBLIC_URL=""
 DASH_CLEAR=0
 PROBE_A="https://www.gstatic.com/generate_204"
 PROBE_B="https://connectivitycheck.gstatic.com/generate_204"
@@ -610,8 +611,56 @@ install_launcher() {
   esac
 }
 
+ask_gateway_public_url() {
+  local current="" input=""
+  current=$(dash_env_value JARVIS_GATEWAY_URL)
+  case "$current" in
+    http://127.0.0.1:* | http://localhost:* | "") current="" ;;
+  esac
+  if [ "${XCORE_GATEWAY_URL+x}" = "x" ]; then
+    input="${XCORE_GATEWAY_URL%/}"
+    case "$input" in
+      off | OFF | none) input="" ;;
+    esac
+    if [ -z "$input" ] || [[ "$input" =~ ^https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._~/-]*)?$ ]]; then
+      GATEWAY_PUBLIC_URL="$input"
+    else
+      say "Skipping public gateway URL: use an https:// URL."
+      GATEWAY_PUBLIC_URL=""
+    fi
+    return 0
+  fi
+  if [ ! -t 0 ]; then
+    GATEWAY_PUBLIC_URL="$current"
+    return 0
+  fi
+  while true; do
+    if [ -n "$current" ]; then
+      read -r -p "Public HTTPS gateway URL for the Vercel dashboard (Enter keeps current, 'off' clears): " input
+    else
+      read -r -p "Public HTTPS gateway URL for the Vercel dashboard (Enter skips direct mode): " input
+    fi
+    input=${input%/}
+    if [ -z "$input" ]; then
+      GATEWAY_PUBLIC_URL="$current"
+      return 0
+    fi
+    if [ "$input" = "off" ] || [ "$input" = "OFF" ] || [ "$input" = "none" ]; then
+      GATEWAY_PUBLIC_URL=""
+      say "Vercel direct mode URL cleared."
+      return 0
+    fi
+    if [[ "$input" =~ ^https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._~/-]*)?$ ]]; then
+      GATEWAY_PUBLIC_URL="$input"
+      return 0
+    fi
+    say "Use the https:// tunnel URL to the gateway, for example https://gateway.example.ts.net"
+  done
+}
+
 write_dashboard() {
   local port="${JARVIS_PORT:-8765}" json="" token="" tmp="" dtmp=""
+  local gateway_url="${GATEWAY_PUBLIC_URL:-http://127.0.0.1:$port}"
   json=$(cd "$DATA_DIR" && "$JARVIS" token new --scope admin,tasks,status,chat,time,memory:read,memory:write,worker 2>/dev/null) || json=""
   if command -v python3 >/dev/null 2>&1; then
     token=$(printf '%s' "$json" | python3 -c 'import json, sys
@@ -629,7 +678,7 @@ print(json.load(sys.stdin)["token"])' 2>/dev/null || true)
     printf 'SUPABASE_URL=%s\n' "$SUPABASE_URL"
     printf 'SUPABASE_ANON_KEY=%s\n' "$SUPABASE_ANON_KEY"
     printf 'OWNER_ID=%s\n' "$OWNER_ID"
-    printf 'JARVIS_GATEWAY_URL=http://127.0.0.1:%s\n' "$port"
+    printf 'JARVIS_GATEWAY_URL=%s\n' "$gateway_url"
     printf 'JARVIS_GATEWAY_TOKEN=%s\n' "$token"
   } >"$dtmp"
   chmod 600 "$dtmp"
@@ -722,6 +771,10 @@ setup() {
   ask_key
   ask_bot
   ask_supabase
+  GATEWAY_PUBLIC_URL=""
+  if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ] && [ -n "$OWNER_ID" ]; then
+    ask_gateway_public_url
+  fi
   build_jarvis
   mkdir -p "$DATA_DIR"
   chmod 700 "$DATA_DIR"
@@ -749,11 +802,20 @@ setup() {
     write_dashboard
     dashboard_on=1
     say "Dashboard settings: $DASH_ENV (mode 600). Gateway token: $DATA_DIR/dashboard-token.json (mode 600)."
+    say "Dashboard host: Vercel (root directory dashboard). Set these Vercel variables:"
+    say "  SUPABASE_URL, SUPABASE_ANON_KEY, OWNER_ID, JARVIS_GATEWAY_URL, JARVIS_GATEWAY_TOKEN"
+    if [ -n "$GATEWAY_PUBLIC_URL" ]; then
+      say "  Direct mode URL: $GATEWAY_PUBLIC_URL"
+    else
+      say "  No public HTTPS gateway URL yet: set JARVIS_GATEWAY_URL in Vercel to a tunnel URL."
+    fi
+    say "  Copy the token value from $DATA_DIR/dashboard-token.json. Keep it server-side."
+    say "  Guide: $REPO/docs/VERCEL_DASHBOARD.md"
     local do_start=0 start_it=""
     if [ -t 0 ]; then
-      read -r -p "Build and start the dashboard now? [Y/n] " start_it || true
+      read -r -p "Build and start a local preview now? [y/N] " start_it || true
       case "$start_it" in
-        "" | y | Y | yes | YES) do_start=1 ;;
+        y | Y | yes | YES) do_start=1 ;;
       esac
     elif [ "${XCORE_DASHBOARD_START:-}" = "1" ]; then
       do_start=1
@@ -761,12 +823,12 @@ setup() {
     if [ "$do_start" = "1" ]; then
       if start_dashboard; then
         load_env
-        say "Dashboard is running at http://127.0.0.1:${JARVIS_DASHBOARD_PORT:-3000}"
+        say "Local dashboard preview is running at http://127.0.0.1:${JARVIS_DASHBOARD_PORT:-3000}"
       else
         say "Dashboard did not start. Check $DASH_LOG, then run: xcore dashboard"
       fi
     else
-      say "Start the dashboard later with: xcore dashboard"
+      say "Start a local preview later with: xcore dashboard"
     fi
     say "New Supabase project: run both SQL files in the SQL editor first:"
     say "  $REPO/supabase/migrations/20261214000000_backup.sql"
@@ -787,7 +849,7 @@ setup() {
   say "  xcore            open chat"
   say "  xcore setup      change Groq, Telegram or dashboard settings"
   if [ -n "$dashboard_on" ]; then
-    say "  xcore dashboard  start the dashboard (use 'xcore dashboard stop' to stop)"
+    say "  xcore dashboard  start a local preview (use 'xcore dashboard stop' to stop)"
   fi
   say "  xcore status     check the gateway"
   say "  xcore diagnose   check dependencies and services"

@@ -26,16 +26,29 @@ npx --yes supabase@2.76.15 stop --no-backup
 
 setup.mjs creates two disposable accounts and private ignored fixture files. Discard both .env.fixture and .env.local after testing. Never deploy these files. verify.sh starts a loopback server on 18713, runs Playwright, and checks Lighthouse performance and accessibility on the public login page.
 
+## Vercel hosting and UI stack
+
+The dashboard is hosted on Vercel. The phone runs only the gateway API; the
+dashboard server does not run on the A10. See
+[VERCEL_DASHBOARD.md](VERCEL_DASHBOARD.md) for deployment, the Supabase
+variables and the HTTPS tunnel to the gateway.
+
+The UI uses Next.js App Router, Tailwind CSS 4, shadcn/ui components (Radix,
+`class-variance-authority`, `tailwind-merge`, `lucide-react`) and Recharts for
+the Overview charts. `/api/direct` and `/api/tasks` keep the gateway token on
+the server and allow 30 seconds for a cloud reply through the tunnel.
+
 ## Direct task view (optional)
 
 Set `JARVIS_GATEWAY_URL` and `JARVIS_GATEWAY_TOKEN` on the dashboard server to
-show real task state. The token stays on the server. `app/api/tasks/route.ts`
-checks the Supabase session against `OWNER_ID`, then calls the gateway. The
-`Tasks` page lists status, kind, channel, approval count, next action and
-result, and sends `cancel`, `resume` or `approve`. If the variables are unset,
-the route answers 503 and the page says direct mode is off. The phone must be
-reachable from the dashboard server. Use a private network or a tunnel, and
-keep the token out of the browser and the repository.
+show real task state. On Vercel, use the public HTTPS tunnel URL to the phone.
+The token stays on the server. `app/api/tasks/route.ts` checks the Supabase
+session against `OWNER_ID`, then calls the gateway. The `Tasks` page lists
+status, kind, channel, approval count, next action and result, and sends
+`cancel`, `resume` or `approve`. If the variables are unset, the route answers
+503 and the page says direct mode is off. The phone must be reachable from the
+dashboard server. Use a private network or a tunnel, and keep the token out of
+the browser and the repository.
 
 Host check with a local fake auth and gateway: no token and a bad token return
 401, the owner token lists tasks with 200, approve returns 200 and a bad action
