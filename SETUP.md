@@ -27,16 +27,29 @@ If you only want to use X on Linux, run this from the repository root:
 bash xcore.sh
 ```
 
-It asks for a Groq API key first. Input is hidden. Press Enter to skip cloud.
-If Rust is missing, it offers to run the Linux setup script. Then it builds the
-gateway, writes private settings to `~/.local/share/project-x/env.sh` (mode
-600), starts the gateway in the background and installs `xcore` in
-`~/.local/bin`.
+The setup asks for the optional parts one by one. Input is hidden where a
+value is private. Press Enter to skip a part, or type `off` to clear a saved
+value.
 
-With a key, it sets `JARVIS_CLOUD_PROFILE=groq`, `JARVIS_CLOUD_POLICY=always`,
-probes and limits, and runs `jarvis cloud on`. X uses Groq for open questions
-and keeps local rules working offline. Keys stay out of the repository and
-shell history. Without a key, cloud stays off.
+- **Groq cloud:** API key. With a key, it sets `JARVIS_CLOUD_PROFILE=groq`,
+  `JARVIS_CLOUD_POLICY=always`, probes and limits, and runs `jarvis cloud on`.
+  X uses Groq for open questions and keeps local rules working offline.
+- **Telegram:** bot token from `@BotFather`. Setup saves `JARVIS_BOT_TOKEN` in
+  `env.sh`. Pair your phone after setup with `xcore pair`.
+- **Dashboard:** Supabase project URL, the public anon key and the owner Auth
+  user UUID. Setup checks the project, creates a gateway token with the
+  dashboard scopes, writes `dashboard/.env.local` (mode 600) and saves the
+  token in `$XCORE_HOME/dashboard-token.json` (mode 600). It then offers to
+  build and start the dashboard at `http://127.0.0.1:3000`. Run both SQL
+  migration files in the Supabase SQL editor once, and create the owner user
+  in Supabase Authentication.
+
+If Rust is missing, setup offers to run the Linux setup script. Then it builds
+the gateway, writes private settings to `~/.local/share/project-x/env.sh`
+(mode 600), starts the gateway in the background and installs `xcore` in
+`~/.local/bin`. Keys stay out of the repository and shell history. Without a
+key, cloud stays off. Setup keeps lines you added to `env.sh`, such as
+`JARVIS_WORKER_REPOS`.
 
 Open a new terminal, then run:
 
@@ -45,7 +58,9 @@ xcore                 # chat in the terminal
 xcore status          # gateway state
 xcore stop            # stop the background gateway
 xcore restart         # reload settings after editing env.sh
-xcore setup           # change the key or skip cloud again
+xcore setup           # change cloud, Telegram or dashboard settings
+xcore dashboard       # build if needed and start the dashboard
+xcore dashboard stop  # stop the dashboard
 ```
 
 Settings and databases live in `~/.local/share/project-x/`. To use another
@@ -269,10 +284,13 @@ See [tools/worker/README.md](tools/worker/README.md).
 
 ### A11. Backup, restore and dashboard (optional)
 
-These need a real Supabase project and owner account. Follow
-[docs/stage-12.md](docs/stage-12.md) for encrypted backup and restore, and
-[docs/stage-13.md](docs/stage-13.md) for the Next.js dashboard. Never install
-the service role key in the dashboard.
+These need a real Supabase project and owner account. Run `bash xcore.sh setup`
+and give the Supabase URL, anon key and owner Auth UUID. Setup writes the
+dashboard settings and gateway token for you. You still create the Supabase
+project and owner user, and run the two SQL migration files in the Supabase SQL
+editor. Follow [docs/stage-12.md](docs/stage-12.md) for encrypted backup and
+restore, and [docs/stage-13.md](docs/stage-13.md) for the Next.js dashboard.
+Never install the service role key in the dashboard.
 
 ### A12. Run the checks
 

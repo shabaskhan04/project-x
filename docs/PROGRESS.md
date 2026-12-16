@@ -1,5 +1,33 @@
 # PROGRESS
 
+## One-file setup in xcore.sh · 2026-12-16
+
+- `xcore.sh`: setup now asks for all optional services in one run: Groq cloud
+  key, Telegram bot token, and Supabase dashboard settings (project URL, public
+  anon key, owner Auth UUID). Values are checked where possible. Pressing Enter
+  keeps saved settings; typing `off` clears them.
+- With Supabase values, setup checks the project, creates a dashboard gateway
+  token with the dashboard scopes, writes `dashboard/.env.local` with mode 600
+  and `$XCORE_HOME/dashboard-token.json` with mode 600, then offers to run
+  `npm ci`, `npm run build` and start the dashboard on a free loopback port.
+  Setup prints the two SQL migration files to run once in Supabase. It cannot
+  create the Supabase project, owner user or run SQL without a service key.
+- New `xcore dashboard` command builds if needed and starts the dashboard on
+  loopback; `xcore dashboard stop` stops it. `xcore update` stops and restarts
+  a running dashboard.
+- Setup preserves extra lines already in `env.sh` (for example
+  `JARVIS_WORKER_REPOS`) and saved gateway/dashboard ports, and clears managed
+  values that were removed so old cloud keys do not pass to the gateway.
+- Docs updated: `SETUP.md`, `README.md`, `docs/LINUX_OWNER_TESTING.md`,
+  `docs/OWNER_PRETEST_LINUX.md`.
+
+Verified on host with temporary HOME and XCORE_HOME: setup wrote env.sh with
+mode 600, Telegram token, dashboard `.env.local` with mode 600, and dashboard
+token file; the gateway answered and stopped; a second setup kept
+`JARVIS_WORKER_REPOS`; `off` values cleared cloud key and removed
+`dashboard/.env.local`. Not verified: live Supabase project, dashboard build
+and start from setup, or interactive prompts on a terminal.
+
 ## Cloud answers chat directly · 2026-12-16
 
 - `crates/jarvis-gateway/src/cloud/`: added a direct answer path for chat when

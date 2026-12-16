@@ -2,11 +2,14 @@
 # Project-X one-command setup and launcher for Linux.
 #
 #   bash xcore.sh           set up on first run, then open X
-#   bash xcore.sh setup     change the Groq key or settings
+#   bash xcore.sh setup     change cloud, Telegram or dashboard settings
 #   xcore                   open X (command installed by setup)
 #   xcore status            pass a command to the jarvis CLI
 #   xcore stop | restart    stop or restart the background gateway
+#   xcore dashboard         start or stop the local dashboard
 #
+# Setup asks for the optional services: Groq cloud key, Telegram bot token
+# and Supabase dashboard settings. Press Enter to skip any of them.
 # Settings and the API key live outside the repository, in a private file.
 set -euo pipefail
 umask 077
@@ -18,6 +21,10 @@ DATA_DIR="${XCORE_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/project-x}"
 ENV_FILE="$DATA_DIR/env.sh"
 LOG_FILE="$DATA_DIR/gateway.log"
 PID_FILE="$DATA_DIR/gateway.pid"
+DASH_DIR="$REPO/dashboard"
+DASH_ENV="$DASH_DIR/.env.local"
+DASH_LOG="$DATA_DIR/dashboard.log"
+DASH_PID="$DATA_DIR/dashboard.pid"
 BIN_DIR="$HOME/.local/bin"
 LAUNCHER="$BIN_DIR/xcore"
 if [ -x "$REPO/jarvis" ] && [ ! -f "$REPO/Cargo.toml" ]; then
@@ -27,6 +34,11 @@ else
 fi
 GROQ_KEY=""
 GROQ_MODEL=""
+BOT_TOKEN=""
+SUPABASE_URL=""
+SUPABASE_ANON_KEY=""
+OWNER_ID=""
+DASH_CLEAR=0
 PROBE_A="https://www.gstatic.com/generate_204"
 PROBE_B="https://connectivitycheck.gstatic.com/generate_204"
 DEFAULT_MODEL="llama-3.3-70b-versatile"
@@ -114,16 +126,30 @@ PY
 
 ask_key() {
   local key="" model="" tmp="" code=""
+  local current="${JARVIS_CLOUD_KEY:-}" current_model="${JARVIS_CLOUD_MODEL:-$DEFAULT_MODEL}"
   while true; do
     if [ -n "${XCORE_GROQ_KEY:-}" ]; then
       key="$XCORE_GROQ_KEY"
     elif [ -t 0 ]; then
-      read -r -s -p "Groq API key (hidden, press Enter to skip cloud): " key
+      if [ -n "$current" ]; then
+        read -r -s -p "Groq API key (hidden, Enter keeps saved key, type 'off' to skip): " key
+      else
+        read -r -s -p "Groq API key (hidden, press Enter to skip cloud): " key
+      fi
       echo
     else
       read -r key || true
     fi
     key=${key//[[:space:]]/}
+    if [ -z "$key" ] && [ -n "$current" ]; then
+      GROQ_KEY="$current"
+      GROQ_MODEL="$current_model"
+      say "Keeping the saved Groq key. Model: $GROQ_MODEL"
+      return 0
+    fi
+    if [ "$key" = "off" ] || [ "$key" = "OFF" ] || [ "$key" = "none" ]; then
+      key=""
+    fi
     if [ -z "$key" ]; then
       GROQ_KEY=""
       GROQ_MODEL=""
@@ -172,8 +198,199 @@ ask_key() {
   done
 }
 
+ask_bot() {
+  local token="" current="${JARVIS_BOT_TOKEN:-}"
+  if [ "${XCORE_BOT_TOKEN+x}" = "x" ]; then
+    token=${XCORE_BOT_TOKEN//[[:space:]]/}
+    if [ "$token" = "off" ] || [ "$token" = "OFF" ] || [ "$token" = "none" ]; then
+      token=""
+    fi
+    if [ -n "$token" ] && ! [[ "$token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+      say "Skipping Telegram: bad bot token format."
+      token=""
+    fi
+    BOT_TOKEN="$token"
+    return 0
+  fi
+  if [ ! -t 0 ]; then
+    BOT_TOKEN="$current"
+    return 0
+  fi
+  while true; do
+    if [ -n "$current" ]; then
+      read -r -s -p "Telegram bot token (optional, hidden, Enter keeps current, type 'off' to clear): " token
+    else
+      read -r -s -p "Telegram bot token (optional, hidden, press Enter to skip): " token
+    fi
+    echo
+    token=${token//[[:space:]]/}
+    if [ -z "$token" ]; then
+      BOT_TOKEN="$current"
+      if [ -n "$current" ]; then
+        say "Keeping the saved Telegram bot token."
+      fi
+      return 0
+    fi
+    if [ "$token" = "off" ] || [ "$token" = "OFF" ] || [ "$token" = "none" ]; then
+      BOT_TOKEN=""
+      say "Telegram is off."
+      return 0
+    fi
+    if [[ "$token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
+      BOT_TOKEN="$token"
+      say "Telegram bot token saved. Pair it after setup with: xcore pair"
+      return 0
+    fi
+    say "That does not look like a Telegram bot token (format 123456:ABC...). Try again."
+  done
+}
+
+valid_supabase_url() {
+  [[ "$1" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || [[ "$1" =~ ^http://127\.0\.0\.1:[0-9]+$ ]]
+}
+
+valid_uuid() {
+  [[ "$1" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]
+}
+
+dash_env_value() {
+  [ -f "$DASH_ENV" ] || return 0
+  sed -n "s/^$1=//p" "$DASH_ENV" | head -n 1
+}
+
+ask_supabase() {
+  local url="" key="" owner="" input="" code=""
+  url=$(dash_env_value SUPABASE_URL)
+  key=$(dash_env_value SUPABASE_ANON_KEY)
+  owner=$(dash_env_value OWNER_ID)
+  if [ "${XCORE_SUPABASE_URL+x}" = "x" ]; then
+    url="${XCORE_SUPABASE_URL%/}"
+    key="${XCORE_SUPABASE_ANON_KEY:-}"
+    owner="${XCORE_OWNER_ID:-}"
+    if [ "$url" = "off" ] || [ "$url" = "OFF" ] || [ "$url" = "none" ]; then
+      DASH_CLEAR=1
+      SUPABASE_URL=""
+      SUPABASE_ANON_KEY=""
+      OWNER_ID=""
+      return 0
+    fi
+    owner=${owner,,}
+    if [ -z "$url" ]; then
+      SUPABASE_URL=""
+      SUPABASE_ANON_KEY=""
+      OWNER_ID=""
+      return 0
+    fi
+    if valid_supabase_url "$url" && [[ "$key" =~ ^[A-Za-z0-9_.-]+$ ]] && valid_uuid "$owner"; then
+      SUPABASE_URL="$url"
+      SUPABASE_ANON_KEY="$key"
+      OWNER_ID="$owner"
+    else
+      say "Skipping dashboard: Supabase URL, anon key and owner UUID are all needed."
+      SUPABASE_URL=""
+      SUPABASE_ANON_KEY=""
+      OWNER_ID=""
+    fi
+    return 0
+  fi
+  if [ ! -t 0 ]; then
+    SUPABASE_URL="$url"
+    SUPABASE_ANON_KEY="$key"
+    OWNER_ID="$owner"
+    return 0
+  fi
+  if [ -n "$url" ]; then
+    say "Dashboard: Supabase is already set. Press Enter to keep it."
+  else
+    say "Dashboard (optional): needs a Supabase project with one owner Auth user."
+  fi
+  while true; do
+    read -r -p "Supabase project URL (Enter skips, type 'off' to clear): " input
+    input=${input//[[:space:]]/}
+    if [ -z "$input" ]; then
+      if [ -n "$url" ]; then
+        SUPABASE_URL="$url"
+        SUPABASE_ANON_KEY="$key"
+        OWNER_ID="$owner"
+      else
+        SUPABASE_URL=""
+        SUPABASE_ANON_KEY=""
+        OWNER_ID=""
+        say "Dashboard is off. Add it later with: xcore setup"
+      fi
+      return 0
+    fi
+    if [ "$input" = "off" ] || [ "$input" = "OFF" ] || [ "$input" = "none" ]; then
+      DASH_CLEAR=1
+      SUPABASE_URL=""
+      SUPABASE_ANON_KEY=""
+      OWNER_ID=""
+      say "Dashboard is off."
+      return 0
+    fi
+    url=${input%/}
+    if valid_supabase_url "$url"; then
+      break
+    fi
+    say "Use the project URL, for example https://abcdefgh.supabase.co"
+  done
+  while true; do
+    if [ -n "$key" ]; then
+      read -r -s -p "Supabase anon (public) key (hidden, Enter keeps current): " input
+    else
+      read -r -s -p "Supabase anon (public) key (hidden): " input
+    fi
+    echo
+    input=${input//[[:space:]]/}
+    [ -n "$input" ] && key="$input"
+    if [[ "$key" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+      break
+    fi
+    say "That is not a valid Supabase anon key. Try again."
+    key=""
+  done
+  while true; do
+    if [ -n "$owner" ]; then
+      read -r -p "Owner Auth user UUID (Enter keeps current): " input
+    else
+      read -r -p "Owner Auth user UUID: " input
+    fi
+    input=${input//[[:space:]]/}
+    [ -n "$input" ] && owner="$input"
+    owner=${owner,,}
+    if valid_uuid "$owner"; then
+      break
+    fi
+    say "Owner ID must be the UUID from Supabase Authentication > Users."
+    owner=""
+  done
+  if command -v curl >/dev/null 2>&1; then
+    code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' \
+      -H "apikey: $key" "$url/auth/v1/settings" 2>/dev/null || true)
+    if [ "$code" = "401" ] || [ "$code" = "403" ]; then
+      say "Supabase rejected that URL or anon key (HTTP $code). Dashboard is off for now. Run xcore setup again."
+      SUPABASE_URL=""
+      SUPABASE_ANON_KEY=""
+      OWNER_ID=""
+      return 0
+    fi
+    if [ "$code" = "200" ]; then
+      say "Supabase project accepted."
+    else
+      say "Could not verify Supabase now (HTTP ${code:-no response}). Keeping the values."
+    fi
+  fi
+  SUPABASE_URL="$url"
+  SUPABASE_ANON_KEY="$key"
+  OWNER_ID="$owner"
+}
+
 write_env() {
-  local tmp="$DATA_DIR/.env.sh.tmp"
+  local tmp="$DATA_DIR/.env.sh.tmp" extras=""
+  if [ -f "$ENV_FILE" ]; then
+    extras=$(grep -vE '^export (JARVIS_CLOUD_(PROFILE|KEY|MODEL|POLICY|PROBE_A|PROBE_B|TIMEOUT_MS|TOKENS|MICROS|CALL_MICROS)|JARVIS_BOT_TOKEN|JARVIS_PORT|JARVIS_DASHBOARD_PORT)=' "$ENV_FILE" 2>/dev/null |
+      grep -v -e '^# Project-X local settings' -e '^# Edit limits below' || true)
+  fi
   {
     say "# Project-X local settings. Private: do not commit or share."
     say "# Edit limits below, then run: xcore restart"
@@ -191,6 +408,18 @@ write_env() {
     else
       printf 'export JARVIS_CLOUD_POLICY=never\n'
     fi
+    if [ -n "$BOT_TOKEN" ]; then
+      printf 'export JARVIS_BOT_TOKEN=%q\n' "$BOT_TOKEN"
+    fi
+    if [ -n "${JARVIS_PORT:-}" ]; then
+      printf 'export JARVIS_PORT=%s\n' "$JARVIS_PORT"
+    fi
+    if [ -n "${JARVIS_DASHBOARD_PORT:-}" ]; then
+      printf 'export JARVIS_DASHBOARD_PORT=%s\n' "$JARVIS_DASHBOARD_PORT"
+    fi
+    if [ -n "$extras" ]; then
+      printf '%s\n' "$extras"
+    fi
   } >"$tmp"
   chmod 600 "$tmp"
   mv -f "$tmp" "$ENV_FILE"
@@ -198,6 +427,12 @@ write_env() {
 
 load_env() {
   if [ -f "$ENV_FILE" ]; then
+    # Clear values that setup manages so a removed setting does not stay in
+    # the shell and pass to the gateway from an older file version.
+    unset JARVIS_CLOUD_PROFILE JARVIS_CLOUD_KEY JARVIS_CLOUD_MODEL JARVIS_CLOUD_POLICY \
+      JARVIS_CLOUD_PROBE_A JARVIS_CLOUD_PROBE_B JARVIS_CLOUD_TIMEOUT_MS \
+      JARVIS_CLOUD_TOKENS JARVIS_CLOUD_MICROS JARVIS_CLOUD_CALL_MICROS \
+      JARVIS_BOT_TOKEN JARVIS_PORT JARVIS_DASHBOARD_PORT
     set -a
     # shellcheck disable=SC1090
     . "$ENV_FILE"
@@ -211,16 +446,16 @@ is_running() {
 }
 
 choose_port() {
-  local requested=$1 port=""
+  local requested=$1 fallback=${2:-8765} port=""
   if command -v python3 >/dev/null 2>&1; then
-    port=$(python3 - "$requested" <<'PY' || true
+    port=$(python3 - "$requested" "$fallback" <<'PY' || true
 import socket, sys
 try:
     start = int(sys.argv[1])
 except ValueError:
-    start = 8765
+    start = int(sys.argv[2])
 if not 1 <= start <= 65535:
-    start = 8765
+    start = int(sys.argv[2])
 for number in range(start, min(start + 64, 65536)):
     sock = socket.socket()
     try:
@@ -243,11 +478,11 @@ PY
   fi
 }
 
-save_port() {
-  local port=$1 tmp="$DATA_DIR/.env.sh.tmp"
+save_env_value() {
+  local key=$1 value=$2 tmp="$DATA_DIR/.env.sh.tmp"
   [ -f "$ENV_FILE" ] || return 0
-  grep -v '^export JARVIS_PORT=' "$ENV_FILE" >"$tmp" || true
-  printf 'export JARVIS_PORT=%s\n' "$port" >>"$tmp"
+  grep -v "^export ${key}=" "$ENV_FILE" >"$tmp" || true
+  printf 'export %s=%s\n' "$key" "$value" >>"$tmp"
   chmod 600 "$tmp"
   mv -f "$tmp" "$ENV_FILE"
 }
@@ -261,11 +496,11 @@ start_gateway() {
   [ -x "$JARVIS" ] || build_jarvis
   load_env
   local requested="${JARVIS_PORT:-8765}" port
-  port=$(choose_port "$requested")
+  port=$(choose_port "$requested" 8765)
   if [ "$port" != "$requested" ]; then
     printf 'xcore: port %s is busy; using HTTP port %s (saved in %s).\n' "$requested" "$port" "$ENV_FILE" >&2
     export JARVIS_PORT="$port"
-    save_port "$port"
+    save_env_value JARVIS_PORT "$port"
   fi
   touch "$LOG_FILE"
   chmod 600 "$LOG_FILE"
@@ -348,17 +583,125 @@ install_launcher() {
   esac
 }
 
+write_dashboard() {
+  local port="${JARVIS_PORT:-8765}" json="" token="" tmp="" dtmp=""
+  json=$(cd "$DATA_DIR" && "$JARVIS" token new --scope admin,tasks,status,chat,time,memory:read,memory:write,worker 2>/dev/null) || json=""
+  if command -v python3 >/dev/null 2>&1; then
+    token=$(printf '%s' "$json" | python3 -c 'import json, sys
+print(json.load(sys.stdin)["token"])' 2>/dev/null || true)
+  fi
+  [ -n "$token" ] || token=$(printf '%s' "$json" | sed -n 's/.*"token": *"\([^"]*\)".*/\1/p')
+  [ -n "$token" ] || die "Could not create the dashboard token."
+  mkdir -p "$DATA_DIR" "$DASH_DIR"
+  tmp="$DATA_DIR/.dashboard-token.json.tmp"
+  printf '%s\n' "$json" >"$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$DATA_DIR/dashboard-token.json"
+  dtmp="$DASH_DIR/.env.local.tmp"
+  {
+    printf 'SUPABASE_URL=%s\n' "$SUPABASE_URL"
+    printf 'SUPABASE_ANON_KEY=%s\n' "$SUPABASE_ANON_KEY"
+    printf 'OWNER_ID=%s\n' "$OWNER_ID"
+    printf 'JARVIS_GATEWAY_URL=http://127.0.0.1:%s\n' "$port"
+    printf 'JARVIS_GATEWAY_TOKEN=%s\n' "$token"
+  } >"$dtmp"
+  chmod 600 "$dtmp"
+  mv -f "$dtmp" "$DASH_ENV"
+}
+
+dashboard_needs_build() {
+  local stamp="$DASH_DIR/.next/BUILD_ID"
+  [ -f "$stamp" ] || return 0
+  [ -n "$(find "$DASH_DIR" \( -name node_modules -o -name .next -o -name test-results -o -name .env.local \) -prune -o \
+    -type f -newer "$stamp" -print -quit 2>/dev/null)" ]
+}
+
+dashboard_running() {
+  [ -f "$DASH_PID" ] || return 1
+  local pid
+  pid=$(cat "$DASH_PID" 2>/dev/null || true)
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+stop_dashboard() {
+  if dashboard_running; then
+    local pid i
+    pid=$(cat "$DASH_PID" 2>/dev/null || true)
+    kill "$pid" 2>/dev/null || true
+    for i in $(seq 1 50); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    rm -f "$DASH_PID"
+    say "Dashboard stopped."
+  else
+    rm -f "$DASH_PID"
+    say "Dashboard was not running."
+  fi
+}
+
+start_dashboard() {
+  [ -f "$DASH_ENV" ] || die "Dashboard is not set up. Run: xcore setup"
+  command -v npm >/dev/null 2>&1 || die "Node.js and npm are needed for the dashboard (Node 22 or newer)."
+  load_env
+  start_gateway || return 1
+  if dashboard_running; then
+    return 0
+  fi
+  if [ ! -d "$DASH_DIR/node_modules" ]; then
+    say "Installing dashboard packages (npm ci)..."
+    (cd "$DASH_DIR" && npm ci) || die "Dashboard package install failed."
+  fi
+  if dashboard_needs_build; then
+    say "Building the dashboard..."
+    (cd "$DASH_DIR" && npm run build) || die "Dashboard build failed."
+  fi
+  local requested="${JARVIS_DASHBOARD_PORT:-3000}" port i
+  port=$(choose_port "$requested" 3000)
+  if [ "$port" != "$requested" ]; then
+    printf 'xcore: port %s is busy; using dashboard port %s (saved in %s).\n' "$requested" "$port" "$ENV_FILE" >&2
+    export JARVIS_DASHBOARD_PORT="$port"
+    save_env_value JARVIS_DASHBOARD_PORT "$port"
+  fi
+  touch "$DASH_LOG"
+  chmod 600 "$DASH_LOG"
+  (
+    cd "$DASH_DIR" || exit 1
+    nohup node_modules/.bin/next start -H 127.0.0.1 -p "$port" >>"$DASH_LOG" 2>&1 </dev/null &
+    echo $! >"$DASH_PID"
+  )
+  if ! command -v curl >/dev/null 2>&1; then
+    sleep 2
+    return 0
+  fi
+  for i in $(seq 1 100); do
+    if curl -fsS -o /dev/null --max-time 1 "http://127.0.0.1:$port/" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  say "Dashboard did not start. Last log lines:"
+  tail -n 20 "$DASH_LOG" >&2 || true
+  return 1
+}
+
 setup() {
   say "Project-X setup"
   say "X answers offline for rules, memory and reminders. Groq answers open questions when cloud is on."
+  say "Press Enter to skip any optional part. Change them later with: xcore setup"
   say ""
+  load_env
   ask_key
+  ask_bot
+  ask_supabase
   build_jarvis
   mkdir -p "$DATA_DIR"
   chmod 700 "$DATA_DIR"
+  stop_dashboard >/dev/null 2>&1 || true
+  stop_gateway >/dev/null 2>&1 || true
   write_env
   install_launcher
-  stop_gateway >/dev/null 2>&1 || true
   start_gateway || die "Could not start the gateway."
   if is_running; then
     say "X is running in the background."
@@ -371,6 +714,40 @@ setup() {
   else
     say "Cloud: off. Settings: $ENV_FILE (mode 600)."
   fi
+  if [ -n "$BOT_TOKEN" ]; then
+    say "Telegram: bot token saved. Pair your phone after setup with: xcore pair"
+  fi
+  local dashboard_on=""
+  if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ] && [ -n "$OWNER_ID" ]; then
+    write_dashboard
+    dashboard_on=1
+    say "Dashboard settings: $DASH_ENV (mode 600). Gateway token: $DATA_DIR/dashboard-token.json (mode 600)."
+    local do_start=0 start_it=""
+    if [ -t 0 ]; then
+      read -r -p "Build and start the dashboard now? [Y/n] " start_it || true
+      case "$start_it" in
+        "" | y | Y | yes | YES) do_start=1 ;;
+      esac
+    elif [ "${XCORE_DASHBOARD_START:-}" = "1" ]; then
+      do_start=1
+    fi
+    if [ "$do_start" = "1" ]; then
+      if start_dashboard; then
+        load_env
+        say "Dashboard is running at http://127.0.0.1:${JARVIS_DASHBOARD_PORT:-3000}"
+      else
+        say "Dashboard did not start. Check $DASH_LOG, then run: xcore dashboard"
+      fi
+    else
+      say "Start the dashboard later with: xcore dashboard"
+    fi
+    say "New Supabase project: run both SQL files in the SQL editor first:"
+    say "  $REPO/supabase/migrations/20261214000000_backup.sql"
+    say "  $REPO/supabase/migrations/20261214010000_dashboard.sql"
+  elif [ "$DASH_CLEAR" = "1" ]; then
+    rm -f "$DASH_ENV" "$DASH_PID"
+    say "Dashboard settings removed."
+  fi
   local reply
   reply=$(cd "$DATA_DIR" && "$JARVIS" chat "calculate 24 * 7" 2>&1 || true)
   if printf '%s' "$reply" | grep -q '"reply":"168"'; then
@@ -381,13 +758,15 @@ setup() {
   say ""
   say "Next steps:"
   say "  xcore            open chat"
-  say "  xcore configure  change the Groq key or cloud mode"
+  say "  xcore setup      change Groq, Telegram or dashboard settings"
+  if [ -n "$dashboard_on" ]; then
+    say "  xcore dashboard  start the dashboard (use 'xcore dashboard stop' to stop)"
+  fi
   say "  xcore status     check the gateway"
   say "  xcore diagnose   check dependencies and services"
   say "  xcore backup     write a private local archive"
   say "  xcore restore FILE  restore a saved local archive"
-  say "  Telegram: set JARVIS_BOT_TOKEN in $ENV_FILE, then run: xcore restart"
-  say "  Dashboard, backups and MCP: see SETUP.md"
+  say "  MCP tools: see SETUP.md"
 }
 
 format_chat() {
@@ -502,6 +881,25 @@ case "${1:-}" in
   stop)
     stop_gateway
     ;;
+  dashboard)
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore setup"
+    case "${2:-}" in
+      stop)
+        stop_dashboard
+        ;;
+      "" | start)
+        if needs_build; then
+          build_jarvis
+        fi
+        start_dashboard || die "Could not start the dashboard."
+        load_env
+        say "Dashboard is running at http://127.0.0.1:${JARVIS_DASHBOARD_PORT:-3000}"
+        ;;
+      *)
+        die "Usage: xcore dashboard [start|stop]"
+        ;;
+    esac
+    ;;
   diagnose | doctor)
     [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
     if needs_build; then
@@ -542,7 +940,12 @@ case "${1:-}" in
     say "Pending work is kept as cancelled history. Reauthorize credentials and review tasks before use."
     ;;
   update)
-    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore setup"
+    dash_was_running=0
+    if dashboard_running; then
+      dash_was_running=1
+      stop_dashboard >/dev/null 2>&1 || true
+    fi
     if [ -d "$REPO/.git" ]; then
       say "Updating the source checkout with a fast-forward pull."
       git -C "$REPO" pull --ff-only
@@ -555,10 +958,14 @@ case "${1:-}" in
     fi
     stop_gateway || true
     start_gateway || die "Could not start the gateway after update."
+    if [ "$dash_was_running" = "1" ]; then
+      start_dashboard || say "Dashboard did not restart. Run: xcore dashboard"
+    fi
     say "Update finished. Data and settings were kept."
     ;;
   uninstall)
     stop_gateway || true
+    stop_dashboard >/dev/null 2>&1 || true
     rm -f "$LAUNCHER"
     if [ "${2:-}" = "--purge" ]; then
       rm -rf "$DATA_DIR"

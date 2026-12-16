@@ -49,7 +49,8 @@ Installed commands:
 | Status | `xcore status` |
 | Chat | `xcore` or `xcore chat "..."` |
 | Diagnose | `xcore diagnose` |
-| Configure | `xcore configure` |
+| Configure | `xcore configure` (alias `xcore setup`) |
+| Dashboard | `xcore dashboard` or `xcore dashboard stop` |
 | Backup | `xcore backup [file]` |
 | Restore | `xcore restore /path/to/backup.json` |
 | Update | `xcore update` (source checkout: fast-forward pull and rebuild; package: see below) |
@@ -69,9 +70,12 @@ xcore status
 xcore doctor
 ```
 
-`xcore setup`/`xcore configure` asks for the assistant name X's optional Groq
-key and cloud mode with hidden input. Leave the key empty to stay offline-only.
-Stored settings are written to `$XCORE_HOME/env.sh` mode 600. Run `xcore
+`xcore setup`/`xcore configure` asks for each optional service: the Groq API
+key, a Telegram bot token, and Supabase dashboard settings (project URL, anon
+key, owner Auth UUID). Leave a value empty or type `off` to skip it. Stored
+settings are written to `$XCORE_HOME/env.sh` mode 600. With Supabase values,
+setup also writes `dashboard/.env.local` mode 600, creates the dashboard
+gateway token, and offers to build and start the dashboard. Run `xcore
 diagnose` (alias for `xcore doctor`) to see gateway, model, provider, Google,
 Telegram, dashboard and worker status. Optional services are never enabled
 silently.

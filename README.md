@@ -205,12 +205,15 @@ Or extract the Linux release package and run its `scripts/install-linux.sh`.
 The installer uses no sudo, checks architecture/RAM/disk, builds only for a
 source checkout (or verifies package checksums), saves private settings in
 `~/.local/share/project-x/env.sh`, starts the gateway and installs `xcore`. The
-setup prompt takes an optional Groq API key with hidden input; press Enter to
-skip cloud. Open a new terminal and run `xcore` to chat. Type `/exit` to leave
-the chat.
+setup asks for optional parts: a Groq API key, a Telegram bot token, and
+Supabase dashboard settings (project URL, public anon key, owner Auth UUID).
+Press Enter to skip any part. With Supabase values, setup writes
+`dashboard/.env.local` and offers to build and start the dashboard. Open a new
+terminal and run `xcore` to chat. Type `/exit` to leave the chat.
 
 - `xcore start`, `xcore stop`, `xcore restart` control the background gateway.
-- `xcore configure` changes the key or turns cloud on or off.
+- `xcore configure` (alias `xcore setup`) changes cloud, Telegram or dashboard settings.
+- `xcore dashboard` starts the dashboard (builds if needed); `xcore dashboard stop` stops it.
 - `xcore diagnose` (alias `doctor`) checks optional services.
 - `xcore backup [file]`, `xcore restore FILE`, `xcore update`, `xcore uninstall`.
 - `xcore status`, `xcore chat "..."` and other CLI commands also work.

@@ -12,8 +12,9 @@ bash scripts/pretest-linux.sh
 
 This one script installs the tools, sets up the Android NDK, runs the automated
 checks, prepares the private `$XCORE_HOME` test directory, and starts X. Press
-Enter when asked for a Groq API key to stay offline. Type `/exit` after the chat
-opens. Then use the sections below to test launch, connection, memory, vault,
+Enter at each setup prompt (Groq key, Telegram token, Supabase URL) to stay
+offline. Type `/exit` after the chat opens. Then use the sections below to test
+launch, connection, memory, vault,
 reminders, tasks, restart, HTTP, the dashboard, the worker and optional
 Telegram. The manual steps below do the same work one part at a time.
 
@@ -122,10 +123,11 @@ From the repository root:
 bash xcore.sh
 ```
 
-At the Groq prompt, press Enter to skip cloud. The script builds the gateway,
-writes `$XCORE_HOME/env.sh` with mode `600`, starts the gateway in the
-background and installs `~/.local/bin/xcore`. It then opens the interactive
-chat. Type `/exit` to leave it.
+Press Enter at each setup prompt (Groq key, Telegram token, Supabase URL) to
+skip these parts. The script builds the gateway, writes `$XCORE_HOME/env.sh`
+with mode `600`, starts the gateway in the background and installs
+`~/.local/bin/xcore`. It then opens the interactive chat. Type `/exit` to leave
+it.
 
 Verify the private settings file:
 
@@ -465,7 +467,7 @@ package manager or run the manual dashboard below.
 - [ ] Dashboard production build passed.
 - [ ] Direct-mode browser test passed.
 
-### 5.2 Manual dashboard with your Supabase owner account
+### 5.2 Dashboard with your Supabase owner account
 
 Use a disposable Supabase project for alpha testing. Never use the service role
 key in the dashboard.
@@ -474,27 +476,20 @@ key in the dashboard.
    `supabase/migrations/20261214000000_backup.sql` and
    `supabase/migrations/20261214010000_dashboard.sql`.
 2. Create the owner Auth user. Disable new signups after provisioning.
-3. Create `dashboard/.env.local` privately (mode `600`, ignored by git) with:
+3. Run `bash xcore.sh setup`. Give the Supabase project URL, the public anon
+   key and the owner Auth UUID. Setup checks the project, creates the
+   dashboard gateway token, writes `dashboard/.env.local` with mode `600`,
+   and offers to build and start the dashboard. After a later change use
+   `xcore dashboard`.
+4. Open `http://127.0.0.1:3000` in a browser and sign in as the owner.
 
-   ```text
-   SUPABASE_URL=https://<project>.supabase.co
-   SUPABASE_ANON_KEY=<public anon key>
-   OWNER_ID=<owner Auth UUID>
-   JARVIS_GATEWAY_URL=http://127.0.0.1:8765
-   JARVIS_GATEWAY_TOKEN=<token from dashboard-token.json>
-   ```
+The manual path is the same: create `dashboard/.env.local` with `SUPABASE_URL`,
+`SUPABASE_ANON_KEY`, `OWNER_ID`, `JARVIS_GATEWAY_URL` (for example
+`http://127.0.0.1:8766` from `env.sh`) and `JARVIS_GATEWAY_TOKEN` (from
+`$XCORE_HOME/dashboard-token.json`), then run `npm ci && npm run build && npm
+start -- -H 127.0.0.1 -p 3000` in `dashboard/`.
 
-4. Build and start on loopback:
-
-   ```bash
-   cd dashboard
-   chmod 600 .env.local
-   npm ci
-   npm run build
-   npm start -- -H 127.0.0.1 -p 3000
-   ```
-
-Open `http://127.0.0.1:3000` in a browser and sign in as the owner. Check:
+Check:
 
 - Overview shows gateway status `ready` and direct mode is on.
 - Chat `calculate 4 / 2` returns `2` and the task appears under Tasks.
