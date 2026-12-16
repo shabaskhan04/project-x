@@ -10,6 +10,7 @@ const LIMIT = 65536;
 const GET_PATHS = new Set([
   "/v1/status",
   "/v1/doctor",
+  "/v1/telemetry",
   "/v1/settings",
   "/v1/nodes",
   "/v1/jobs",

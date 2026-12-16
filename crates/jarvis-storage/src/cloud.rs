@@ -15,6 +15,12 @@ pub struct ProviderHealth {
     pub quota_hits: i64,
 }
 
+pub struct CloudBudget {
+    pub day: i64,
+    pub tokens: i64,
+    pub micros: i64,
+}
+
 impl Store {
     /// Last recorded provider health and quota state, if a cloud worker has run.
     pub fn provider_health(&self) -> Result<Option<ProviderHealth>> {
@@ -73,6 +79,23 @@ impl Store {
             [value.to_string()],
         )?;
         Ok(())
+    }
+    /// Tokens and cost reserved for the current cloud budget day.
+    pub fn cloud_budget(&self) -> Result<Option<CloudBudget>> {
+        Ok(self
+            .0
+            .query_row(
+                "select day,tokens,micros from cloud_budget where singleton=1",
+                [],
+                |r| {
+                    Ok(CloudBudget {
+                        day: r.get(0)?,
+                        tokens: r.get(1)?,
+                        micros: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
     }
     pub fn cloud_control(&self) -> Result<(bool, Option<i64>)> {
         Ok(self

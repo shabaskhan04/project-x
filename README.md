@@ -28,6 +28,11 @@ vault, the reminders and the task queue. The cloud is optional.
 > Android packages build on Linux. No check has run on a real A10 yet. Read the
 > [implemented, mocked and missing inventory](docs/PROGRESS.md) and the
 > [owner test guide](docs/OWNER_TEST.md) before you rely on a feature.
+>
+> **Start here:** [Quick start: dashboard and daily use](docs/QUICK_START.md).
+> The dashboard runs on Vercel. The A10 runs only the gateway API. A second A10
+> as a computing node is **not ready** yet; see the quick start for the exact
+> status.
 
 ---
 
@@ -39,6 +44,7 @@ vault, the reminders and the task queue. The cloud is optional.
 - [Task lifecycle](#task-lifecycle)
 - [Tech stack](#tech-stack)
 - [What works today](#what-works-today)
+- [Dashboard setup and daily flow](#dashboard-setup-and-daily-flow)
 - [Quick start on Linux](#quick-start-on-linux)
 - [Install on the A10](#install-on-the-a10)
 - [Test it yourself](#test-it-yourself)
@@ -89,7 +95,9 @@ flowchart LR
   X -.->|approved read tools| MCP[MCP tools]
   Laptop[Laptop / Oracle Free] -.->|optional coding worker| X
   DB -.->|encrypted backup| Supa[(Supabase)]
-  Supa -.-> Dash[Owner dashboard]
+  Supa -.-> Dash[Owner dashboard on Vercel]
+  Dash -.->|HTTPS tunnel, direct API| X
+  A10B[Second A10 compute node] -.->|cluster protocol exists; not wired yet| X
 ```
 
 The A10 validates every request, runs the rules, stores facts with sources and
@@ -181,7 +189,9 @@ is not retried automatically.
 | Morning brief | Opt-in, paused by default; read-only MCP tools; seen-line dedupe; vault-safe output | Host-tested |
 | Context packet | `POST /v1/context/packet` gives a provider-scoped packet of approved facts and unconfirmed records; never vault values | Host-tested |
 | Backup | Encrypted snapshots and changes to Supabase, checksummed restore into a fresh database | Host-tested with local Supabase; live account open |
-| Dashboard | Next.js + Tailwind + shadcn/ui + Recharts owner view on Vercel; Supabase Auth and RLS; direct gateway API from the A10 through an HTTPS tunnel | Host-tested; live Vercel session open |
+| Dashboard | Next.js + Tailwind + shadcn/ui + Recharts owner view on Vercel; Supabase Auth and RLS; direct gateway API from the A10 through an HTTPS tunnel; Telemetry page with device data | Host-tested; live Vercel session open |
+| Device telemetry | `GET /v1/telemetry` reports battery, temperature, CPU, memory, storage, uptime and API budget/health; the dashboard Telemetry page shows it | Host-tested; real A10 readings open |
+| Second A10 compute node | `jarvisd cluster` pairing protocol and host tests exist; gateway chat is not wired to it and no Android cluster service is installed | Not ready for daily use |
 | Linux worker | Disposable checkout, no remotes, cleared credentials, namespace-isolated by default, writes `patch.diff` and tests | Host-tested with a fake backend; live worker open |
 | Packaging | ARM64 and ARMv7 Android release archive with checksums, SBOM and startup scripts | Builds on host; not run on the A10 |
 
@@ -190,6 +200,27 @@ button audio, speech latency, heat, idle drain, reminder delivery unplugged and
 offline, app MCP, upgrade, rollback and the 24-hour soak. They are listed in
 [docs/device-checklist.md](docs/device-checklist.md) and the
 [A10 runbook](docs/runbook-a10-jan9.md).
+
+## Dashboard setup and daily flow
+
+Short guide: [docs/QUICK_START.md](docs/QUICK_START.md).
+
+1. Create a Supabase project, run both SQL migrations, create the owner user
+   and copy the project URL, public anon key and owner User UID.
+2. On the A10, create a gateway token with the dashboard scopes and keep it in
+   a private mode-600 file.
+3. Start a Cloudflare Tunnel or Tailscale Funnel to `http://127.0.0.1:8765`
+   and copy the HTTPS URL.
+4. Import this repository on Vercel with Root Directory `dashboard`. Add
+   `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `OWNER_ID`, `JARVIS_GATEWAY_URL` and
+   `JARVIS_GATEWAY_TOKEN`. Deploy.
+5. Open the Vercel URL and sign in. Use Overview, Chat, Tasks, Approvals,
+   Telemetry and Vault. The phone runs only the gateway API, so the dashboard
+   uses no phone RAM.
+
+A second A10 as a computing node is not ready yet. The cluster pairing protocol
+is host-tested, but it is not connected to the gateway chat path and has no
+Android boot service. Use one A10 as the primary computer for now.
 
 ## Quick start on Linux
 
@@ -400,6 +431,7 @@ routes.
 | Control the phone | [Android actions](docs/stage-10.md) |
 | Run local models and supervision | [Services](docs/stage-04.md) · [Cluster](docs/stage-11.md) |
 | Enable cloud or MCP tools | [Cloud](docs/stage-08.md) · [Providers](docs/providers.md) · [MCP and brief](docs/stage-09.md) |
+| Set up the dashboard and daily flow | [Quick start](docs/QUICK_START.md) · [Vercel dashboard](docs/VERCEL_DASHBOARD.md) |
 | Run a Linux coding job | [Worker guide](tools/worker/README.md) |
 | Import, back up, restore, dashboard | [Ingestion](docs/ingestion.md) · [Recovery](docs/stage-12.md) · [Dashboard](docs/stage-13.md) |
 | Build release packages, update, rollback | [Operations](docs/OPERATIONS.md) |

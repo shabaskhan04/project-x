@@ -9,6 +9,7 @@ mod mcp;
 mod providers;
 mod secrets;
 mod telegram;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod voice;
@@ -68,6 +69,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("DELETE", "/v1/schedules", "time"),
     ("GET", "/v1/status", "status"),
     ("GET", "/v1/doctor", "status"),
+    ("GET", "/v1/telemetry", "status"),
     ("GET", "/v1/nodes", "status"),
     ("GET", "/v1/jobs", "status"),
     ("GET", "/v1/tasks", "tasks"),
@@ -2573,6 +2575,13 @@ impl Gateway {
                     json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"provider_health":provider_health,"status":"ready","pin_alert":alert,"models":models,"routing_mode":mode,"zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk."}),
                 )
             }
+            ("GET", "/v1/telemetry") => Ok(telemetry::sample(
+                &self.platform,
+                &self.db,
+                &self.state,
+                ts,
+                local,
+            )),
             ("GET", "/v1/jobs") => list(Listing::Jobs),
             ("GET", "/v1/nodes") => list(Listing::Nodes),
             ("GET", "/v1/vault/labels") => list(Listing::Labels),

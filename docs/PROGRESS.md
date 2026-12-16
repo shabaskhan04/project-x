@@ -1,5 +1,33 @@
 # PROGRESS
 
+## Device telemetry, quick start and two-A10 status · 2026-12-16
+
+- `crates/jarvis-gateway/src/telemetry.rs`: new `GET /v1/telemetry` (scope
+  `status`). It reports device battery percent/status/temperature, CPU/SoC
+  temperature and thermal zones, CPU usage and load, memory and swap, storage
+  free/total, uptime, and API use (cloud on/off, routing mode, provider health,
+  today's token and cost budget used/remaining). Missing kernel files return
+  null. `android_probes` and `service_reachability` stay local-socket only.
+- `crates/jarvis-storage/src/cloud.rs`: added `cloud_budget()` to read today's
+  reserved tokens and cost.
+- `dashboard/app/telemetry.tsx`: added **Device telemetry** cards (battery,
+  temperature, CPU, memory, storage, API usage, provider health, uptime) and
+  added `/v1/telemetry` to the gateway endpoint list. `/api/direct` and
+  `/api/telemetry` allow the new route.
+- `docs/QUICK_START.md`: new simple guide for dashboard setup, daily use and
+  the two-A10 status. Updated `README.md`, `docs/VERCEL_DASHBOARD.md`,
+  `docs/A10_DEPLOYMENT.md`, `docs/stage-11.md`, `docs/stage-13.md`,
+  `docs/MASTER_CHECKLIST.md` and `docs/device-checklist.md`.
+- Two A10s: the `jarvisd cluster` pairing protocol is host-tested, but the
+  gateway chat path is not wired to it and there is no Android boot service for
+  cluster extension mode. The Python worker daemon is Linux-only. A second A10
+  is not ready as a daily computing node.
+
+Verified on host: gateway telemetry test passed; OpenAPI regenerated and
+contract test passed; `npm run build` passed; `direct.spec.ts` passed. Not
+verified: real A10 battery/temperature/CPU readings, live Vercel/Supabase/tunnel,
+or two-A10 cluster pairing on real phones.
+
 ## Telemetry page · 2026-12-16
 
 - `dashboard/app/telemetry.tsx`: new **Telemetry** page under System. It shows

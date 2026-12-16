@@ -118,6 +118,16 @@ Confirm the gateway reports ready. The A10 is now authoritative: SQLite,
 permissions, scheduling, routing, approvals, tools and verification run on the
 phone. The laptop can later be enrolled as an optional coding worker only.
 
+## Second A10 as a computing node
+
+A second A10 with the same package is **not ready** as a daily computing node.
+The `jarvisd cluster` pairing protocol exists and is host-tested, but the
+gateway chat path does not call the cluster yet, and the Android package has no
+boot service for cluster extension mode. The Python worker daemon is for a
+Linux laptop or Oracle Free instance only. Keep the second A10 as a spare or
+test device until the cluster is wired into the gateway and tested on two real
+phones. See [QUICK_START.md](QUICK_START.md) and [stage-11.md](stage-11.md).
+
 ## Physical-button configuration and voice
 
 Configure the physical button mapping in the installed profile (for example

@@ -83,8 +83,12 @@
 - [ ] Test a trusted native ABI-compatible stdio server, including timeout, cleanup and oversized replies. No Node or Python on the phone.
 - [ ] Verify the configured HTTPS JSON MCP server and separate connectivity probe, including airplane mode refusal without contacting MCP, recovery, auth and confirmation. Record tested server revisions and RSS. See stage-09.md for the supported subset.
 
+## Device telemetry (2026-12-16)
+- [ ] Open the dashboard Telemetry page on the A10 and confirm real battery percent, charging state, battery temperature, CPU/SoC temperature, CPU usage, memory, storage, uptime and API budget values. Confirm missing kernel files show `—`, not a guessed value.
+- [ ] Confirm `/v1/telemetry` over the HTTPS tunnel does not expose `android_probes` or `service_reachability` (local socket only).
+
 ## Stage 11
-- [ ] Pair two A10s over home Wi-Fi and a phone hotspot. Check manual reachability, clock validity, revocation, reconnect and local fallback after Wi-Fi loss or B death.
+- [ ] Pair two A10s over home Wi-Fi and a phone hotspot. Check manual reachability, clock validity, revocation, reconnect and local fallback after Wi-Fi loss or B death. Note: the gateway chat path is not wired to the cluster yet, so this is a protocol check only.
 - [ ] Verify battery and temperature paths and units, model presence and admission. Measure per-service latency and throughput locally and offloaded for chat, embed, STT, TTS and rerank.
 - [ ] Record simultaneous thermal behaviour, RSS and battery drain. Keep Tier 2 disabled until benchmark approval, then check exclusive loading and recovery.
 

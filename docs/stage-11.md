@@ -1,5 +1,10 @@
 # Stage 11 cluster
 
+**Status:** the pairing protocol, TLS transport, health probe and `jarvisd
+cluster` adapters are implemented and host-tested. The gateway chat path is not
+wired to `Cluster::call` yet, and the Android package has no boot service for
+cluster extension mode. A second A10 is not ready as a daily computing node.
+
 Use a private working directory per node (0700, umask 077). Keep the database, vault, Telegram and scheduling on A. B needs only Stage 4 services, model files and its own cluster identity. Disable model request logging and persistence. No cloud transport participates.
 
 ## Manual pairing

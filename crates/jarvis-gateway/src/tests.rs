@@ -69,6 +69,21 @@ async fn contract() {
     assert_eq!(gate.authorize(t, "status", 119).err(), Some(LIMIT));
     assert!(gate.authorize(t, "status", 120).is_ok());
 }
+#[tokio::test]
+async fn telemetry_reports_device_and_api_usage() {
+    let g = setup();
+    let token = g.lock().unwrap().issue("status").unwrap();
+    let (code, body) = request(&g, "GET", "/v1/telemetry", token.expose(), "").await;
+    assert_eq!(code, 200);
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(v["device"].is_object());
+    assert!(v["device"]["battery"].is_object());
+    assert!(v["device"]["cpu"].is_object());
+    assert!(v["device"]["memory"].is_object());
+    assert!(v["api"].is_object());
+    assert_eq!(v["api"]["routing_mode"], "automatic");
+    assert!(v["api"]["budget"]["tokens_cap"].as_i64().unwrap() > 0);
+}
 #[test]
 fn snapshots() {
     assert_eq!(

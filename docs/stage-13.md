@@ -38,6 +38,12 @@ The UI uses Next.js App Router, Tailwind CSS 4, shadcn/ui components (Radix,
 the Overview charts. `/api/direct` and `/api/tasks` keep the gateway token on
 the server and allow 30 seconds for a cloud reply through the tunnel.
 
+The **Telemetry** page shows all phone report groups, heartbeats, snapshots,
+recent relay requests, raw JSON for every read-only gateway endpoint, and
+**Device telemetry** from `GET /v1/telemetry`: battery, temperature, CPU,
+memory, storage, uptime and API budget/health. `/api/telemetry` reads the
+gateway in small batches to stay inside its request slots.
+
 ## Direct task view (optional)
 
 Set `JARVIS_GATEWAY_URL` and `JARVIS_GATEWAY_TOKEN` on the dashboard server to

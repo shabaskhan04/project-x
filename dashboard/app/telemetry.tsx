@@ -44,7 +44,13 @@ const REPORT_GROUPS = [
 const ENDPOINT_GROUPS: { label: string; paths: string[] }[] = [
   {
     label: "Core",
-    paths: ["/v1/status", "/v1/doctor", "/v1/settings", "/v1/backup/status"],
+    paths: [
+      "/v1/status",
+      "/v1/doctor",
+      "/v1/telemetry",
+      "/v1/settings",
+      "/v1/backup/status",
+    ],
   },
   {
     label: "Work",
@@ -83,6 +89,34 @@ function field(data: unknown, key: string): string {
   return typeof value === "string" || typeof value === "number"
     ? String(value)
     : "";
+}
+
+function obj(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function text(value: unknown, fallback = "—"): string {
+  return typeof value === "number" || (typeof value === "string" && value)
+    ? String(value)
+    : fallback;
+}
+
+function money(micros: unknown): string {
+  return typeof micros === "number"
+    ? "$" + (micros / 1_000_000).toFixed(4)
+    : "—";
+}
+
+function duration(seconds: unknown): string {
+  if (typeof seconds !== "number" || seconds < 0) return "—";
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days) return `${days}d ${hours}h`;
+  if (hours) return `${hours}h ${minutes}m`;
+  return `${minutes}m`;
 }
 
 export default function Telemetry({
@@ -157,6 +191,19 @@ export default function Telemetry({
   );
   const okCount = Object.values(endpoints).filter((e) => e.ok).length;
   const endpointCount = Object.keys(endpoints).length;
+  const telemetryEndpoint = endpoints["/v1/telemetry"];
+  const telemetryData = obj(telemetryEndpoint?.data);
+  const device = obj(telemetryData.device);
+  const battery = obj(device.battery);
+  const cpu = obj(device.cpu);
+  const memory = obj(device.memory);
+  const storage = obj(device.storage);
+  const api = obj(telemetryData.api);
+  const budget = obj(api.budget);
+  const health = obj(api.provider_health);
+  const zones = Array.isArray(device.thermal_zones)
+    ? device.thermal_zones.map(obj)
+    : [];
 
   return (
     <div className="space-y-4">
@@ -220,6 +267,127 @@ export default function Telemetry({
           Refresh failed. Displayed relay data may be stale.
         </output>
       )}
+
+      <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-5">
+          <div>
+            <CardTitle className="text-base font-medium">
+              Device telemetry
+            </CardTitle>
+            <CardDescription>
+              Battery, temperature, CPU, memory, storage and API use from the
+              phone gateway.
+            </CardDescription>
+          </div>
+          <Badge variant={telemetryEndpoint?.ok ? "default" : "secondary"}>
+            {telemetryEndpoint?.ok
+              ? "live"
+              : telemetryEndpoint?.error ?? (loading ? "loading" : "unavailable")}
+          </Badge>
+        </CardHeader>
+        <CardContent className="space-y-3 px-5">
+          {!telemetryEndpoint?.ok && (
+            <p className="text-sm text-muted-foreground">
+              Device telemetry is not available. Update the gateway so it
+              exposes /v1/telemetry.
+            </p>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
+              <p className="text-xs text-muted-foreground">Battery</p>
+              <p className="mt-1 text-2xl font-medium">
+                {text(battery.percent)}%
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {text(battery.status, "status unknown")} ·{" "}
+                {battery.charging ? "charging" : "not charging"} ·{" "}
+                {text(battery.temperature_c)}°C
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
+              <p className="text-xs text-muted-foreground">Temperature</p>
+              <p className="mt-1 text-2xl font-medium">
+                {text(device.temperature_c)}°C
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {zones.length
+                  ? zones
+                      .slice(0, 3)
+                      .map(
+                        (zone) =>
+                          `${text(zone.type, "zone")} ${text(zone.temperature_c)}°C`,
+                      )
+                      .join(" · ")
+                  : "No thermal zones reported"}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
+              <p className="text-xs text-muted-foreground">CPU</p>
+              <p className="mt-1 text-2xl font-medium">
+                {text(cpu.usage_percent)}%
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {text(cpu.cores)} cores · load {text(cpu.load_1m)} /{" "}
+                {text(cpu.load_5m)} / {text(cpu.load_15m)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
+              <p className="text-xs text-muted-foreground">Memory</p>
+              <p className="mt-1 text-2xl font-medium">
+                {text(memory.available_mb)} MB free
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                of {text(memory.total_mb)} MB · swap{" "}
+                {text(memory.swap_free_mb)} / {text(memory.swap_total_mb)} MB
+                free
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
+              <p className="text-xs text-muted-foreground">Storage</p>
+              <p className="mt-1 text-2xl font-medium">
+                {text(storage.free_mb)} MB free
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                of {text(storage.total_mb)} MB
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
+              <p className="text-xs text-muted-foreground">API usage today</p>
+              <p className="mt-1 text-2xl font-medium">
+                {text(budget.tokens_used)} / {text(budget.tokens_cap)}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                tokens · {money(budget.micros_used)} /{" "}
+                {money(budget.micros_cap)} · cloud{" "}
+                {api.cloud_enabled ? "on" : "off"} ·{" "}
+                {text(api.routing_mode, "automatic")}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
+              <p className="text-xs text-muted-foreground">Provider health</p>
+              <p className="mt-1 text-2xl font-medium">
+                {text(health.state, "No calls yet")}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {text(health.provider, "No provider recorded")}
+                {health.reason ? ` · ${text(health.reason)}` : ""}
+                {typeof health.quota_hits === "number"
+                  ? ` · quota hits ${health.quota_hits}`
+                  : ""}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-border/60 bg-background/40 p-4">
+              <p className="text-xs text-muted-foreground">Uptime</p>
+              <p className="mt-1 text-2xl font-medium">
+                {duration(device.uptime_s)}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Gateway device uptime
+              </p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-5">

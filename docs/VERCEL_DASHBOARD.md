@@ -12,6 +12,21 @@ Browser ──HTTPS──▶ Vercel dashboard (Next.js + Supabase Auth)
    └──HTTPS──▶ Supabase Auth + encrypted relay mailbox ◀────┘
 ```
 
+## Total flow for one person
+
+1. Create a Supabase project. Run both SQL migrations. Create the owner user.
+2. On the A10, create a dashboard gateway token and keep it private.
+3. Start a Cloudflare Tunnel or Tailscale Funnel to `http://127.0.0.1:8765`.
+4. Import the repository on Vercel with Root Directory `dashboard`. Add the five
+   environment variables in section 4. Deploy.
+5. Open the Vercel URL. Sign in as the owner.
+6. Use **Overview** for status and recent work, **Chat** to ask X, **Tasks** and
+   **Approvals** to manage work, **Telemetry** for device and API data, and
+   **Vault** for local reveal.
+7. The phone stays on the gateway only. Vercel runs the UI and API routes.
+
+Short version with commands: [QUICK_START.md](QUICK_START.md).
+
 Two modes work from the same deployment:
 
 - **Direct mode:** the Vercel server routes `/api/direct` and `/api/tasks` call
@@ -118,6 +133,9 @@ finish.
 - Sign in as the owner. A second account shows `Access denied`.
 - Overview shows gateway status `Ready` and direct mode is on. The task chart
   and completion gauge show real gateway counts, or a clear empty state.
+- Telemetry shows **Device telemetry**: battery percent and temperature, CPU
+  temperature and usage, memory, storage, uptime, API tokens and cost used
+  today, provider health, and the raw `/v1/telemetry` JSON.
 - Chat `calculate 4 / 2` returns `2`. The task appears under Tasks.
 - Approvals, Progress, Memory, Decisions, Reminders, Providers, Routing, Local
   models, Embeddings, Google, MCP, Telegram, Voice, Workers, Patches, Telemetry,
@@ -128,6 +146,26 @@ finish.
 - The browser network tab and page source show no gateway token and no vault
   value.
 - Sign out returns to the login screen.
+
+## Device telemetry
+
+`GET /v1/telemetry` on the gateway returns:
+
+- `device.battery`: percent, status, charging flag and battery temperature.
+- `device.temperature_c` and `device.thermal_zones`: CPU/SoC temperature and
+  thermal zone readings.
+- `device.cpu`: core count, usage percent since the last read, and load average.
+- `device.memory`: total, available and swap memory in MB.
+- `device.storage`: free and total space in MB for the gateway directory.
+- `device.uptime_s`: device uptime in seconds.
+- `api`: cloud on/off, routing mode, provider health, and today's token and
+  cost budget used and remaining.
+- `service_reachability` and `android_probes`: only on the local socket, not
+  over the public tunnel.
+
+Missing kernel files return `null`, never a guessed value. The dashboard shows
+`—` for missing fields. The phone must run a gateway build that includes
+`/v1/telemetry`.
 
 ## 6. Local preview
 

@@ -121,6 +121,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | G11 | Backups page | Done (host) | dashboard/app/dashboard.tsx (snapshots list + restore steps) | dashboard build |
 | G12 | Settings page | Done (host) | dashboard/app/dashboard.tsx (live gateway status plus encrypted-report groups and edit requests) | dashboard npm run build |
 | G13 | Direct mode + encrypted relay mode | Done (host) | dashboard/app/api/direct/route.ts (owner check, allowlist, chat and fact delete), dashboard/app/dashboard.tsx (direct chat/history; encrypted relay fallback) | dashboard npm run build; live Supabase/device not tested |
+| G14 | Telemetry page with device and API data | Done (host) | dashboard/app/telemetry.tsx, dashboard/app/api/telemetry/route.ts, crates/jarvis-gateway/src/telemetry.rs (`GET /v1/telemetry`: battery, temperature, CPU, memory, storage, uptime, API budget/health) | dashboard build, gateway telemetry test, temporary Playwright check; real A10 readings pending |
 
 ## Milestone H: Proactive personal assistant
 
@@ -151,7 +152,7 @@ Status legend: Done (host) = implemented and covered by host tests. Partial = so
 | J1 | Encryption at rest for sensitive local data | N/A (D12: no device encryption) | - | - |
 | J2 | Vault values outside model context | Done (host) | Secret<T>, crates/jarvis-brain/src/lib.rs | canary tests |
 | J3 | Encrypted backups and dashboard messages | Done (host) | crates/jarvis-storage/src/sync/, dashboard/ | stage-12 |
-| J4 | Credential rotation and device revocation | Done (host) | crates/jarvis-services/ (pairing) | stage-11 |
+| J4 | Credential rotation and device revocation | Done (host) | crates/jarvis-services/ (pairing) | stage-11; second A10 compute node not wired to gateway yet |
 | J5 | Explicit approval for external writes | Done (host) | crates/jarvis-gateway/src/lib.rs | calendar tests |
 | J6 | Replay prevention for Telegram/dashboard | Done (host) | crates/jarvis-gateway/src/telegram.rs | telegram tests |
 | J7 | Retrieved docs/MCP results untrusted | Done (host) | untrusted markers | mcp tests |
