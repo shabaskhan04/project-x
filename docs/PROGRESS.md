@@ -1,5 +1,21 @@
 # PROGRESS
 
+## Keep shell port and dashboard address in sync · 2026-12-16
+
+- `xcore.sh`: `load_env` no longer clears `JARVIS_PORT` or
+  `JARVIS_BOT_TOKEN` when the calling shell sets them. A value from the shell
+  wins over the saved value in `env.sh`. Other managed values still clear as
+  before so removed settings do not pass to the gateway.
+- `xcore.sh`: when the gateway port is busy and `xcore` picks a new port, it
+  updates `JARVIS_GATEWAY_URL` in `dashboard/.env.local` with mode 600. If the
+  dashboard is running, it stops and says to start it again with
+  `xcore dashboard`.
+- `docs/OWNER_PRETEST_LINUX.md`: notes the dashboard address update.
+
+Verified on host with temporary HOME/XCORE_HOME: shell `JARVIS_PORT=9123`
+and `JARVIS_BOT_TOKEN` won over `env.sh`; a busy 8765 moved the gateway to
+8766, saved the port, and updated `dashboard/.env.local` to port 8766.
+
 ## One-file setup in xcore.sh · 2026-12-16
 
 - `xcore.sh`: setup now asks for all optional services in one run: Groq cloud

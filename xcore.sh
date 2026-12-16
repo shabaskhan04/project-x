@@ -428,15 +428,28 @@ write_env() {
 load_env() {
   if [ -f "$ENV_FILE" ]; then
     # Clear values that setup manages so a removed setting does not stay in
-    # the shell and pass to the gateway from an older file version.
+    # the shell and pass to the gateway from an older file version. Keep
+    # JARVIS_PORT and JARVIS_BOT_TOKEN when the calling shell set them.
+    _load_port="${JARVIS_PORT-}"
+    _load_bot="${JARVIS_BOT_TOKEN-}"
+    _load_port_set=0
+    _load_bot_set=0
+    [ "${JARVIS_PORT+x}" = "x" ] && _load_port_set=1
+    [ "${JARVIS_BOT_TOKEN+x}" = "x" ] && _load_bot_set=1
     unset JARVIS_CLOUD_PROFILE JARVIS_CLOUD_KEY JARVIS_CLOUD_MODEL JARVIS_CLOUD_POLICY \
       JARVIS_CLOUD_PROBE_A JARVIS_CLOUD_PROBE_B JARVIS_CLOUD_TIMEOUT_MS \
       JARVIS_CLOUD_TOKENS JARVIS_CLOUD_MICROS JARVIS_CLOUD_CALL_MICROS \
-      JARVIS_BOT_TOKEN JARVIS_PORT JARVIS_DASHBOARD_PORT
+      JARVIS_DASHBOARD_PORT
     set -a
     # shellcheck disable=SC1090
     . "$ENV_FILE"
     set +a
+    if [ "$_load_port_set" = "1" ]; then
+      export JARVIS_PORT="$_load_port"
+    fi
+    if [ "$_load_bot_set" = "1" ]; then
+      export JARVIS_BOT_TOKEN="$_load_bot"
+    fi
   fi
 }
 
@@ -487,6 +500,15 @@ save_env_value() {
   mv -f "$tmp" "$ENV_FILE"
 }
 
+update_dashboard_gateway_url() {
+  local port=$1 tmp="$DASH_ENV.tmp"
+  [ -f "$DASH_ENV" ] || return 0
+  grep -v '^JARVIS_GATEWAY_URL=' "$DASH_ENV" >"$tmp" || true
+  printf 'JARVIS_GATEWAY_URL=http://127.0.0.1:%s\n' "$port" >>"$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$DASH_ENV"
+}
+
 start_gateway() {
   mkdir -p "$DATA_DIR"
   chmod 700 "$DATA_DIR"
@@ -501,6 +523,11 @@ start_gateway() {
     printf 'xcore: port %s is busy; using HTTP port %s (saved in %s).\n' "$requested" "$port" "$ENV_FILE" >&2
     export JARVIS_PORT="$port"
     save_env_value JARVIS_PORT "$port"
+    update_dashboard_gateway_url "$port"
+    if dashboard_running; then
+      stop_dashboard >/dev/null 2>&1 || true
+      say "Dashboard stopped to use the new gateway port. Start it again with: xcore dashboard"
+    fi
   fi
   touch "$LOG_FILE"
   chmod 600 "$LOG_FILE"

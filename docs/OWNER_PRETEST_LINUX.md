@@ -137,8 +137,9 @@ ls -l "$XCORE_HOME/env.sh"
 
 Expected: mode is `-rw-------` and the owner is you. If X reports
 `503 Service Unavailable`, read the step line above it: it names the failed
-step and gives a hint. If port 8765 is busy, `xcore.sh` uses the next free port
-and saves `JARVIS_PORT` in `$XCORE_HOME/env.sh`; use that port in the HTTP and
+step and gives a hint. If port 8765 is busy, `xcore.sh` uses the next free port,
+saves `JARVIS_PORT` in `$XCORE_HOME/env.sh`, and updates
+`JARVIS_GATEWAY_URL` in `dashboard/.env.local`; use that port in the HTTP and
 dashboard steps. If the step is opening the database, check free disk space
 with `df -h`.
 
