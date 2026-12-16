@@ -20,6 +20,7 @@ import {
   MessageSquare,
   Mic,
   Plug,
+  RadioTower,
   Route,
   Search,
   Send,
@@ -46,6 +47,7 @@ import { cn } from "@/lib/utils";
 import { derive, openBox, seal } from "./crypto";
 import Vault from "./vault";
 import Overview from "./overview";
+import Telemetry from "./telemetry";
 import {
   Backup,
   Embeddings,
@@ -80,7 +82,10 @@ const pageGroups: { label: string; pages: string[] }[] = [
     label: "Integrations",
     pages: ["Google", "MCP", "Telegram", "Voice", "Workers", "Patches"],
   },
-  { label: "System", pages: ["Backup", "Device", "Privacy", "Vault"] },
+  {
+    label: "System",
+    pages: ["Telemetry", "Backup", "Device", "Privacy", "Vault"],
+  },
 ];
 
 const pageIcons: Record<string, LucideIcon> = {
@@ -102,6 +107,7 @@ const pageIcons: Record<string, LucideIcon> = {
   Voice: Mic,
   Workers: Server,
   Patches: FileDiff,
+  Telemetry: RadioTower,
   Backup: Archive,
   Device: Smartphone,
   Privacy: ShieldAlert,
@@ -128,6 +134,8 @@ const pageDescriptions: Record<string, string> = {
   Voice: "Voice input and audio reply settings.",
   Workers: "Linux worker nodes and their leases.",
   Patches: "Proposed worker patches that wait for your decision.",
+  Telemetry:
+    "All gateway endpoints, phone report groups, heartbeats, snapshots and relay requests.",
   Backup: "Encrypted Supabase backup and local snapshots.",
   Device: "Phone status, nodes and reachability.",
   Privacy: "Privacy guarantees reported by the live gateway.",
@@ -465,6 +473,7 @@ function Room({
   const [report, setReport] = useState<Report>({});
   const [stamp, date] = useState("");
   const [heartbeat, beat] = useState("");
+  const [heartbeats, beats] = useState<{ ts?: string }[]>([]);
   const [snapshots, backup] = useState<Snapshot[]>([]);
   const [history, list] = useState<
     { id: string; kind: string; text: string; result?: string }[]
@@ -497,6 +506,7 @@ function Room({
           ),
         ]);
         if (stopped) return;
+        beats(beats);
         beat(beats[0]?.ts);
         backup(rows);
         if (!row) {
@@ -787,6 +797,18 @@ function Room({
                 <Direct token={token} path="/v1/decisions" />
                 <Direct token={token} path="/v1/conflicts" />
               </div>
+            )}
+            {page === "Telemetry" && (
+              <Telemetry
+                token={token}
+                report={report}
+                stamp={stamp}
+                heartbeat={heartbeat}
+                heartbeats={heartbeats}
+                snapshots={snapshots}
+                history={history}
+                offline={offline}
+              />
             )}
             {page === "Backup" && <Backup token={token} />}
             {page === "Device" && (

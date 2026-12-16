@@ -120,8 +120,10 @@ finish.
   and completion gauge show real gateway counts, or a clear empty state.
 - Chat `calculate 4 / 2` returns `2`. The task appears under Tasks.
 - Approvals, Progress, Memory, Decisions, Reminders, Providers, Routing, Local
-  models, Embeddings, Google, MCP, Telegram, Voice, Workers, Patches, Backup,
-  Device, Privacy and Vault pages load with real data or a clear empty state.
+  models, Embeddings, Google, MCP, Telegram, Voice, Workers, Patches, Telemetry,
+  Backup, Device, Privacy and Vault pages load with real data or a clear empty
+  state. Telemetry shows every read-only gateway endpoint, every phone report
+  group, heartbeats, snapshots and recent relay requests.
 - An action in Tasks changes the task on the gateway.
 - The browser network tab and page source show no gateway token and no vault
   value.

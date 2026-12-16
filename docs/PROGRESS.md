@@ -1,5 +1,23 @@
 # PROGRESS
 
+## Telemetry page · 2026-12-16
+
+- `dashboard/app/telemetry.tsx`: new **Telemetry** page under System. It shows
+  all 13 phone report groups (Health, Queues, Errors, Facts, Chunks, Reminders,
+  Schedules, Progress, Transcripts, Nodes, Policies, MCP servers, Spend caps),
+  stored heartbeats, backup snapshots, recent relay requests, and raw JSON for
+  all 22 read-only gateway endpoints. It refreshes every 10 seconds and keeps
+  empty states empty.
+- `dashboard/app/api/telemetry/route.ts`: owner-only route that reads all
+  allowlisted GET endpoints in batches of 6 with a 5 second timeout and one
+  retry on 429, so the phone gateway stays inside its 16 request slots.
+- `dashboard/app/dashboard.tsx`: added the Telemetry page to the System group
+  and kept the heartbeat list for display.
+
+Verified on host: `npm run build` passed; a temporary Playwright check against
+ a real gateway confirmed 22 of 22 endpoints answered and all report groups
+were visible; `npx playwright test direct.spec.ts` passed.
+
 ## shadcn dashboard hosted on Vercel · 2026-12-16
 
 - `dashboard/`: rebuilt the UI with Tailwind CSS 4, shadcn/ui components
