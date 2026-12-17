@@ -81,3 +81,11 @@ How should richer dashboard commands and views work with the status/snapshot-onl
 - Section 5 specifies idle RSS only. Until a separate binary ceiling is agreed, gate both at 25,000,000 bytes.
 - No approved model hashes or A10 timings are supplied. Require an operator-pinned SHA-256, stay offline by default and retain Q4_K_M pending paired measurements.
 - No soak slope threshold is given. Allow at most 1 MiB fitted growth after warmup and enforce the absolute idle limit separately.
+
+## Turn pipeline, memory and cloud queue (2026-12-17)
+
+- **Cloud queue default:** queue only when cloud is configured, policy is not `never`, and `JARVIS_CLOUD_QUEUE` is not off. This avoids dead jobs on unconfigured installs. Personal recall misses stay local unless `JARVIS_CLOUD_PERSONAL=queue` is set.
+- **Cloud context default:** none. `JARVIS_CLOUD_CONTEXT=recent` sends at most the last 3 safe user turns for general questions and records `context_sent`.
+- **Failed cloud attempt:** an attempted provider failure is reported and not queued again, so a paid request is not duplicated.
+- **Compute cluster:** `jarvisd cluster` remains separate and is not wired into chat offload. Dashboard Workers/Nodes shows visibility only.
+- **Standalone setup:** the R1 installer remains R1-focused and now registers `required_mb=700`. Optional embedding/voice prompts were not added to that installer; docs describe the defaults and prerequisites.

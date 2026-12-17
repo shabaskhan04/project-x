@@ -91,7 +91,8 @@ flowchart TD
 
 | You want to… | Where the request goes | What you get |
 | --- | --- | --- |
-| Remember a detail | [Memory and retrieval](docs/how-it-works.md) | Searchable facts with sources and history. If an exact fact is missing, X says so. |
+| Remember a detail | [Memory and retrieval](docs/how-it-works.md) | Searchable facts and memory chunks with people, place, tags and sources. If an exact fact is missing, X says so. |
+| Review conversations and the queue | [101 guide](101/README.md) · [Dashboard](docs/VERCEL_DASHBOARD.md) | Durable turns from every channel, route badges, memory source, queue cancel and voice status. |
 | Keep a secret | [Vault](docs/SECURITY.md) | A separate local reveal path. Vault values stay out of model prompts, logs and tool calls. |
 | Schedule work | [Reminders and tasks](#task-lifecycle) | Persistent schedules, retries and a way to inspect pending approvals. |
 | Ask an open question | [Local R1](#run-r1-locally) or an [optional provider](docs/providers.md) | A response from a provider allowed by your routing policy. |
@@ -181,7 +182,9 @@ is not retried automatically.
 
 | Area | What you get | State |
 | --- | --- | --- |
-| Memory | Facts with source, time, history and supersede; hybrid retrieval with abstention; exact match or "I don't have that" | Host-tested |
+| Memory | Facts with source, time, history and supersede; hybrid retrieval with abstention; explicit and auto-captured memory chunks with people/place/tags; personal recall resolves recent pronouns and places; exact match or "I don't have that in memory." | Host-tested |
+| Turn pipeline | Shared `answer_turn` for button, Telegram and API; durable `turns` table (migration 015) with route, job, memory source, latency and redaction; dashboard Conversations view | Host-tested |
+| Cloud queue | Offline general questions queue only when cloud is configured and policy allows; dedupe, TTL, cancel, expiry, single delivery; context off by default (`JARVIS_CLOUD_CONTEXT=recent` sends at most 3 safe user turns) | Host-tested with fake cloud; live provider open |
 | Vault | Separate reveal path, Argon2id PIN, single-use grants, vault bytes blocked from tasks, tools, logs and models | Host-tested |
 | Time | Reminders and schedules, cron, catch-up after downtime, one delivery key per occurrence | Host-tested; delivery on A10 to check |
 | Tasks | Durable task rows with events, restart recovery, bounded retry loop, pruning; CLI, HTTP and Telegram share one pipeline | Host-tested |
@@ -192,7 +195,7 @@ is not retried automatically.
 | Morning brief | Opt-in, paused by default; read-only MCP tools; seen-line dedupe; vault-safe output | Host-tested |
 | Context packet | `POST /v1/context/packet` gives a provider-scoped packet of approved facts and unconfirmed records; never vault values | Host-tested |
 | Backup | Encrypted snapshots and changes to Supabase, checksummed restore into a fresh database | Host-tested with local Supabase; live account open |
-| Dashboard | Next.js + Tailwind + shadcn/ui + Recharts owner view on Vercel; Supabase Auth and RLS; direct gateway API from the A10 through an HTTPS tunnel; Telemetry page with device data | Host-tested; live Vercel session open |
+| Dashboard | Next.js + Tailwind + shadcn/ui + Recharts owner view on Vercel; Supabase Auth and RLS; direct gateway API from the A10 through an HTTPS tunnel; Conversations, Memory chunks, Queue (cancel), Voice status, Workers/Nodes and Telemetry views | Host-tested; live Vercel session open |
 | Device telemetry | `GET /v1/telemetry` reports battery, temperature, CPU, memory, storage, uptime and API budget/health; the dashboard Telemetry page shows it | Host-tested; real A10 readings open |
 | Second A10 compute node | `jarvisd cluster` pairing protocol and host tests exist; gateway chat is not wired to it and no Android cluster service is installed | Not ready for daily use |
 | Linux worker | Disposable checkout, no remotes, cleared credentials, namespace-isolated by default, writes `patch.diff` and tests | Host-tested with a fake backend; live worker open |
@@ -217,9 +220,9 @@ Short guide: [docs/QUICK_START.md](docs/QUICK_START.md).
 4. Import this repository on Vercel with Root Directory `dashboard`. Add
    `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `OWNER_ID`, `JARVIS_GATEWAY_URL` and
    `JARVIS_GATEWAY_TOKEN`. Deploy.
-5. Open the Vercel URL and sign in. Use Overview, Chat, Tasks, Approvals,
-   Telemetry and Vault. The phone runs only the gateway API, so the dashboard
-   uses no phone RAM.
+5. Open the Vercel URL and sign in. Use Overview, Chat, Conversations,
+   Tasks, Approvals, Memory, Queue, Voice, Workers, Telemetry and Vault. The
+   phone runs only the gateway API, so the dashboard uses no phone RAM.
 
 A second A10 as a computing node is not ready yet. The cluster pairing protocol
 is host-tested, but it is not connected to the gateway chat path and has no
@@ -381,6 +384,9 @@ environment file, never in arguments, logs or the repository.
 | `JARVIS_CLOUD_PROFILE` | unset | `groq`, `openai`, `anthropic`, `xai` or `cerebras` |
 | `JARVIS_CLOUD_KEY` / `MODEL` / `URL` | unset | Provider credential, model and optional endpoint override |
 | `JARVIS_CLOUD_TOKENS` / `MICROS` / `CALL_MICROS` | unset | Daily token limit, daily cost limit and per-call cost limit |
+| `JARVIS_CLOUD_CONTEXT` | off | `recent` sends at most the last 3 safe user turns for a general question and records `context_sent` |
+| `JARVIS_CLOUD_PERSONAL` | off | `queue` opts personal recall misses into the cloud queue; default keeps them local |
+| `JARVIS_CLOUD_QUEUE` / `TTL` / `MAX` | on / 7 days / 100 | Queue switch, expiry and depth for offline cloud questions |
 | `JARVIS_VOICE_REPLY` | off | `1` adds best-effort audio replies |
 | `WHISPER_MODEL` | unset | Local speech model for Telegram voice notes |
 | `JARVIS_INPUT` / `JARVIS_MIC` / `JARVIS_KEY` / `JARVIS_BUTTON` | unset | Local button device, microphone command, key code and tap mode |
@@ -428,6 +434,7 @@ routes.
 | `training/` | LoRA dataset, training and evaluation tooling |
 | `supabase/` | Backup and dashboard SQL migrations |
 | `ci/` | Host test and soak scripts |
+| `101/` | Simple guide: flow, usage, happy path, user flow, checklist and honesty |
 | `docs/` | Spec, stage notes, runbooks, security and device checklists |
 | `scripts/` | Setup, check and stage helper scripts |
 
@@ -435,6 +442,7 @@ routes.
 
 | Goal | Read |
 | --- | --- |
+| Start with the simple guide | [Project-X 101](101/README.md) |
 | Run the Linux alpha pre-test | [Owner pre-test on Linux](docs/OWNER_PRETEST_LINUX.md) |
 | Test the project yourself | [Owner test guide](docs/OWNER_TEST.md) |
 | Set up Linux or the A10 | [SETUP.md](SETUP.md) |

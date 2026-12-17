@@ -33,6 +33,10 @@
 - Tests added for examples A-D, pronoun/place ambiguity, cloud queue dedupe,
   retryable/failed/policy-never outcomes, canary-only routes, opt-in recent
   context, storage migration 14->15 and capture metadata. OpenAPI regenerated.
+- Added `101/` with simple flow, usage, happy path, user flow, checklist,
+  troubleshooting, glossary and a child-friendly `honesty.md`. Updated README,
+  how-it-works, implementation matrix, master checklist, questions, metrics
+  and dashboard evidence notes.
 
 Verified on host: `cargo fmt --all -- --check`, `cargo clippy --workspace
 --all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast`,

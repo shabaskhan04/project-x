@@ -84,3 +84,9 @@ Local Next production build with Chromium and local Supabase, 2026-12-14. Lighth
 - Stripped Android jarvisd, API 28, NDK r26d measured 2,497,448 bytes on aarch64 and 1,554,540 bytes on armv7.
 - Linux host, accelerated 10,000 requests under a 400,000,000-byte per-process address-space limit. Sampled supervisor peak RSS 3,301,376 bytes, gateway 10,002,432 bytes. Fitted growth after 20% warmup was −31,698 and +40,656 bytes respectively. SQLite integrity passed, all 5,000 synthetic memory rows and 1,000 reminder rows matched in order. No end-to-end delivery or 24-hour conclusion follows from this test.
 - No Galaxy A10 measurements or quantisation winner yet.
+
+## Turn pipeline and retrieval regression · 2026-12-17
+
+- `sh ci/locomo.sh` host run: single-hop recall@6 0.4368 (n=841), temporal 0.4917 (n=321), multi-hop 0.1243 (n=282), open-domain 0.1396 (n=92). These are host retrieval numbers, not phone measurements.
+- `cargo test --workspace --no-fail-fast` passed on host; storage `retrieval::tests::needle` took about 150 s. `sh scripts/check.sh` passed. Dashboard `npm run build` passed. Playwright `direct.spec.ts` was not rerun because Chromium is missing in this environment.
+- Memory estimates remain estimates: gateway 25-50 MB, embedder 60-90 MB, Whisper 120-160 MB transient, espeak 10-20 MB transient. Real A10 measurements are pending.

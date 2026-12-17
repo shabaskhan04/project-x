@@ -205,10 +205,12 @@ For local development use `cd dashboard && npm run dev`.
 ## Host evidence
 
 `cd dashboard && npm run build` passed with Next.js 16.5.1, Tailwind CSS 4,
-shadcn/ui components and Recharts. `npx playwright test direct.spec.ts` passed
-on the host against a temporary gateway, SQLite database and local
-Supabase-compatible auth fixture. The UI was also viewed in Chromium on the
-host with synthetic tasks.
+shadcn/ui components and Recharts. Earlier `npx playwright test direct.spec.ts`
+passed on the host against a temporary gateway, SQLite database and local
+Supabase-compatible auth fixture. After the Conversations, Memory chunks,
+Queue, Voice and Workers/Nodes views were added, the build passed but
+Playwright could not rerun because Chromium is not installed in this
+environment; those new views were not viewed in a browser.
 
 Not verified here: a live Vercel deployment, a live Supabase project, a live
 Cloudflare Tunnel or Tailscale Funnel on the A10, and A10 RAM use with the

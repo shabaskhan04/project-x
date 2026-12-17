@@ -192,3 +192,17 @@ model artifact, QEMU (not installed here), and the physical A10.
 1. Run the physical A10 device checklist, including reminder delivery and wake behaviour (I9) and audio interruption (E4).
 2. Run live checks that need credentials (Groq Free, Google, GitHub, Supabase). Do not claim A10 results from host or QEMU evidence.
 3. Before each commit, run `cargo fmt --all`, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings`, `cargo test --workspace --locked --offline` and `cd dashboard && npm run build`.
+## Turn pipeline, memory and cloud queue · 2026-12-17
+
+| # | Requirement | Status | Files | Tests |
+|---|---|---|---|---|
+| T1 | Shared turn pipeline for button, Telegram and API | Done (host) | `crates/jarvis-gateway/src/lib.rs`, `crates/jarvis-storage/src/turns.rs` | Gateway pipeline tests |
+| T2 | Durable turns with redaction, route, job, memory source and latency | Done (host) | `crates/jarvis-storage/src/015.sql`, `turns.rs` | Storage migration/canary tests |
+| T3 | Explicit and auto memory capture with people/place/tags/time | Done (host) | `turns.rs`, `crates/jarvis-brain/src/lib.rs` | Examples A-D tests |
+| T4 | Personal recall resolution and ambiguity clarification | Done (host) | `crates/jarvis-gateway/src/lib.rs`, `retrieval/` | Pronoun/place tests |
+| T5 | Offline cloud queue with dedupe, TTL, cancel, expiry, single delivery | Done (host) | `crates/jarvis-gateway/src/cloud/`, `turns.rs` | Cloud queue tests |
+| T6 | Cloud context off by default; opt-in recent context records `context_sent` | Done (host) | `crates/jarvis-gateway/src/lib.rs` | Recent context test |
+| T7 | Voice freeform routing, sensitive confirmation, early heavy permit release | Done (host) | `crates/jarvis-voice/src/lib.rs`, `gateway/src/voice.rs` | Voice sequential test |
+| T8 | Dashboard Conversations, Memory chunks, Queue, Voice, Workers/Nodes views | Done (host build) | `dashboard/app/dashboard.tsx`, `api/direct/route.ts` | `npm run build`; browser view pending |
+| T9 | R1 required memory estimate and embedding auto-activation | Done (host) | `tools/standalone/setup.in`, `gateway/src/lib.rs` | Review; device memory pending |
+| T10 | Real A10, live provider, live voice and Vercel checks | Deferred | `docs/device-checklist.md` | Device/owner |

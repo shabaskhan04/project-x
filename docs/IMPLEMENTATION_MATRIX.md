@@ -1,5 +1,19 @@
 # Requirement-to-implementation matrix (2026-12-15, final RC pass)
 
+## Turn pipeline, memory and cloud queue pass · 2026-12-17
+
+| Area | Implementation | Files | Verification |
+| --- | --- | --- | --- |
+| Shared turns | `answer_turn` for button, Telegram and API; migration 015 `turns` table with redaction and route/job/memory metadata | `crates/jarvis-storage/src/015.sql`, `turns.rs`, `crates/jarvis-gateway/src/lib.rs` | Storage and gateway tests; `scripts/check.sh` |
+| Memory capture | Explicit and auto capture with people/place/tags/time; personal recall resolves recent pronouns/places and asks clarification when ambiguous | `crates/jarvis-storage/src/turns.rs`, `retrieval/mod.rs`, `crates/jarvis-brain/src/lib.rs` | Examples A-D and ambiguity tests |
+| Cloud queue | Gateway-owned queue with preflight, dedupe, TTL, cancel, expiry, single delivery, failed-attempt no duplicate, opt-in recent context | `crates/jarvis-gateway/src/cloud/`, `lib.rs` | Gateway cloud tests; fake provider |
+| Voice | Freeform speech to shared pipeline; local sensitive confirmation; heavy permit/governor released before router/memory/cloud/TTS | `crates/jarvis-voice/src/lib.rs`, `crates/jarvis-gateway/src/voice.rs` | Voice sequential test; gateway tests |
+| Dashboard | Conversations, Memory chunks, Queue cancel, Voice status, Workers/Nodes; Chat badges; direct allowlist | `dashboard/app/dashboard.tsx`, `api/direct/route.ts` | `npm run build`; Playwright not rerun (Chromium missing) |
+| Docs/setup | R1 `--required-mb 700`; embedding auto-activation; docs for defaults and estimates | `tools/standalone/setup.in`, `docs/`, `SETUP.md` | Review; host checks |
+
+Checks run: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast`, `sh scripts/check.sh`, `cd dashboard && npm run build`, `sh ci/locomo.sh` (single-hop 0.437, temporal 0.492, multi-hop 0.124, open-domain 0.140 recall@6). Not verified: real A10, live provider, real speech/embedder memory, browser view of new dashboard pages, Vercel deployment.
+
+
 Evidence levels: Planned, Implemented, Unit tested, Gateway integrated,
 Fixture verified, Host verified, Browser verified, Live-provider verified,
 ARM build verified, QEMU verified, Real-A10 verified, Release ready.
