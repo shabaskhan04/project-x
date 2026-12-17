@@ -1,38 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="Project-X - your private Life OS in your pocket">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#070d18"/>
-      <stop offset="0.55" stop-color="#0d1b33"/>
-      <stop offset="1" stop-color="#101826"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#38bdf8"/>
-      <stop offset="1" stop-color="#818cf8"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.82" cy="0.3" r="0.55">
-      <stop offset="0" stop-color="#38bdf8" stop-opacity="0.22"/>
-      <stop offset="1" stop-color="#38bdf8" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="1200" height="300" rx="24" fill="url(#bg)"/>
-  <rect width="1200" height="300" rx="24" fill="url(#glow)"/>
-  <rect x="12" y="12" width="1176" height="276" rx="18" fill="none" stroke="#22314d" stroke-width="2"/>
-  <g transform="translate(70 66)">
-    <rect width="168" height="168" rx="38" fill="#0b1220" stroke="url(#accent)" stroke-opacity="0.55" stroke-width="2"/>
-    <rect x="58" y="29" width="52" height="110" rx="12" fill="none" stroke="#e2e8f0" stroke-width="5"/>
-    <path d="M67 67 L101 103 M101 67 L67 103" stroke="url(#accent)" stroke-width="11" stroke-linecap="round"/>
-    <circle cx="84" cy="124" r="4" fill="#38bdf8"/>
-  </g>
-  <text x="290" y="136" fill="#f8fafc" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="76" font-weight="700" letter-spacing="2">Project-X</text>
-  <text x="294" y="186" fill="#93c5fd" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="27" letter-spacing="1.5">Your private Life OS, in your pocket.</text>
-  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" fill="#cbd5e1">
-    <rect x="294" y="213" width="176" height="34" rx="17" fill="#0f1b2f" stroke="#2a3b5c"/>
-    <text x="382" y="236" text-anchor="middle">Offline-first</text>
-    <rect x="484" y="213" width="132" height="34" rx="17" fill="#0f1b2f" stroke="#2a3b5c"/>
-    <text x="550" y="236" text-anchor="middle">Rust</text>
-    <rect x="630" y="213" width="150" height="34" rx="17" fill="#0f1b2f" stroke="#2a3b5c"/>
-    <text x="705" y="236" text-anchor="middle">SQLite</text>
-    <rect x="794" y="213" width="178" height="34" rx="17" fill="#0f1b2f" stroke="#2a3b5c"/>
-    <text x="883" y="236" text-anchor="middle">Samsung A10</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1440 400" width="1440" height="400" role="img">
+<title>Project-X • Offline-first assistant for Linux and Android</title>
+<defs>
+ <linearGradient id="gold" x2="0.35" y2="1"><stop stop-color="#fff9c6"/><stop offset=".42" stop-color="#fbc45c"/><stop offset=".75" stop-color="#c67227"/><stop offset="1" stop-color="#ffdc87"/></linearGradient>
+ <linearGradient id="red" x2=".35" y2="1"><stop stop-color="#ff6849"/><stop offset=".28" stop-color="#dc2127"/><stop offset=".7" stop-color="#720615"/><stop offset="1" stop-color="#2a0911"/></linearGradient>
+ <radialGradient id="core"><stop stop-color="#ffffff"/><stop offset=".23" stop-color="#29edff"/><stop offset=".48" stop-color="#007ea8"/><stop offset="1" stop-color="#031420" stop-opacity="0"/></radialGradient>
+ <g id="wing">
+  <path fill="url(#red)" stroke="#fc684b" stroke-width="2" d="M-127-84 -101-118H-62L-6-45V-10H-45L-81-55H-110Z"/>
+  <path fill="url(#gold)" d="M-111-96H-73L-20-28H-43L-83-77H-99Z"/>
+  <path fill="#440616" d="M-110-54 -127-84 -92-68 -57-26Z"/>
+  <path fill="#ffeab1" d="M-111-96H-73L-20-28 -76-91Z"/>
+ </g>
+</defs>
+<rect width="1440" height="400" rx="24" fill="#070d16"/>
+<path fill="url(#red)" d="M24 0H493L428 26H118L0 141V24Q0 0 24 0 M0 270L119 380H395L472 400H24Q0 400 0 376Z"/>
+<path fill="url(#red)" d="M1440 50V276L1316 400H1209L1312 297Z"/>
+<path fill="#520817" d="M1416 0Q1440 0 1440 24V36L1262 266Z"/>
+<path stroke="#b97545" stroke-width="2" fill="none" d="M30 141L126 45H373L420 18H1327L1354 44 M436 380H1182L1242 320H1273L1380 186"/>
+<path stroke="#296074" fill="none" d="M228 30H425L477 65H1075L1093 47H1336 M260 367H423L461 337H1080L1100 357H1184L1247 294"/>
+<g transform="translate(236 200)"><circle r="186" fill="none" stroke="#392d2d" stroke-width="16" stroke-dasharray="87 10.39"/>
+<circle r="168" stroke="#34cfeb" stroke-width="3" stroke-dasharray="134 42" fill="none"/><circle r="153" fill="#070e16" stroke="#693e32" stroke-width="3"/>
+<circle r="146" stroke="#dca456" stroke-width="5" stroke-dasharray="59 17.445" fill="none"/>
+<circle r="136" stroke="#397083" stroke-width="6" stroke-dasharray="2 5.121" fill="none"/>
+<use xlink:href="#wing"/><use xlink:href="#wing" transform="scale(-1 1)"/>
+<use xlink:href="#wing" transform="scale(1 -1)"/><use xlink:href="#wing" transform="scale(-1 -1)"/>
+<path d="M-114-18 -51-10 -34 0 -51 5 -106-6Z M114-18 51-10 34 0 51 5 106-6Z" fill="#b9ffff" stroke="#27d9ff" stroke-width="3"/>
+<circle r="51" fill="url(#core)"/>
+<circle r="27" stroke="#80faff" stroke-width="4" fill="none" stroke-dasharray="49 7.55"/>
+<path fill="white" d="M-17-10H17L0 18Z"/></g>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="490" y="117" font-size="22" letter-spacing="5" fill="#72e6f7">OFFLINE-FIRST ASSISTANT</text>
+<text x="478" y="249" font-size="126" font-weight="900" letter-spacing="-6" fill="#f6f4eb">PROJECT<tspan fill="url(#gold)">-X</tspan></text>
+<text x="490" y="310" font-size="26" letter-spacing="2" fill="#c4d4e2">RUST  &#160; / &#160;  LINUX  &#160; / &#160;  ANDROID</text>
+</g>
+<path stroke="#ffbc67" stroke-width="9" d="M1140 307l14-22m6 22 14-22m6 22 14-22"/>
+
 </svg>

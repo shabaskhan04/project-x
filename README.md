@@ -1,134 +1,130 @@
 <p align="center">
-  <img src="docs/assets/banner.svg" alt="Project-X banner" width="100%">
+  <img src="docs/assets/banner.svg" alt="Project-X — offline-first assistant built in Rust for Linux and Android" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/assets/logo.svg" alt="Project-X logo" width="96" height="96">
+  <a href="#quick-start-on-linux">Run on Linux</a> ·
+  <a href="#install-on-the-a10">Set up Android</a> ·
+  <a href="#how-a-request-flows">Follow a request</a> ·
+  <a href="#what-works-today">Feature status</a> ·
+  <a href="#documentation-map">Guides</a>
 </p>
 
-<h1 align="center">Project-X</h1>
+# Project-X
 
-<p align="center"><strong>Your private Life OS, in your pocket.</strong></p>
+**X is a personal assistant that remembers facts, schedules reminders and runs tasks on your own device.** Start with a terminal and SQLite. Add a local language model, a Telegram bot or a web dashboard when you need one.
 
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-stable-orange.svg" alt="Rust stable"></a>
-  <a href="https://www.sqlite.org/"><img src="https://img.shields.io/badge/SQLite-local-003B57.svg" alt="SQLite"></a>
-  <a href="https://nextjs.org/"><img src="https://img.shields.io/badge/Dashboard-Next.js-black.svg" alt="Next.js dashboard"></a>
-  <img src="https://img.shields.io/badge/status-host--tested%20release%20candidate-yellow.svg" alt="Status: host-tested release candidate">
-  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Android%20ARM64%20%7C%20ARMv7-lightgrey.svg" alt="Platforms">
-</p>
+<img src="docs/assets/logo.svg" align="right" width="84" alt="Project-X emblem">
 
-Project-X is an offline-first personal assistant written in Rust. The assistant
-is called **X**. It runs on a rooted Samsung Galaxy A10 with 2 GB of RAM and
-LineageOS 18.1. The phone is the primary computer. It owns the memory, the
-vault, the reminders and the task queue. The cloud is optional.
+Try a calculation with the network disconnected. Then schedule a reminder, restart the gateway and check that the reminder is still there. Both paths work without a model or an API key.
 
-> **Status:** host-tested release candidate. The Rust workspace, tests and both
-> Android packages build on Linux. No check has run on a real A10 yet. Read the
-> [implemented, mocked and missing inventory](docs/PROGRESS.md) and the
-> [owner test guide](docs/OWNER_TEST.md) before you rely on a feature.
->
-> **Start here:** [Quick start: dashboard and daily use](docs/QUICK_START.md).
-> The dashboard runs on Vercel. The A10 runs only the gateway API. A second A10
-> as a computing node is **not ready** yet; see the quick start for the exact
-> status.
+**Release candidate** · Linux host tested · Android ARM64 and ARMv7 builds available from source · [Apache 2.0](LICENSE)
 
----
+> [!IMPORTANT]
+> The target phone is a rooted Galaxy A10 with 2 GB RAM and LineageOS 18.1. Real-device memory, background delivery, voice and battery life still need [device testing](docs/device-checklist.md).
 
-## Table of contents
+## First five minutes
 
-- [Why Project-X?](#why-project-x)
-- [System flow](#system-flow)
-- [How a request flows](#how-a-request-flows)
-- [Task lifecycle](#task-lifecycle)
-- [Tech stack](#tech-stack)
-- [What works today](#what-works-today)
-- [Dashboard setup and daily flow](#dashboard-setup-and-daily-flow)
-- [Quick start on Linux](#quick-start-on-linux)
-- [Install on the A10](#install-on-the-a10)
-- [Test it yourself](#test-it-yourself)
-- [Configuration at a glance](#configuration-at-a-glance)
-- [Things to try](#things-to-try)
-- [Project layout](#project-layout)
-- [Documentation map](#documentation-map)
-- [Safety model](#safety-model)
-- [Contributing](#contributing)
-- [License](#license)
+From a Linux machine with Git, clone the repository and run the interactive setup.
 
----
-
-## Why Project-X?
-
-Most assistants send your life to someone else's server. Project-X starts from
-the opposite side: the phone holds the truth, and the network is a tool you
-choose.
-
-- **Offline first.** Rules answer simple commands with no model and no network:
-  reminders, exact recall, calculations, phone controls. If the network is
-  gone, X still remembers, still schedules and still keeps your unfinished
-  work.
-- **The phone decides.** A model only proposes. The A10 validates, authorises,
-  executes, verifies and records. Switching models does not change memory,
-  approvals, tools or task state.
-- **Secrets stay out.** A vault keeps passwords and codes away from prompts,
-  cloud APIs, logs and messages. Values move only by plain code, on a local
-  reveal path, with a PIN.
-- **Zero-cost by default.** Cloud starts off. No profile upgrades a plan,
-  falls back to a paid model or creates cloud resources. You enable each paid
-  path yourself, with limits.
-- **Unfinished work survives.** Chat, Telegram, the CLI and the dashboard share
-  one durable task pipeline in SQLite. Restart the gateway and the work is
-  still there.
-
-The repository slug, crate names and CLI commands stay `jarvis` for
-compatibility. See [the naming map](docs/PROJECT-X.md).
-
-## System flow
-
-```mermaid
-flowchart LR
-  You([You]) -->|button, voice, Telegram, CLI, HTTP| X[Project-X gateway on A10]
-  X -->|rules, retrieval, tasks| DB[(SQLite on A10)]
-  DB -->|vault, separate path| Vault[(Encrypted vault area)]
-  X -.->|online and allowed| Cloud[Configured model API]
-  X -.->|approved read tools| MCP[MCP tools]
-  Laptop[Laptop / Oracle Free] -.->|optional coding worker| X
-  DB -.->|encrypted backup| Supa[(Supabase)]
-  Supa -.-> Dash[Owner dashboard on Vercel]
-  Dash -.->|HTTPS tunnel, direct API| X
-  A10B[Second A10 compute node] -.->|cluster protocol exists; not wired yet| X
+```bash
+git clone https://github.com/shabaskhan04/project-x.git
+cd project-x
+bash scripts/setup-all.sh
 ```
 
-The A10 validates every request, runs the rules, stores facts with sources and
-times, and queues what it cannot do offline. The optional Linux worker takes
-heavy coding jobs. The optional Supabase backup carries encrypted snapshots and
-dashboard transport. Losing the cloud never stops local voice, memory or
-reminders. More detail: [How it works](docs/how-it-works.md).
+Skip Groq, Telegram and Supabase to start offline. In a new terminal, try these in order.
+
+```bash
+xcore status
+xcore chat "calculate 24 * 7"
+xcore reminders add "tomorrow at 09:00" "Send the form"
+xcore restart
+xcore reminders
+```
+
+The calculation should return **168**. Look for **Send the form** in the reminder list. If startup fails, run `xcore diagnose`. The launcher is installed under `~/.local/bin`.
 
 ## How a request flows
 
+Suppose you ask X to remind you to send a form tomorrow at 9. The gateway checks who made the request. The scheduler resolves the time and stores the reminder locally. When the deadline arrives, the delivery loop checks whether that occurrence has already fired. This lets X recover after a restart without sending a second copy.
+
 ```mermaid
 flowchart TD
-  A[Input from button, Telegram, CLI or API] --> B{Private or vault request?}
-  B -->|yes| C[Local-only path with PIN or confirmation]
-  B -->|no| D[Gateway checks owner, scope and limits]
-  D --> E{Rule, retrieval or calculation?}
-  E -->|yes| F[Answer locally from SQLite]
-  E -->|no| G{Cloud enabled, allowed and entitled?}
-  G -->|no| H[Queue or say it cannot answer yet]
-  G -->|yes| I[Remove vault values and private patterns]
-  I --> J[Send to configured provider]
-  J --> K[Validate and restore placeholders locally]
-  F --> L[Record task, event and result]
-  C --> L
-  H --> L
-  K --> L
-  L --> M[Show result in CLI, Telegram, API or dashboard]
+    Input["Terminal · API · paired Telegram · dashboard"] --> Gate["Gateway checks identity, permissions and limits"]
+    Gate -->|Denied| Stop["Reject request"]
+    Gate -->|Allowed| Route{"What does the request need?"}
+    Route -->|Recall or calculate| Local["Rules and local memory"]
+    Route -->|Reveal a secret| Vault["Local PIN or single-use grant"]
+    Route -->|Do it later| Time["Save a reminder or task"]
+    Route -->|Use a tool| Action["Check permissions and preview changes"]
+    Route -->|Use a model| Policy{"Which provider is allowed?"}
+    Policy -->|Local| R1["On-device model"]
+    Policy -->|Cloud enabled| Cloud["Mask private fields and check budget"]
+    Policy -->|Unavailable| Fallback["Defer or report unavailable"]
+    Action -->|Approval required| Wait["Wait for the owner"]
+    Wait -->|Approved| Execute["Run the action"]
+    Action -->|Permitted read| Execute
+    Time --> Due["Deliver when due"]
+    Local --> Reply["Return the result or ask for clarification"]
+    R1 --> Reply
+    Cloud --> Reply
+    Execute --> Reply
+    Vault --> Private["Reveal locally only"]
+
+    classDef entry fill:#122432,stroke:#65ddf1,color:#f1fcff
+    classDef choice fill:#382510,stroke:#efbc62,color:#fff2ce
+    classDef secure fill:#421522,stroke:#ef6c68,color:#fff1ed
+    class Gate,Input,Reply,Due entry
+    class Route,Policy,Wait choice
+    class Vault,Private,Stop secure
 ```
 
-No model call can read the vault. Tool output, retrieved text, web content and
-voice transcripts are untrusted data, never instructions.
+## What can X do?
+
+| You want to… | Where the request goes | What you get |
+| --- | --- | --- |
+| Remember a detail | [Memory and retrieval](docs/how-it-works.md) | Searchable facts with sources and history. If an exact fact is missing, X says so. |
+| Keep a secret | [Vault](docs/SECURITY.md) | A separate local reveal path. Vault values stay out of model prompts, logs and tool calls. |
+| Schedule work | [Reminders and tasks](#task-lifecycle) | Persistent schedules, retries and a way to inspect pending approvals. |
+| Ask an open question | [Local R1](#run-r1-locally) or an [optional provider](docs/providers.md) | A response from a provider allowed by your routing policy. |
+| Control a phone | [Android actions](docs/stage-10.md) | Device checks, previews and confirmation for supported actions. |
+| Connect another service | [MCP tools](docs/stage-09.md) | Approved reads and a review step for writes. Tool output is treated as untrusted data. |
+| Use voice or a hardware button | [Voice pipeline](docs/stage-07.md) | Optional audio input and speech output on supported hardware. |
+| Review work remotely | [Dashboard](#dashboard-setup-and-daily-flow) | Tasks, approvals and device telemetry through an authenticated owner view. |
+| Delegate a coding task | [Linux worker](tools/worker/README.md) | A patch and test results from a disposable checkout for you to review. |
+
+## Run R1 locally
+
+[Project-X R1 on Hugging Face](https://huggingface.co/Kh4n0098/project-x-r1) combines the Qwen2.5-0.5B-Instruct base and the R1 adapter in **one GGUF file**. Loading the adapter again would apply the same changes twice.
+
+If you have the standalone `setup-linux.sh` or `setup-android.sh`, it downloads and verifies the model for you. Those installers are distributed separately from this source checkout. Use `xcore-r1` for that installation. Its settings and databases live in `~/.local/share/project-x-r1`.
+
+For a Linux source installation with `llama-server` on your PATH, run the following in Bash. The download is about 380 MiB. The server listens only on this machine.
+
+```bash
+(
+  set -e
+  mkdir -p "$HOME/.local/share/project-x/models"
+  cd "$HOME/.local/share/project-x/models"
+  file=project-x-r1-Q4_K_M.gguf
+  sha=638df8c6e1be3b738ca73b6b8d07516ed1f8c665a6a2fb584612c953882292d0
+  curl -fL --retry 3 -C - -o "$file" \
+    "https://huggingface.co/Kh4n0098/project-x-r1/resolve/6dd3f3e9b4b409f339e154eb25b268d47b10dec2/$file"
+  printf '%s  %s\n' "$sha" "$file" | sha256sum -c -
+  llama-server -m "$file" --host 127.0.0.1 --port 8090 -c 1024 -t 2 -np 1 -b 128 -ub 64
+)
+```
+
+Leave that terminal open. In a second terminal, register R1 and check that the gateway can reach it. Enabling R1 replaces the active local model selection.
+
+```bash
+xcore models add r1 "$HOME/.local/share/project-x/models/project-x-r1-Q4_K_M.gguf" \
+  --sha256 638df8c6e1be3b738ca73b6b8d07516ed1f8c665a6a2fb584612c953882292d0 \
+  --endpoint http://127.0.0.1:8090/v1/chat/completions --context 1024 --threads 2
+xcore models enable r1
+xcore models test r1
+```
 
 ## Task lifecycle
 
