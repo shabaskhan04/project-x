@@ -100,7 +100,7 @@ else
 fi
 ln -s "$app" "$stage/active"
 mv -Tf "$stage/active" "$root/current"
-(cd "$root"; "$app/jarvis" models add r1 "$model" --sha256 "$model_sha" --endpoint "http://127.0.0.1:$model_port/v1/chat/completions" --threads "$threads" --context 1024 >/dev/null
+(cd "$root"; "$app/jarvis" models add r1 "$model" --sha256 "$model_sha" --endpoint "http://127.0.0.1:$model_port/v1/chat/completions" --threads "$threads" --context 1024 --required-mb 700 >/dev/null
  "$app/jarvis" models enable r1 >/dev/null
  "$app/jarvis" models test r1 | grep -q '"ok":true' || fail 'Gateway could not verify R1.'
  "$app/jarvis" chat 'calculate 24 * 7' | grep -q '"reply":"168"' || fail 'Chat test failed.')

@@ -112,10 +112,8 @@ fn answer(s: &str) -> Value {
 #[test]
 fn drain_and_redact() {
     let db = Store::open(":memory:").unwrap();
-    db.queue_question("privateword 123456 sk-hidden", 1)
-        .unwrap();
-    db.queue_question("privateword 123456 sk-hidden", 1)
-        .unwrap();
+    db.queue_question("privateword 123456 hidden", 1).unwrap();
+    db.queue_question("privateword 123456 hidden", 1).unwrap();
     let (http, t) = server(vec![(429, Value::Null), (200, answer("[MASK_0]"))]);
     let mut w = worker(http);
     let clock = Time::default();

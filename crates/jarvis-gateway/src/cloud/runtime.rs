@@ -2,10 +2,38 @@ use super::*;
 use crate::{now, providers, store, system, BAD, DOWN, MISS};
 use rusqlite::Connection;
 use std::env;
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TestCloudDecision {
+    Answer(String),
+    Unavailable(super::CloudReason),
+    Retryable(super::CloudReason),
+    Failed,
+}
+#[cfg(test)]
+thread_local! {
+    static TEST_CLOUD: std::cell::RefCell<Option<TestCloudDecision>> =
+        const { std::cell::RefCell::new(None) };
+    static TEST_CLOUD_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+pub(crate) fn test_set_cloud(decision: Option<TestCloudDecision>) {
+    TEST_CLOUD.with(|c| *c.borrow_mut() = decision);
+    TEST_CLOUD_CALLS.with(|c| c.set(0));
+}
+#[cfg(test)]
+pub(crate) fn test_cloud_calls() -> usize {
+    TEST_CLOUD_CALLS.with(|c| c.get())
+}
+
 #[derive(PartialEq, Eq, Debug)]
 pub(crate) enum DirectAnswer {
     Answered(String),
-    Unavailable,
+    /// Safe to queue: nothing was sent to the provider.
+    Unavailable(super::CloudReason),
+    /// Rate/budget/quota stopped the request; safe to queue for later.
+    Retryable(super::CloudReason),
+    /// A provider call was attempted and failed or is unknown. Never duplicate.
     Failed,
 }
 pub(crate) fn control(args: &[&str]) -> crate::Result<()> {
@@ -28,9 +56,12 @@ pub(crate) fn control(args: &[&str]) -> crate::Result<()> {
                 .collect::<crate::Result<Vec<_>>>()?;
             let payload = json!({"task":task,"snapshot":snapshots}).to_string();
             if store(db.contains_secret(key))?
+                || jarvis_storage::looks_secret(key)
                 || store(db.contains_secret(task))?
+                || jarvis_storage::looks_secret(task)
                 || payload.len() > 4096
                 || store(db.contains_secret(&payload))?
+                || jarvis_storage::looks_secret(&payload)
             {
                 return Err(BAD);
             }
@@ -257,7 +288,10 @@ fn spawn_loop<P: Provider + Send + 'static>(
                 let enabled = db.cloud_control().ok().is_some_and(|(enabled, _)| {
                     enabled
                         && targets.as_ref().is_none_or(|t| {
-                            t.iter().all(|url| !db.contains_secret(url).unwrap_or(true))
+                            t.iter().all(|url| {
+                                !db.contains_secret(url).unwrap_or(true)
+                                    && !jarvis_storage::looks_secret(url)
+                            })
                         })
                 });
                 if enabled && worker.ready() {
@@ -277,6 +311,7 @@ fn spawn_loop<P: Provider + Send + 'static>(
                     monitor = Monitor::default()
                 }
                 let _ = notify(&db, &c);
+                let _ = deliver_results(&db, c.unix_seconds().unwrap_or(0));
                 c.sleep_ms(30000);
             }
         })
@@ -319,11 +354,16 @@ fn configured() -> crate::Result<Option<ConfiguredWorker>> {
     let managed_ready = managed_exists && configured_all("gateway.db").is_ok_and(|c| !c.is_empty());
     let managed_state = managed_exists && Connection::open("gateway.db").is_ok();
     if managed_ready || (!legacy_requested && managed_state) {
+        let managed_policy = match env_policy.as_deref() {
+            Some("never") => Policy::Never,
+            Some("ask") => Policy::Ask,
+            _ => Policy::Always,
+        };
         let worker = Worker::new(
             Backend::Managed(Managed::new("gateway.db".into())),
             Config {
                 provider: "managed".into(),
-                policy: Policy::Always,
+                policy: managed_policy,
                 private,
                 daily_tokens: 50000,
                 daily_micros: 2_000_000,
@@ -366,7 +406,9 @@ fn configured() -> crate::Result<Option<ConfiguredWorker>> {
         key: Secret::new(get("KEY")?),
     };
     if targets[0] == targets[1]
-        || targets.iter().any(|url| !url.starts_with("https://"))
+        || targets
+            .iter()
+            .any(|url| !url.starts_with("https://") || jarvis_storage::looks_secret(url))
         || !valid_endpoint(&http.url)
     {
         return Err(BAD);
@@ -395,28 +437,178 @@ pub(crate) fn start() -> crate::Result<()> {
     spawn_loop(db, worker, targets)
 }
 
+fn routing_mode() -> String {
+    Connection::open("gateway.db")
+        .ok()
+        .and_then(|c| {
+            c.query_row("select mode from routing where id=1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok()
+        })
+        .unwrap_or_else(|| "automatic".into())
+}
+
+/// Why cloud is or is not ready for one request. Nothing is sent here.
+pub(crate) fn preflight(db: &Store) -> super::CloudReason {
+    use super::CloudReason as R;
+    #[cfg(test)]
+    if let Some(decision) = TEST_CLOUD.with(|c| c.borrow().clone()) {
+        return match decision {
+            TestCloudDecision::Answer(_) | TestCloudDecision::Failed => R::Ready,
+            TestCloudDecision::Unavailable(r) | TestCloudDecision::Retryable(r) => r,
+        };
+    }
+    let policy = env::var("JARVIS_CLOUD_POLICY").ok();
+    if policy.as_deref() == Some("never") {
+        return R::PolicyNever;
+    }
+    let Ok(Some((worker, _))) = configured() else {
+        return R::NotConfigured;
+    };
+    if !worker.ready() {
+        return R::NotConfigured;
+    }
+    match db.cloud_control() {
+        Ok((false, _)) => return R::Disabled,
+        Ok(_) => {}
+        Err(_) => return R::ProviderError,
+    }
+    if routing_mode() == "offline_only" {
+        return R::OfflineOnly;
+    }
+    let now = system().unix_seconds().unwrap_or(0);
+    if let Ok(Some(health)) = db.provider_health() {
+        if health.state == "quota" && health.retry_at.is_none_or(|until| until > now) {
+            return R::Quota;
+        }
+        if health.state == "budget" {
+            return R::Budget;
+        }
+    }
+    if worker.config.policy == Policy::Ask {
+        return R::ApprovalRequired;
+    }
+    let env_probes = ["JARVIS_CLOUD_PROBE_A", "JARVIS_CLOUD_PROBE_B"]
+        .iter()
+        .filter_map(|k| env::var(k).ok())
+        .filter(|u| {
+            u.starts_with("https://") && u.len() <= 4096 && !jarvis_storage::looks_secret(u)
+        })
+        .collect::<Vec<_>>();
+    if env_probes.len() == 2 && !env_probes.iter().any(|u| Https.check(u)) {
+        return R::Offline;
+    }
+    if let Some(endpoint) = worker.endpoint() {
+        if endpoint.starts_with("https://")
+            && (!reachable_url(&endpoint) || jarvis_storage::looks_secret(&endpoint))
+        {
+            return R::Unreachable;
+        }
+    }
+    R::Ready
+}
+
 /// Answer one chat message synchronously with the configured provider. This
 /// reuses the worker's redaction, secret checks, cloud switch, policy and
 /// budget controls. It never queues or retries ambiguous work itself.
+#[allow(dead_code)]
 pub(crate) fn answer(db: &Store, text: &str) -> DirectAnswer {
+    answer_with_context(db, text, None)
+}
+pub(crate) fn answer_with_context(db: &Store, text: &str, context: Option<&str>) -> DirectAnswer {
+    use super::CloudReason as R;
     if text.trim().is_empty()
         || text.len() > 4096
         || text.to_ascii_lowercase().contains("[private]")
         || db.contains_secret(text).unwrap_or(true)
+        || jarvis_storage::looks_secret(text)
     {
-        return DirectAnswer::Unavailable;
+        return DirectAnswer::Unavailable(R::ProviderError);
+    }
+    #[cfg(test)]
+    if let Some(decision) = TEST_CLOUD.with(|c| c.borrow().clone()) {
+        TEST_CLOUD_CALLS.with(|c| c.set(c.get() + 1));
+        return match decision {
+            TestCloudDecision::Answer(s) => DirectAnswer::Answered(s),
+            TestCloudDecision::Failed => DirectAnswer::Failed,
+            TestCloudDecision::Unavailable(r) => DirectAnswer::Unavailable(r),
+            TestCloudDecision::Retryable(r) => DirectAnswer::Retryable(r),
+        };
+    }
+    let reason = preflight(db);
+    if reason != R::Ready {
+        return DirectAnswer::Unavailable(reason);
     }
     let Ok(Some((mut worker, _))) = configured() else {
-        return DirectAnswer::Unavailable;
+        return DirectAnswer::Unavailable(R::NotConfigured);
     };
     if !worker.ready() {
-        return DirectAnswer::Unavailable;
+        return DirectAnswer::Unavailable(R::NotConfigured);
     }
-    match worker.respond(db, &system(), text) {
+    let mut prompt = text.to_string();
+    if let Some(ctx) = context.filter(|c| !c.trim().is_empty()) {
+        let candidate = format!("Recent safe user turns:\n{ctx}\nQuestion: {text}");
+        if candidate.len() <= 3500
+            && !db.contains_secret(&candidate).unwrap_or(true)
+            && !jarvis_storage::looks_secret(&candidate)
+        {
+            prompt = candidate;
+        }
+    }
+    match worker.respond(db, &system(), &prompt) {
         Ok(s) => DirectAnswer::Answered(s),
-        Err(Failure::Paused) => DirectAnswer::Unavailable,
-        Err(_) => DirectAnswer::Failed,
+        Err(Failure::Paused) => DirectAnswer::Unavailable(match reason {
+            R::Ready => R::Disabled,
+            other => other,
+        }),
+        Err(Failure::Rate) => DirectAnswer::Retryable(R::Quota),
+        Err(Failure::Budget) => DirectAnswer::Retryable(R::Budget),
+        Err(Failure::Unknown) => DirectAnswer::Failed,
+        Err(Failure::Invalid) => DirectAnswer::Failed,
     }
+}
+
+/// Deliver completed cloud results once. Telegram results go to the paired
+/// owner outbox in gateway.db; dashboard reads the jobs table directly; button
+/// results stay unclaimed until the next button press. Android notification
+/// uses the existing notification outbox.
+fn deliver_results(db: &Store, now: i64) -> jarvis_storage::Result<()> {
+    let Ok(jobs) = db.undelivered_results(16) else {
+        return Ok(());
+    };
+    for (id, body, channel) in jobs {
+        if body.is_empty() || db.contains_secret(&body)? || jarvis_storage::looks_secret(&body) {
+            db.mark_job_delivered(id, now)?;
+            continue;
+        }
+        match channel.as_deref() {
+            Some("telegram") => {
+                let Ok(state) = Connection::open("gateway.db") else {
+                    continue;
+                };
+                let owner: Option<i64> = state
+                    .query_row("select owner from bot", [], |r| r.get(0))
+                    .unwrap_or(None);
+                if owner.is_none() {
+                    continue;
+                }
+                let text: String = body.chars().take(1024).collect();
+                let inserted = state.execute(
+                    "insert into outbox(body,due,temporary) select ?,?,0 where (select count(*) from outbox)<256",
+                    rusqlite::params![text, now],
+                );
+                if inserted.is_ok_and(|n| n == 1) {
+                    db.mark_job_delivered(id, now)?;
+                }
+            }
+            Some("button") => {}
+            _ => {
+                db.mark_job_delivered(id, now)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 trait Notification {
@@ -451,7 +643,10 @@ fn notify(db: &Store, sink: &impl Notification) -> jarvis_storage::Result<()> {
     if let Some((key, text)) = db.cloud_notice()? {
         let preview: String = text.chars().filter(|c| !c.is_control()).take(512).collect();
         let message = format!("Jarvis {key} · {preview}");
-        if !db.contains_secret(&message)? && sink.replace(&key, &message) {
+        if !db.contains_secret(&message)?
+            && !jarvis_storage::looks_secret(&message)
+            && sink.replace(&key, &message)
+        {
             db.cloud_notified(&key)?
         }
     }

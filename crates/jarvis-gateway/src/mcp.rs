@@ -91,7 +91,7 @@ impl Gateway {
                 }
                 let rows = store(self.db.recent_memory())?;
                 for row in &rows {
-                    if store(self.db.contains_secret(row))? {
+                    if store(self.db.contains_secret(row))? || jarvis_storage::looks_secret(row) {
                         return Err(DENY);
                     }
                 }
@@ -157,7 +157,7 @@ json!({"name":name,"inputSchema":{"type":"object","properties":props,"required":
                         return Err(DENY);
                     }
                     let check = |s: &str| {
-                        if store(self.db.contains_secret(s))? {
+                        if store(self.db.contains_secret(s))? || jarvis_storage::looks_secret(s) {
                             Err(DENY)
                         } else {
                             Ok(())

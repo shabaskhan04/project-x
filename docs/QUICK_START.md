@@ -87,16 +87,36 @@ It writes `dashboard/.env.local` and can start `http://127.0.0.1:3000`.
 1. Open the Vercel URL and sign in.
 2. **Overview** shows gateway status, task counts, recent work and the last
    heartbeat.
-3. **Chat** sends a question. The Vercel route calls the phone gateway through
-   the tunnel. The reply and task history come from the phone.
+3. **Chat** sends a question through the shared turn pipeline. **Conversations**
+   shows durable turns from every channel with route, memory source and job
+   badges. The default phone path has no local chat model: general questions
+   need cloud when it is configured; personal recall misses stay local.
 4. **Tasks** and **Approvals** show durable work. Approve, cancel or resume
    tasks here.
-5. **Telemetry** shows all gateway endpoints, phone report groups, heartbeats,
+5. **Memory** shows facts, captured memory chunks and embedding status.
+   **Queue** shows offline cloud questions and lets you cancel a queued job.
+   **Voice** shows speech capability status. **Workers** shows worker leases
+   and cluster nodes; the cluster is not wired into chat offload yet.
+6. **Telemetry** shows all gateway endpoints, phone report groups, heartbeats,
    snapshots, recent requests, and device data: battery, temperature, CPU,
    memory, storage and API usage.
-6. **Vault** opens a private file on the device. Values hide after 15 seconds.
+7. **Vault** opens a private file on the device. Values hide after 15 seconds.
    Vault values never go to the cloud or the dashboard server.
-7. Sign out when you finish.
+8. Sign out when you finish.
+
+### Cloud context and queue defaults
+
+- Cloud context is off by default. `JARVIS_CLOUD_CONTEXT=recent` sends at most
+  the last three safe user turns for a general question and records
+  `context_sent` on the turn. Commands, blocked requests and memory captures
+  are never sent as context.
+- Offline cloud questions queue only when cloud is configured, policy is not
+  `never`, and `JARVIS_CLOUD_QUEUE` is not `0`. Duplicate normalized questions
+  share one queued/running job. A failed provider attempt is not queued again.
+- `JARVIS_CLOUD_PERSONAL=queue` is an explicit opt-in for personal recall
+  misses; the default keeps them local.
+- `JARVIS_CLOUD_QUEUE_TTL` defaults to 7 days and `JARVIS_CLOUD_QUEUE_MAX`
+  defaults to 100 jobs.
 
 If the phone is offline, the dashboard shows the last data and a warning. It
 does not invent values.

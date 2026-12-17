@@ -1,3 +1,50 @@
+## Shared turn pipeline, memory capture and offline cloud queue · 2026-12-17
+
+- Storage migration 015 adds durable `turns` for every channel, cloud queue
+  metadata on `jobs` (`source_channel`, `reply_to`, `expires_at`,
+  `route_reason`, `cancel_requested`, `delivered_at`) and chunk provenance
+  (`origin`, `source_turn`). Archive, migration and sync cover the new table.
+- Brain and gateway share `answer_turn` for button, Telegram and API text.
+  Safe user/assistant messages and auto-captured first-person statements are
+  stored; explicit `remember` captures people, place, tags, time and source.
+  Personal recall resolves recent people/places, asks for clarification when
+  ambiguous, and keeps misses local. Structured `TurnClass` plus fixed answer
+  templates keep facts and acknowledgements deterministic.
+- Cloud queueing moved to the gateway: queue only when cloud is configured,
+  policy is not `never` and the queue is enabled; normalized duplicate
+  questions share one queued/running job; TTL expiry, cancellation and
+  attempted-failure no-duplicate behavior are enforced. Cloud context is off
+  by default; `JARVIS_CLOUD_CONTEXT=recent` sends at most the last 3 safe user
+  turns and records `context_sent`. Commands, blocked requests and memory
+  captures are excluded. Telegram/button results deliver once.
+- Voice freeform speech routes through the shared turn pipeline; local
+  confirmation covers sensitive commands; the heavy permit and governor are
+  released before router, memory, cloud and TTS.
+- New gateway routes and dashboard views: `/v1/turns`, `/v1/memory/chunks`,
+  `/v1/queue`, `/v1/queue/{id}/cancel`, `/v1/voice/status`; dashboard has
+  Conversations, Memory chunks, Queue (with cancel), Voice status and
+  Workers/Nodes views, plus Chat route/source/job/direct badges. Direct proxy
+  allows read-only new routes and queue cancel only for the owner.
+- Setup and docs: standalone R1 registration uses `--required-mb 700`; fresh
+  start with an enabled embedding backend auto-creates/activates its index;
+  docs describe default phone path without local chat LLM, cloud context/queue
+  defaults, optional embeddings/voice estimates, and dashboard visibility.
+  The compute cluster is still not wired into chat offload.
+- Tests added for examples A-D, pronoun/place ambiguity, cloud queue dedupe,
+  retryable/failed/policy-never outcomes, canary-only routes, opt-in recent
+  context, storage migration 14->15 and capture metadata. OpenAPI regenerated.
+
+Verified on host: `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast`,
+`sh scripts/check.sh` (all checks passed, canary grep clean) and
+`cd dashboard && npm run build` passed. Playwright `direct.spec.ts` could not
+run because Chromium is not installed in this environment, so the new
+dashboard views were not viewed in a browser. `ci/locomo.sh` passed as a
+retrieval regression (single-hop 0.437, temporal 0.492, multi-hop 0.124,
+open-domain 0.140 recall@6). Not verified: real A10 phone behavior, live cloud
+provider, real Whisper/espeak/embedder memory, dashboard Vercel deployment.
+Deferred checks are appended to `docs/device-checklist.md`.
+
 # PROGRESS
 
 ## Standalone R1 release · v0.1.0

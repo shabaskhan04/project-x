@@ -20,7 +20,7 @@ pub(crate) fn packet(
     {
         return Err(BAD);
     }
-    if store(db.contains_secret(query))? {
+    if store(db.contains_secret(query))? || jarvis_storage::looks_secret(query) {
         return Err(DENY);
     }
     let config = Config {
@@ -32,14 +32,15 @@ pub(crate) fn packet(
     let mut records = vec![];
     match store(db.retrieve(query, &config, embedder))? {
         Answer::Fact(s) => {
-            if store(db.contains_secret(&s))? {
+            if store(db.contains_secret(&s))? || jarvis_storage::looks_secret(&s) {
                 return Err(DENY);
             }
             facts.push(json!({"text":s,"confirmed":true}));
         }
         Answer::Chunks(rows) => {
             for row in rows {
-                if store(db.contains_secret(&row.text))? {
+                if store(db.contains_secret(&row.text))? || jarvis_storage::looks_secret(&row.text)
+                {
                     return Err(DENY);
                 }
                 records.push(json!({

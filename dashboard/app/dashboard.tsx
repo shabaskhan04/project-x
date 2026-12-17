@@ -74,13 +74,13 @@ type Api = (path: string, body?: unknown) => Promise<any>;
 const pageGroups: { label: string; pages: string[] }[] = [
   {
     label: "Workspace",
-    pages: ["Overview", "Chat", "Tasks", "Approvals", "Progress"],
+    pages: ["Overview", "Chat", "Conversations", "Tasks", "Approvals", "Progress"],
   },
   { label: "Memory", pages: ["Memory", "Decisions", "Reminders"] },
   { label: "Models", pages: ["Providers", "Routing", "Local models", "Embeddings"] },
   {
     label: "Integrations",
-    pages: ["Google", "MCP", "Telegram", "Voice", "Workers", "Patches"],
+    pages: ["Google", "MCP", "Telegram", "Voice", "Queue", "Workers", "Patches"],
   },
   {
     label: "System",
@@ -91,6 +91,7 @@ const pageGroups: { label: string; pages: string[] }[] = [
 const pageIcons: Record<string, LucideIcon> = {
   Overview: LayoutDashboard,
   Chat: MessageSquare,
+  Conversations: MessageSquare,
   Tasks: ListChecks,
   Approvals: ShieldCheck,
   Progress: Activity,
@@ -105,6 +106,7 @@ const pageIcons: Record<string, LucideIcon> = {
   MCP: Plug,
   Telegram: Send,
   Voice: Mic,
+  Queue: RadioTower,
   Workers: Server,
   Patches: FileDiff,
   Telemetry: RadioTower,
@@ -118,6 +120,7 @@ const pageDescriptions: Record<string, string> = {
   Overview:
     "Live status, task activity and recent work from the phone gateway.",
   Chat: "Talk to X. Replies come from the gateway; vault values stay out of requests.",
+  Conversations: "Durable turns from every channel with route, memory source and job badges.",
   Tasks: "Durable task list from the gateway. Approve, cancel or resume work.",
   Approvals: "Tasks that wait for your explicit approval before they run.",
   Progress: "Finished and closed tasks with their recorded results.",
@@ -131,8 +134,9 @@ const pageDescriptions: Record<string, string> = {
   Google: "Shared Google OAuth accounts with minimum scopes.",
   MCP: "Configured MCP servers and integrations.",
   Telegram: "Telegram bot pairing and delivery settings.",
-  Voice: "Voice input and audio reply settings.",
-  Workers: "Linux worker nodes and their leases.",
+  Voice: "Voice capability status, wake-word readiness and phone speech settings.",
+  Queue: "Offline cloud questions waiting for a safe connection. Cancel a job here.",
+  Workers: "Linux worker nodes, cluster nodes and their leases.",
   Patches: "Proposed worker patches that wait for your decision.",
   Telemetry:
     "All gateway endpoints, phone report groups, heartbeats, snapshots and relay requests.",
@@ -778,12 +782,18 @@ function Room({
                 onNavigate={go}
               />
             )}
+            {page === "Conversations" && <Conversations token={token} />}
             {page === "Tasks" && <Tasks token={token} />}
             {page === "Approvals" && (
               <Tasks token={token} status="waiting_approval" />
             )}
             {page === "Progress" && <Tasks token={token} finished />}
-            {page === "Workers" && <Workers token={token} />}
+            {page === "Workers" && (
+              <div className="space-y-4">
+                <Workers token={token} />
+                <Direct token={token} path="/v1/nodes" />
+              </div>
+            )}
             {page === "Patches" && <Workers token={token} patchesOnly />}
             {page === "MCP" && <Direct token={token} path="/v1/integrations" />}
             {page === "Providers" && <Providers token={token} />}
@@ -818,7 +828,13 @@ function Room({
               </div>
             )}
             {page === "Telegram" && <SettingsPanel token={token} />}
-            {page === "Voice" && <SettingsPanel token={token} />}
+            {page === "Voice" && (
+              <div className="space-y-4">
+                <VoiceStatus token={token} />
+                <SettingsPanel token={token} />
+              </div>
+            )}
+            {page === "Queue" && <QueuePanel token={token} />}
             {page === "Privacy" && <SettingsPanel token={token} />}
             {page === "Vault" && <Vault device={device} />}
 
@@ -828,6 +844,7 @@ function Room({
             {page === "Memory" && (
               <div className="space-y-4">
                 <MemoryTools token={token} />
+                <MemoryChunks token={token} />
                 <div className="relative">
                   <Label
                     htmlFor="memory-search"
@@ -1311,6 +1328,361 @@ function Workers({
   );
 }
 
+type Turn = {
+  id: number;
+  ts: number;
+  channel: string;
+  role: string;
+  text: string;
+  redacted: boolean;
+  route: string | null;
+  job_id: number | null;
+  memory_ids: string | null;
+  error: string | null;
+  meta_json: string | null;
+  latency_ms: number | null;
+};
+type QueueJob = {
+  id: number;
+  kind: string;
+  state: string;
+  question: string;
+  result: string | null;
+  reason: string | null;
+  source_channel: string | null;
+  reply_to: string | null;
+  expires_at: number | null;
+  created_at: number;
+  updated_at: number;
+  cancel_requested: number;
+};
+type Chunk = {
+  id: number;
+  text: string;
+  ts: number | null;
+  people: string;
+  place: string | null;
+  tags: string;
+  origin: string;
+  embedded: boolean;
+};
+
+// Durable turns from the gateway with route, source and job badges.
+function Conversations({ token }: { token: string }) {
+  const [items, setItems] = useState<Turn[]>([]);
+  const [note, tell] = useState("");
+  useEffect(() => {
+    let stopped = false;
+    async function load() {
+      try {
+        const response = await fetch("/api/direct?path=/v1/turns&limit=50", {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw Error();
+        const data = await response.json();
+        if (!stopped) {
+          setItems(Array.isArray(data.items) ? data.items : []);
+          tell("");
+        }
+      } catch {
+        if (!stopped) tell("Gateway unreachable.");
+      }
+    }
+    load();
+    const timer = setInterval(load, 5000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [token]);
+  return (
+    <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+      <CardHeader className="px-5">
+        <CardTitle className="text-base font-medium">Conversations</CardTitle>
+        <CardDescription>
+          Newest first. Every channel writes to the same turn table.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 px-5">
+        {!items.length && (
+          <p className="text-sm text-muted-foreground">No turns yet</p>
+        )}
+        {items.map((t) => {
+          let meta: Record<string, unknown> = {};
+          try {
+            meta = t.meta_json ? JSON.parse(t.meta_json) : {};
+          } catch {
+            meta = {};
+          }
+          return (
+            <article
+              key={t.id}
+              className="rounded-xl border border-border/60 bg-background/40 px-3 py-2"
+            >
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>#{t.id}</span>
+                <Badge variant="secondary">{t.channel}</Badge>
+                <Badge variant="secondary">{t.role}</Badge>
+                {t.route && <Badge>{t.route}</Badge>}
+                {t.job_id != null && <Badge variant="outline">job #{t.job_id}</Badge>}
+                {t.redacted && <Badge variant="destructive">redacted</Badge>}
+                {meta.context_sent === true && (
+                  <Badge variant="outline">context sent</Badge>
+                )}
+                {typeof meta.cloud_reason === "string" && (
+                  <span>reason: {meta.cloud_reason}</span>
+                )}
+                {typeof meta.source === "string" && (
+                  <span>source: {meta.source}</span>
+                )}
+              </div>
+              <p className="mt-1 whitespace-pre-wrap text-sm">{t.text}</p>
+              {t.memory_ids && (
+                <p className="mt-1 text-xs text-primary">
+                  memory: {t.memory_ids}
+                </p>
+              )}
+              {t.error && (
+                <p className="mt-1 text-xs text-amber-200">{t.error}</p>
+              )}
+            </article>
+          );
+        })}
+        <output className="block text-sm text-amber-200">{note}</output>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Offline cloud queue with a single cancel action.
+function QueuePanel({ token }: { token: string }) {
+  const [items, setItems] = useState<QueueJob[]>([]);
+  const [note, tell] = useState("");
+  const [busy, wait] = useState(false);
+  async function load() {
+    try {
+      const response = await fetch("/api/direct?path=/v1/queue", {
+        headers: { Authorization: "Bearer " + token },
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      setItems(Array.isArray(data.items) ? data.items : []);
+      tell("");
+    } catch {
+      tell("Gateway unreachable.");
+    }
+  }
+  async function cancel(id: number) {
+    wait(true);
+    tell("");
+    try {
+      const response = await fetch("/api/direct", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          path: `/v1/queue/${id}/cancel`,
+          method: "POST",
+          body: {},
+        }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw Error();
+      tell(`Job #${id} cancelled.`);
+      await load();
+    } catch {
+      tell("Cancel failed.");
+    } finally {
+      wait(false);
+    }
+  }
+  useEffect(() => {
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+  return (
+    <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+      <CardHeader className="px-5">
+        <CardTitle className="text-base font-medium">Cloud queue</CardTitle>
+        <CardDescription>
+          Questions wait here while cloud is offline, disabled or capped.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 px-5">
+        {!items.length && (
+          <p className="text-sm text-muted-foreground">Queue is empty</p>
+        )}
+        {items.map((j) => (
+          <article
+            key={j.id}
+            className="rounded-xl border border-border/60 bg-background/40 p-3"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <strong className="text-sm text-foreground">Job #{j.id}</strong>
+              <Badge variant="secondary">{j.state}</Badge>
+              {j.reason && <Badge variant="outline">{j.reason}</Badge>}
+              {j.source_channel && <Badge variant="outline">{j.source_channel}</Badge>}
+              {j.cancel_requested !== 0 && (
+                <Badge variant="destructive">cancel requested</Badge>
+              )}
+            </div>
+            <p className="mt-1 text-sm">{j.question}</p>
+            {j.result && <p className="mt-1 text-xs text-primary">{j.result}</p>}
+            {j.state === "queued" && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                className="mt-2 rounded-full"
+                onClick={() => cancel(j.id)}
+              >
+                Cancel
+              </Button>
+            )}
+          </article>
+        ))}
+        <output className="block text-sm text-amber-200">{note}</output>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Voice capability probe from the gateway. Missing tools stay visible.
+function VoiceStatus({ token }: { token: string }) {
+  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [note, tell] = useState("");
+  useEffect(() => {
+    let stopped = false;
+    async function load() {
+      try {
+        const response = await fetch("/api/direct?path=/v1/voice/status", {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw Error();
+        const body = await response.json();
+        if (!stopped) {
+          setData(body);
+          tell("");
+        }
+      } catch {
+        if (!stopped) tell("Gateway unreachable.");
+      }
+    }
+    load();
+    return () => {
+      stopped = true;
+    };
+  }, [token]);
+  return (
+    <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+      <CardHeader className="px-5">
+        <CardTitle className="text-base font-medium">Voice status</CardTitle>
+        <CardDescription>
+          Your phone reports which speech tools are present.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 px-5">
+        {!data && <p className="text-sm text-muted-foreground">Waiting for data</p>}
+        {data && (
+          <div className="flex flex-wrap gap-2">
+            {Object.entries(data).map(([key, value]) => (
+              <Badge
+                key={key}
+                variant={value === true ? "default" : "secondary"}
+              >
+                {key}: {typeof value === "object" ? JSON.stringify(value) : String(value)}
+              </Badge>
+            ))}
+          </div>
+        )}
+        <output className="block text-sm text-amber-200">{note}</output>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Captured memory chunks and embedding index state.
+function MemoryChunks({ token }: { token: string }) {
+  const [chunks, setChunks] = useState<Chunk[]>([]);
+  const [embedding, setEmbedding] = useState<Record<string, unknown> | null>(null);
+  const [note, tell] = useState("");
+  useEffect(() => {
+    let stopped = false;
+    async function load() {
+      try {
+        const response = await fetch("/api/direct?path=/v1/memory/chunks", {
+          headers: { Authorization: "Bearer " + token },
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw Error();
+        const data = await response.json();
+        if (!stopped) {
+          setChunks(Array.isArray(data.chunks) ? data.chunks : []);
+          setEmbedding(data.embedding ?? null);
+          tell("");
+        }
+      } catch {
+        if (!stopped) tell("Gateway unreachable.");
+      }
+    }
+    load();
+    return () => {
+      stopped = true;
+    };
+  }, [token]);
+  return (
+    <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+      <CardHeader className="px-5">
+        <CardTitle className="text-base font-medium">Memory chunks</CardTitle>
+        <CardDescription>
+          Captured statements with source metadata. Secrets never appear here.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3 px-5">
+        {embedding && (
+          <pre className="max-h-40 overflow-auto rounded-xl border border-border/60 bg-black/50 p-3 text-xs text-muted-foreground">
+            {JSON.stringify(embedding, null, 2)}
+          </pre>
+        )}
+        {!chunks.length && (
+          <p className="text-sm text-muted-foreground">No memory chunks yet</p>
+        )}
+        {chunks.map((c) => (
+          <article
+            key={c.id}
+            className="rounded-xl border border-border/60 bg-background/40 p-3"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <strong className="text-sm text-foreground">Chunk #{c.id}</strong>
+              {c.people && <Badge variant="outline">{c.people}</Badge>}
+              {c.place && <Badge variant="outline">{c.place}</Badge>}
+              {c.tags && <Badge variant="secondary">{c.tags}</Badge>}
+              {c.origin && <Badge variant="secondary">{c.origin}</Badge>}
+              <Badge variant={c.embedded ? "default" : "outline"}>
+                {c.embedded ? "embedded" : "lexical"}
+              </Badge>
+            </div>
+            <p className="mt-1 text-sm">{c.text}</p>
+          </article>
+        ))}
+        <output className="block text-sm text-amber-200">{note}</output>
+      </CardContent>
+    </Card>
+  );
+}
+
 // Direct mode read-only view for a single allowlisted gateway path.
 function Direct({ token, path }: { token: string; path: string }) {
   const [data, setData] = useState<unknown>(null);
@@ -1370,12 +1742,13 @@ function Chat({
   canRelay: boolean;
 }) {
   const [direct, setDirect] = useState<boolean | null>(null);
-  const [items, setItems] = useState<Task[]>([]);
+  const [items, setItems] = useState<Turn[]>([]);
+  const [meta, setMeta] = useState<Record<string, unknown> | null>(null);
   const [note, tell] = useState("");
   const [busy, wait] = useState(false);
   async function load() {
     try {
-      const response = await fetch("/api/direct?path=/v1/tasks", {
+      const response = await fetch("/api/direct?path=/v1/turns", {
         headers: { Authorization: "Bearer " + token },
         cache: "no-store",
         signal: AbortSignal.timeout(15000),
@@ -1386,11 +1759,7 @@ function Chat({
       }
       if (!response.ok) throw Error();
       const data = await response.json();
-      setItems(
-        (Array.isArray(data.items) ? data.items : []).filter(
-          (t: Task) => t.kind === "chat",
-        ),
-      );
+      setItems(Array.isArray(data.items) ? data.items : []);
       setDirect(true);
     } catch {
       setDirect((known) => known ?? false);
@@ -1416,6 +1785,13 @@ function Chat({
       if (!response.ok) throw Error();
       const data = await response.json();
       tell(String(data.reply ?? "No reply"));
+      setMeta({
+        route: data.route,
+        job_id: data.job_id,
+        memory_ids: data.memory_ids,
+        cloud_reason: data.cloud_reason,
+        context_sent: data.context_sent,
+      });
       await load();
       return true;
     } catch {
@@ -1483,6 +1859,28 @@ function Chat({
               Send
             </Button>
           </form>
+          {meta && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              {typeof meta.route === "string" && (
+                <Badge>{meta.route}</Badge>
+              )}
+              {typeof meta.job_id === "number" && (
+                <Badge variant="outline">job #{meta.job_id}</Badge>
+              )}
+              {Array.isArray(meta.memory_ids) &&
+                meta.memory_ids.length > 0 && (
+                  <Badge variant="outline">
+                    memory {meta.memory_ids.join(", ")}
+                  </Badge>
+                )}
+              {typeof meta.cloud_reason === "string" && (
+                <span>cloud: {meta.cloud_reason}</span>
+              )}
+              {meta.context_sent === true && (
+                <Badge variant="outline">context sent</Badge>
+              )}
+            </div>
+          )}
           <output className="block whitespace-pre-wrap rounded-xl border border-primary/25 bg-primary/10 px-4 py-3 text-sm text-foreground">
             {note}
           </output>
@@ -1492,9 +1890,11 @@ function Chat({
         <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
           <CardHeader className="px-5">
             <CardTitle className="text-base font-medium">
-              Shared chat history
+              Shared conversations
             </CardTitle>
-            <CardDescription>Recent chat tasks from the gateway.</CardDescription>
+            <CardDescription>
+              Recent turns with route, source and job badges.
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 px-5">
             {!items.length && (
@@ -1502,19 +1902,27 @@ function Chat({
                 No chat messages yet
               </p>
             )}
-            {items.slice(0, 20).map((t) => (
+            {items.slice(0, 30).map((t) => (
               <article
                 key={t.id}
                 className="rounded-xl border border-border/60 bg-background/40 px-3 py-2"
               >
-                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span>#{t.id}</span>
-                  <Badge variant="secondary">{t.status}</Badge>
+                  <Badge variant="secondary">{t.channel}</Badge>
+                  <Badge variant="secondary">{t.role}</Badge>
+                  {t.route && <Badge>{t.route}</Badge>}
+                  {t.job_id != null && (
+                    <Badge variant="outline">job #{t.job_id}</Badge>
+                  )}
+                  {t.redacted && (
+                    <Badge variant="destructive">redacted</Badge>
+                  )}
                 </div>
-                <p className="mt-1 text-sm">{t.title}</p>
-                {t.result && (
+                <p className="mt-1 text-sm">{t.text}</p>
+                {t.memory_ids && (
                   <span className="mt-1 block text-xs text-primary">
-                    {t.result}
+                    memory {t.memory_ids}
                   </span>
                 )}
               </article>

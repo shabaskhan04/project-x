@@ -318,7 +318,7 @@ pub(crate) fn run(
             ),
             _ => continue,
         };
-        if !store(db.contains_secret(&line))? {
+        if !store(db.contains_secret(&line))? && !jarvis_storage::looks_secret(&line) {
             let key = format!(
                 "system:{kind}:{}",
                 faster_hex::hex_string(&Sha256::digest(task.title.as_bytes()))
@@ -336,7 +336,7 @@ pub(crate) fn run(
             conflict.old_value.as_deref().unwrap_or("unset"),
             conflict.new_value.as_deref().unwrap_or("unset")
         );
-        if !store(db.contains_secret(&line))? {
+        if !store(db.contains_secret(&line))? && !jarvis_storage::looks_secret(&line) {
             let key = format!(
                 "system:conflict:{}",
                 faster_hex::hex_string(&Sha256::digest(line.as_bytes()))
@@ -348,7 +348,7 @@ pub(crate) fn run(
     }
     for reminder in db.listing(Listing::Reminders).unwrap_or_default() {
         let line = format!("[system] Pending reminder: {reminder}");
-        if !store(db.contains_secret(&line))? {
+        if !store(db.contains_secret(&line))? && !jarvis_storage::looks_secret(&line) {
             let key = format!(
                 "system:reminder:{}",
                 faster_hex::hex_string(&Sha256::digest(reminder.as_bytes()))
@@ -371,7 +371,7 @@ pub(crate) fn run(
                     .take(10)
                 {
                     let line: String = line.chars().take(200).collect();
-                    if store(db.contains_secret(&line))? {
+                    if store(db.contains_secret(&line))? || jarvis_storage::looks_secret(&line) {
                         return Err(DENY);
                     }
                     let key = format!(
@@ -409,7 +409,7 @@ pub(crate) fn run(
         let body: String = changed.join("; ").chars().take(900).collect();
         format!("{label}: {body}{suffix}")
     };
-    if store(db.contains_secret(&result))? {
+    if store(db.contains_secret(&result))? || jarvis_storage::looks_secret(&result) {
         return Err(DENY);
     }
     if !store(db.task_update(task.id, "done", Some(&result), None, ts))? {

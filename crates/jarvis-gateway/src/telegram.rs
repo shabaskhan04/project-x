@@ -60,6 +60,7 @@ impl Gateway {
             || body.len() > 1024
             || body.chars().any(char::is_control)
             || store(self.db.contains_secret(body))?
+            || jarvis_storage::looks_secret(body)
         {
             return Ok(());
         }
@@ -120,7 +121,7 @@ impl Gateway {
             return Ok(());
         }
         let temp = s.starts_with("/vault");
-        if store(self.db.contains_secret(s))? && !temp {
+        if (store(self.db.contains_secret(s))? || jarvis_storage::looks_secret(s)) && !temp {
             return Ok(());
         }
         let reply = if temp {
@@ -191,7 +192,9 @@ impl Gateway {
                         return self.queue(Some("No queued questions."), None, ts, false);
                     } else {
                         let text: String = pending.join("\n").chars().take(1024).collect();
-                        if store(self.db.contains_secret(&text))? {
+                        if store(self.db.contains_secret(&text))?
+                            || jarvis_storage::looks_secret(&text)
+                        {
                             return Err(DENY);
                         }
                         return self.queue(Some(&text), None, ts, false);
@@ -202,8 +205,16 @@ impl Gateway {
                 _ if s.starts_with('/') => return Ok(()),
                 _ => s.to_owned(),
             };
-            let (_, reply) = self.task_talk(&command, Channel::Telegram, "telegram", "chat", ts)?;
-            reply
+            let (_, turn) = self.task_turn_confirmed(
+                &command,
+                Channel::Telegram,
+                "telegram",
+                "chat",
+                ts,
+                false,
+                Some(&chat.to_string()),
+            )?;
+            turn.reply
         };
         let text: String = reply.chars().take(1024).collect();
         self.queue(Some(&text), None, ts, temp)
@@ -336,7 +347,7 @@ pub(super) fn step(g: &Shared, api: &mut impl BotApi, clock: &impl Clock) -> Res
                 ("deleteMessage", json!({"chat_id":chat,"message_id":mid}))
             } else {
                 let text = text.ok_or(DOWN)?;
-                if store(gate.db.contains_secret(&text))? {
+                if store(gate.db.contains_secret(&text))? || jarvis_storage::looks_secret(&text) {
                     sql(gate.state.execute("delete from outbox where id=?", [id]))?;
                     return Ok(0);
                 }
@@ -407,10 +418,10 @@ pub(super) fn step(g: &Shared, api: &mut impl BotApi, clock: &impl Clock) -> Res
                 continue;
             }
             drop(gate);
-            let (text, note) = voice_note(g, api, id)
+            let (text, note) = voice_note(g, api, id, chat)
                 .unwrap_or_else(|| ("Voice unavailable. Please send text.".into(), None));
             let gate = g.lock().map_err(|_| DOWN)?;
-            if store(gate.db.contains_secret(&text))? {
+            if store(gate.db.contains_secret(&text))? || jarvis_storage::looks_secret(&text) {
                 continue;
             }
             gate.queue(Some(&text), None, ts, false)?;
@@ -511,7 +522,12 @@ async fn bot_http() {
     server.abort()
 }
 
-fn voice_note(g: &Shared, api: &mut impl BotApi, id: &str) -> Option<(String, Option<Vec<u8>>)> {
+fn voice_note(
+    g: &Shared,
+    api: &mut impl BotApi,
+    id: &str,
+    chat: i64,
+) -> Option<(String, Option<Vec<u8>>)> {
     let model = std::env::var("WHISPER_MODEL").ok()?;
     let file = api.call("getFile", &json!({"file_id":id})).ok()?;
     if file["file_size"].as_u64()? > 2_000_000 {
@@ -524,6 +540,7 @@ fn voice_note(g: &Shared, api: &mut impl BotApi, id: &str) -> Option<(String, Op
         &p,
         model,
         std::env::var("JARVIS_VOICE_REPLY").as_deref() == Ok("1"),
+        Some(chat.to_string()),
     )
     .ok()
 }

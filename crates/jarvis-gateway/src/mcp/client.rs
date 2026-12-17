@@ -45,7 +45,7 @@ fn authorize(
 
 pub(super) fn safe(db: &Store, v: &Value) -> Result<()> {
     let check = |s: &str| {
-        if store(db.contains_secret(s))? {
+        if store(db.contains_secret(s))? || jarvis_storage::looks_secret(s) {
             Err(DENY)
         } else {
             Ok(())
@@ -267,7 +267,7 @@ pub(crate) fn invoke(
     } else {
         "denied".into()
     };
-    if store(db.contains_secret(&label))? {
+    if store(db.contains_secret(&label))? || jarvis_storage::looks_secret(&label) {
         return Err(DENY);
     }
     sql(state.execute(
@@ -286,7 +286,7 @@ pub(crate) fn invoke(
                 None => String::new(),
             })
         };
-        if store(db.contains_secret(key.expose()))? {
+        if store(db.contains_secret(key.expose()))? || jarvis_storage::looks_secret(key.expose()) {
             return Err(DENY);
         }
         if cfg.get("url").is_some() {

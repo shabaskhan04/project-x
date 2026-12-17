@@ -1,5 +1,9 @@
 mod runtime;
-pub(crate) use runtime::{answer, control, service_reachability, start, DirectAnswer};
+pub(crate) use runtime::{
+    answer_with_context, control, preflight, service_reachability, start, DirectAnswer,
+};
+#[cfg(test)]
+pub(crate) use runtime::{test_cloud_calls, test_set_cloud, TestCloudDecision};
 mod agent;
 mod http;
 #[cfg(test)]
@@ -10,10 +14,42 @@ use agent::Directory;
 pub(crate) use http::agent;
 pub use http::*;
 use jarvis_core::{Clock, Secret};
-use jarvis_storage::Store;
+use jarvis_storage::{looks_secret, Store};
 pub use jarvis_voice::{Stt, Tts};
 use serde_json::{json, Value};
 use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CloudReason {
+    Ready,
+    NotConfigured,
+    Disabled,
+    PolicyNever,
+    OfflineOnly,
+    Offline,
+    Unreachable,
+    Quota,
+    Budget,
+    ApprovalRequired,
+    ProviderError,
+}
+impl CloudReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::NotConfigured => "not_configured",
+            Self::Disabled => "disabled",
+            Self::PolicyNever => "policy_never",
+            Self::OfflineOnly => "offline_only",
+            Self::Offline => "offline",
+            Self::Unreachable => "unreachable",
+            Self::Quota => "quota",
+            Self::Budget => "budget",
+            Self::ApprovalRequired => "approval_required",
+            Self::ProviderError => "provider_error",
+        }
+    }
+}
 
 #[derive(PartialEq, Debug)]
 pub enum Event {
@@ -212,6 +248,7 @@ impl<P: Provider> Worker<P> {
         if text.trim().is_empty()
             || text.len() > 4096
             || db.contains_secret(text).unwrap_or(true)
+            || looks_secret(text)
             || self.config.policy != Policy::Always
         {
             return Err(Failure::Paused);
@@ -249,6 +286,7 @@ impl<P: Provider> Worker<P> {
                 if !s.is_empty()
                     && s.len() <= 16384
                     && !db.contains_secret(&s).map_err(|_| Failure::Invalid)?
+                    && !looks_secret(&s)
                 {
                     db.record_provider_health(&provider_name, "ok", "", now, None, false)
                         .map_err(|_| Failure::Invalid)?;
@@ -327,6 +365,7 @@ impl<P: Provider> Worker<P> {
     ) -> Result<Option<i64>, jarvis_storage::Error> {
         let (enabled, approval) = db.cloud_control()?;
         let now = c.unix_seconds().ok_or(jarvis_storage::Error::Invalid)?;
+        let _ = db.expire_cloud_jobs(now);
         // A quota cooldown saved before a restart still applies.
         if let Some(health) = db.provider_health()? {
             if health.state == "quota" {
@@ -352,16 +391,38 @@ impl<P: Provider> Worker<P> {
             return Ok(None);
         };
         let id = job.id;
+        if db
+            .cloud_job_target(id)
+            .ok()
+            .flatten()
+            .is_some_and(|(_, _, cancel)| cancel)
+        {
+            db.finish_cloud(id, now, "cancelled", "")?;
+            return Ok(Some(id));
+        }
         let provider_name = self
             .provider
             .target()
             .map(|t| t.provider)
             .unwrap_or_else(|| self.config.provider.clone());
         let result = self.execute(db, c, job);
+        if db
+            .cloud_job_target(id)
+            .ok()
+            .flatten()
+            .is_some_and(|(_, _, cancel)| cancel)
+        {
+            db.finish_cloud(id, now, "cancelled", "")?;
+            return Ok(Some(id));
+        }
         let now_ms = c.elapsed_ms();
         let (state, body) = match result {
             Ok(s) => {
-                if !s.is_empty() && s.len() <= 16384 && !db.contains_secret(&s)? {
+                if !s.is_empty()
+                    && s.len() <= 16384
+                    && !db.contains_secret(&s)?
+                    && !looks_secret(&s)
+                {
                     db.record_provider_health(&provider_name, "ok", "", now, None, false)?;
                     ("done", s)
                 } else {
@@ -439,7 +500,7 @@ impl<P: Provider> Worker<P> {
         if job.payload.is_empty() || job.payload.len() > 4096 {
             return Err(Failure::Invalid);
         }
-        if db.contains_secret(&job.payload).unwrap_or(true) {
+        if db.contains_secret(&job.payload).unwrap_or(true) || looks_secret(&job.payload) {
             return Err(Failure::Invalid);
         }
         let deadline = c.elapsed_ms().saturating_add(60000);
@@ -452,12 +513,13 @@ impl<P: Provider> Worker<P> {
             if !self.provider.permitted(db, prompt)
                 || prompt.to_ascii_lowercase().contains("[private]")
                 || db.contains_secret(prompt).unwrap_or(true)
+                || looks_secret(prompt)
             {
                 return Err(Failure::Invalid);
             }
             let mut masks = Masks::default();
             let clean = masks.redact(prompt, &self.config.private)?;
-            if db.contains_secret(&clean).unwrap_or(true) {
+            if db.contains_secret(&clean).unwrap_or(true) || looks_secret(&clean) {
                 return Err(Failure::Invalid);
             }
             for i in 0..3 {
@@ -475,7 +537,9 @@ impl<P: Provider> Worker<P> {
                 let body = self.provider.prepare(&clean, job.agent);
                 if body.len() > 12288
                     || db.contains_secret(&body).unwrap_or(true)
+                    || looks_secret(&body)
                     || db.contains_secret(&clean).unwrap_or(true)
+                    || looks_secret(&clean)
                 {
                     return Err(Failure::Invalid);
                 }
@@ -501,7 +565,9 @@ impl<P: Provider> Worker<P> {
                 // request. A revoked key or disabled provider stops here.
                 if !self.provider.permitted(db, prompt)
                     || db.contains_secret(prompt).unwrap_or(true)
+                    || looks_secret(prompt)
                     || db.contains_secret(&body).unwrap_or(true)
+                    || looks_secret(&body)
                 {
                     return Err(Failure::Paused);
                 }
@@ -553,8 +619,10 @@ impl<P: Provider> Worker<P> {
                                     && args.as_object().is_some_and(|fields| {
                                         fields.iter().all(|(k, v)| {
                                             !db.contains_secret(k).unwrap_or(true)
+                                                && !looks_secret(k)
                                                 && v.as_str().is_some_and(|s| {
                                                     !db.contains_secret(s).unwrap_or(true)
+                                                        && !looks_secret(s)
                                                 })
                                         })
                                     }) =>
@@ -620,7 +688,7 @@ impl<P: Provider> Worker<P> {
                     serde_json::from_str(&job.payload).map_err(|_| Failure::Invalid)?;
                 for item in spec["snapshot"].as_array().ok_or(Failure::Invalid)? {
                     let text = item.as_str().ok_or(Failure::Invalid)?;
-                    if db.contains_secret(text).unwrap_or(true) {
+                    if db.contains_secret(text).unwrap_or(true) || looks_secret(text) {
                         return Err(Failure::Invalid);
                     }
                     runner.mount(text)?;

@@ -183,12 +183,15 @@ impl Store {
             }
         };
         let mut hits = vec![];
-        let mut stmt=self.0.prepare("select text,ts,source_id,exists(select 1 from facts where source_chunk=chunks.id and superseded_by is not null) from chunks where id=? and deleted=0")?;
+        let mut stmt=self.0.prepare("select text,ts,source_id,exists(select 1 from facts where source_chunk=chunks.id and superseded_by is not null),coalesce(people,''),place,coalesce(tags,'') from chunks where id=? and deleted=0")?;
         for mut h in fuse([bm, dense, tri], c).into_values() {
             let old: bool = stmt.query_row([h.id], |r| {
                 h.text = r.get(0)?;
                 h.ts = r.get(1)?;
                 h.source = r.get(2)?;
+                h.people = r.get(4)?;
+                h.place = r.get(5)?;
+                h.tags = r.get(6)?;
                 r.get(3)
             })?;
             let text = h.text.to_lowercase();

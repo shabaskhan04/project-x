@@ -191,6 +191,23 @@ test("direct dashboard uses a real gateway and keeps tasks after restart", async
       return { status: response.status, body: await response.json() };
     }
 
+    // Read-only visibility routes are allowlisted; unknown paths stay refused.
+    for (const path of [
+      "/v1/turns",
+      "/v1/memory/chunks",
+      "/v1/queue",
+      "/v1/voice/status",
+      "/v1/nodes",
+    ]) {
+      const allowed = await directGet(path);
+      expect(allowed.status, path).toBe(200);
+      expect(JSON.stringify(allowed.body)).not.toContain(gatewayToken);
+    }
+    expect((await directGet("/v1/vault")).status).toBe(400);
+    expect(
+      (await directCall("POST", "/v1/queue/999999/cancel", {})).status,
+    ).toBe(404);
+
     // Dashboard tasks: create, inspect, approve, deny, cancel, resume, progress.
     const approval = await directCall("POST", "/v1/tasks", {
       title: "approve me",
@@ -273,6 +290,16 @@ test("direct dashboard uses a real gateway and keeps tasks after restart", async
     await expect(page.getByText("project-x", { exact: false }).first()).toBeVisible();
     await page.getByRole("button", { name: "Memory", exact: true }).click();
     await expect(page.getByText("Search memory", { exact: true })).toBeVisible();
+    await expect(page.getByText("Memory chunks", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Conversations", exact: true }).click();
+    await expect(
+      page.getByText("Shared", { exact: false }).first(),
+    ).not.toBeVisible();
+    await expect(page.getByText("Newest first", { exact: false })).toBeVisible();
+    await page.getByRole("button", { name: "Queue", exact: true }).click();
+    await expect(page.getByText("Cloud queue", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Voice", exact: true }).click();
+    await expect(page.getByText("Voice status", { exact: true })).toBeVisible();
 
     // Local model lifecycle through the authenticated dashboard transport.
     const modelFile = join(dir, "tiny.gguf");

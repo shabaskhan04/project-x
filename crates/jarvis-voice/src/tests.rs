@@ -105,7 +105,11 @@ fn sequential() {
     }
     impl Tts for Mock {
         fn speak(&self, _: &str) -> Result<Vec<u8>> {
-            assert!(ResourceGovernor::voice_turn().is_none());
+            // Governor and heavy slot are free during reply/TTS.
+            assert!(ResourceGovernor::voice_turn().is_some());
+            let permit = jarvis_core::heavy::acquire(0);
+            assert!(permit.is_some());
+            drop(permit);
             self.0.set(self.0.get() + 5);
             Ok(vec![1, 2])
         }

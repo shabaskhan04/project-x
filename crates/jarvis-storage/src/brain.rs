@@ -47,12 +47,13 @@ impl Store {
         Ok(self.0.execute(sql, [id])? == 1)
     }
     pub fn queue_question(&self, text: &str, ts: i64) -> Result<()> {
-        self.job(
-            &format!("qa-{ts}-{}", hash(text.as_bytes())),
-            "cloud_qa",
-            text,
-            ts,
-        )
+        if self
+            .queue_cloud_question(text, ts, "api", None, 7 * 86400, "legacy")
+            .is_err()
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(())
     }
 }
 

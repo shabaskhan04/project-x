@@ -20,9 +20,13 @@ Browser ──HTTPS──▶ Vercel dashboard (Next.js + Supabase Auth)
 4. Import the repository on Vercel with Root Directory `dashboard`. Add the five
    environment variables in section 4. Deploy.
 5. Open the Vercel URL. Sign in as the owner.
-6. Use **Overview** for status and recent work, **Chat** to ask X, **Tasks** and
-   **Approvals** to manage work, **Telemetry** for device and API data, and
-   **Vault** for local reveal.
+6. Use **Overview** for status and recent work, **Chat** to ask X,
+   **Conversations** for durable turns with route/source/job badges, **Tasks**
+   and **Approvals** to manage work, **Memory** for facts, memory chunks and
+   embedding status, **Queue** to inspect or cancel offline cloud questions,
+   **Voice** for speech capability status, **Workers** for leases and cluster
+   nodes, **Telemetry** for device and API data, and **Vault** for local
+   reveal.
 7. The phone stays on the gateway only. Vercel runs the UI and API routes.
 
 Short version with commands: [QUICK_START.md](QUICK_START.md).
@@ -86,9 +90,13 @@ Use one of these free options on the A10 (both publish ARM builds):
   `tailscale funnel --bg 8765` and copy the HTTPS URL it prints.
 
 The tunnel URL is a public door to the gateway. Only a request with the bearer
-token is accepted, and the dashboard proxy sends only allowlisted routes. If
-the token leaks, create a new token and replace `JARVIS_GATEWAY_TOKEN` in
-Vercel. Vault routes are not in the dashboard allowlist.
+token is accepted, and the dashboard proxy sends only allowlisted routes. The
+read allowlist includes `/v1/turns`, `/v1/memory/chunks`, `/v1/queue`,
+`/v1/voice/status` and `/v1/nodes`; queue cancel is allowed only for
+`/v1/queue/<id>/cancel`. The direct proxy never returns the gateway token to
+the browser. If the token leaks, create a new token and replace
+`JARVIS_GATEWAY_TOKEN` in Vercel. Vault routes are not in the dashboard
+allowlist.
 
 ## 4. Deploy the dashboard on Vercel
 

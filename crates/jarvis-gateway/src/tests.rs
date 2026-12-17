@@ -9,6 +9,15 @@ use tower::ServiceExt;
 fn setup() -> Shared {
     Gateway::open(":memory:", ":memory:", 30).unwrap()
 }
+fn setup_file(name: &str) -> (Shared, std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir();
+    let db = dir.join(format!("jarvis-{name}-{}-db.sqlite", std::process::id()));
+    let state = dir.join(format!("jarvis-{name}-{}-state.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&db);
+    let _ = std::fs::remove_file(&state);
+    let gate = Gateway::open(db.to_str().unwrap(), state.to_str().unwrap(), 30).unwrap();
+    (gate, db, state)
+}
 async fn request(g: &Shared, method: &str, path: &str, token: &str, body: &str) -> (u16, String) {
     let response = router(g.clone(), false)
         .oneshot(
@@ -1146,10 +1155,13 @@ fn gateway_complexity_routing_queues_only_complex_unknowns() {
     let mut gate = g.lock().unwrap();
     gate.db.set_cloud(true).unwrap();
     gate.brain.set_route_complexity(Some(2));
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Unavailable(
+        cloud::CloudReason::Disabled,
+    )));
     let reply = gate
         .talk("what is the capital of France?", Channel::Api)
         .unwrap();
-    assert!(reply.contains("queued"));
+    assert!(reply.contains("job #"), "{reply}");
     assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
     let reply = gate.talk("hello there", Channel::Api).unwrap();
     assert_eq!(reply, "Could you clarify?");
@@ -1158,8 +1170,9 @@ fn gateway_complexity_routing_queues_only_complex_unknowns() {
     let reply = gate
         .talk("what is the capital of France?", Channel::Api)
         .unwrap();
-    assert_eq!(reply, "Could you clarify?");
+    assert!(reply.contains("job #1"), "{reply}");
     assert_eq!(gate.db.listing(Listing::Jobs).unwrap().len(), 1);
+    cloud::test_set_cloud(None);
 }
 
 #[tokio::test]
@@ -2579,4 +2592,396 @@ async fn offline_acceptance_scenario_survives_restart_and_recovers() {
     drop(g);
     std::env::remove_var("JARVIS_WORKER_REPOS");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn memory_pipeline_examples_a_to_d() {
+    cloud::test_set_cloud(None);
+    let (g, dbp, sp) = setup_file("pipeline-memory");
+    let mut gate = g.lock().unwrap();
+    let ts = now().unwrap();
+    let (_, turn) = gate
+        .task_turn_confirmed(
+            "remember I saw Priya at Luigi's yesterday.",
+            Channel::Telegram,
+            "telegram",
+            "chat",
+            ts,
+            false,
+            Some("9"),
+        )
+        .unwrap();
+    assert_eq!(turn.reply, "Saved.");
+    let chunks = gate.db.list_chunks(10).unwrap();
+    let chunk = chunks
+        .iter()
+        .find(|c| c["text"].as_str().is_some_and(|t| t.contains("Priya")))
+        .unwrap();
+    assert_eq!(chunk["people"], "priya");
+    assert_eq!(chunk["place"], "luigi's");
+    let tags = chunk["tags"].as_str().unwrap();
+    assert!(
+        tags.contains("visit") && tags.contains("restaurant"),
+        "{tags}"
+    );
+
+    let turn = gate
+        .answer_turn(
+            "when did I see her?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 1,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "memory", "{}", turn.reply);
+    assert!(turn.reply.contains("Priya"), "{}", turn.reply);
+    assert!(turn.reply.contains("Luigi's"), "{}", turn.reply);
+    assert!(turn.reply.contains("Source: memory #"), "{}", turn.reply);
+    assert!(turn.reply.contains(" on "), "{}", turn.reply);
+    assert_eq!(cloud::test_cloud_calls(), 0);
+
+    let turn = gate
+        .answer_turn(
+            "what is the name of that restaurant?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 2,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "memory", "{}", turn.reply);
+    assert!(turn.reply.contains("Luigi's"), "{}", turn.reply);
+    assert_eq!(cloud::test_cloud_calls(), 0);
+
+    // No stored memory: personal recall must not ask cloud to invent.
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Answer(
+        "invented answer".into(),
+    )));
+    let g2 = setup();
+    let mut gate2 = g2.lock().unwrap();
+    let turn = gate2
+        .answer_turn(
+            "what is the name of that restaurant?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 3,
+        )
+        .unwrap();
+    assert_eq!(turn.reply, "I don't have that in memory.");
+    assert_eq!(turn.route, "memory_miss");
+    assert_eq!(cloud::test_cloud_calls(), 0);
+    assert!(gate2.db.cloud_queue(10).unwrap().is_empty());
+    cloud::test_set_cloud(None);
+    drop(gate2);
+    drop(gate);
+    drop(g2);
+    drop(g);
+    let _ = std::fs::remove_file(dbp);
+    let _ = std::fs::remove_file(sp);
+}
+
+#[test]
+fn ambiguous_pronoun_and_place_ask_clarification() {
+    cloud::test_set_cloud(None);
+    let (g, dbp, sp) = setup_file("pipeline-ambiguous");
+    let mut gate = g.lock().unwrap();
+    let ts = now().unwrap();
+    gate.answer_turn(
+        "remember I saw Priya at Luigi's yesterday.",
+        Channel::Api,
+        "api",
+        None,
+        false,
+        ts,
+    )
+    .unwrap();
+    gate.answer_turn(
+        "remember I met Sam at Blue Tokai today.",
+        Channel::Api,
+        "api",
+        None,
+        false,
+        ts + 1,
+    )
+    .unwrap();
+    let turn = gate
+        .answer_turn(
+            "when did I see her?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 2,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "clarify");
+    assert!(turn.reply.contains("Which person"), "{}", turn.reply);
+    let turn = gate
+        .answer_turn(
+            "what is the name of that restaurant?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 3,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "clarify");
+    assert!(turn.reply.contains("Which place"), "{}", turn.reply);
+    drop(gate);
+    drop(g);
+    let _ = std::fs::remove_file(dbp);
+    let _ = std::fs::remove_file(sp);
+}
+
+#[test]
+fn cloud_general_miss_queues_once_and_sync_answers_once() {
+    let (g, dbp, sp) = setup_file("pipeline-cloud");
+    let mut gate = g.lock().unwrap();
+    let ts = now().unwrap();
+    gate.db.set_cloud(false).unwrap();
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Unavailable(
+        cloud::CloudReason::Disabled,
+    )));
+    let turn = gate
+        .answer_turn(
+            "What is the capital of France?",
+            Channel::Telegram,
+            "telegram",
+            Some("9"),
+            false,
+            ts,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "cloud_queued");
+    let job = turn.job_id.expect("job id");
+    assert!(
+        turn.reply.contains(&format!("job #{job}")),
+        "{}",
+        turn.reply
+    );
+    let again = gate
+        .answer_turn(
+            "  what is the capital of france? ",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 1,
+        )
+        .unwrap();
+    assert_eq!(again.job_id, Some(job));
+    assert_eq!(gate.db.cloud_queue(10).unwrap().len(), 1);
+    let target = gate.db.cloud_job_target(job).unwrap().unwrap();
+    assert_eq!(target.0.as_deref(), Some("telegram"));
+    assert_eq!(target.1.as_deref(), Some("9"));
+    assert!(!target.2);
+
+    // Cloud ready: one synchronous call answers, no queue item.
+    gate.db.set_cloud(true).unwrap();
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Answer("Paris.".into())));
+    let turn = gate
+        .answer_turn(
+            "What is the capital of France?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 2,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "cloud");
+    assert_eq!(turn.reply, "Paris.");
+    assert_eq!(cloud::test_cloud_calls(), 1);
+    assert_eq!(gate.db.cloud_queue(10).unwrap().len(), 1);
+
+    // Retryable outcome queues without calling the provider synchronously.
+    gate.db.set_cloud(false).unwrap();
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Retryable(
+        cloud::CloudReason::Offline,
+    )));
+    let turn = gate
+        .answer_turn(
+            "What is the population of Venus?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 3,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "cloud_queued");
+    assert_eq!(cloud::test_cloud_calls(), 0);
+    assert_eq!(gate.db.cloud_queue(10).unwrap().len(), 2);
+
+    // Attempted provider failure never duplicates a queued paid send.
+    gate.db.set_cloud(true).unwrap();
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Failed));
+    let turn = gate
+        .answer_turn(
+            "What is the population of Mars?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 4,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "cloud_failed");
+    assert!(turn.reply.contains("did not queue"), "{}", turn.reply);
+    assert_eq!(gate.db.cloud_queue(10).unwrap().len(), 2);
+
+    // Policy never is not queued.
+    gate.db.set_cloud(false).unwrap();
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Unavailable(
+        cloud::CloudReason::PolicyNever,
+    )));
+    let turn = gate
+        .answer_turn(
+            "Which river runs through Egypt?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 5,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "cloud_unavailable");
+    assert_eq!(gate.db.cloud_queue(10).unwrap().len(), 2);
+    cloud::test_set_cloud(None);
+    drop(gate);
+    drop(g);
+    let _ = std::fs::remove_file(dbp);
+    let _ = std::fs::remove_file(sp);
+}
+
+#[tokio::test]
+async fn conversation_queue_and_voice_routes_hide_secrets() {
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Answer("ok".into())));
+    let g = setup();
+    let token = g
+        .lock()
+        .unwrap()
+        .issue("status,memory:read,memory:write,time,admin,chat")
+        .unwrap();
+    let t = token.expose();
+    let canary = "JARVIS_CANARY_SECRET_7f3a91";
+    {
+        let gate = g.lock().unwrap();
+        gate.db
+            .vault("box", &[], &Secret::new(canary.as_bytes().to_vec()), 1)
+            .unwrap();
+        gate.db.set_cloud(false).unwrap();
+    }
+    let secret_text = format!("my key is {canary}");
+    let (code, body) = request(
+        &g,
+        "POST",
+        "/v1/chat",
+        t,
+        &json!({"text":secret_text}).to_string(),
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    assert!(!body.contains(canary));
+    let (code, turns) = request(&g, "GET", "/v1/turns", t, "").await;
+    assert_eq!(code, 200);
+    assert!(!turns.contains(canary));
+    assert!(turns.contains("[redacted]"));
+    let (code, chunks) = request(&g, "GET", "/v1/memory/chunks", t, "").await;
+    assert_eq!(code, 200);
+    assert!(!chunks.contains(canary));
+    let (code, queue) = request(&g, "GET", "/v1/queue", t, "").await;
+    assert_eq!(code, 200);
+    assert!(!queue.contains(canary));
+    let (code, voice) = request(&g, "GET", "/v1/voice/status", t, "").await;
+    assert_eq!(code, 200);
+    let v: Value = serde_json::from_str(&voice).unwrap();
+    assert!(v["button"].is_object());
+    assert!(!voice.contains(canary));
+    let job = g
+        .lock()
+        .unwrap()
+        .db
+        .queue_cloud_question(
+            "what is the capital of France?",
+            100,
+            "api",
+            None,
+            100,
+            "disabled",
+        )
+        .unwrap()
+        .unwrap();
+    let (code, cancelled) = request(&g, "POST", &format!("/v1/queue/{job}/cancel"), t, "{}").await;
+    assert_eq!(code, 200, "{cancelled}");
+    assert!(cancelled.contains("cancelled"));
+    cloud::test_set_cloud(None);
+}
+
+#[test]
+fn recent_context_is_opt_in_and_never_sends_assistant_turns() {
+    let (g, dbp, sp) = setup_file("pipeline-context");
+    let mut gate = g.lock().unwrap();
+    let ts = now().unwrap();
+    gate.db.set_cloud(true).unwrap();
+    gate.answer_turn(
+        "I visited the science museum",
+        Channel::Api,
+        "api",
+        None,
+        false,
+        ts,
+    )
+    .unwrap();
+    // Auto-captured personal statements are memory, not cloud context.
+    assert!(gate
+        .recent_context("What is the capital of France?", ts + 1)
+        .is_none());
+    gate.answer_turn(
+        "The garden looked peaceful",
+        Channel::Api,
+        "api",
+        None,
+        false,
+        ts + 1,
+    )
+    .unwrap();
+    let context = gate
+        .recent_context("What is the capital of France?", ts + 3)
+        .unwrap();
+    assert!(
+        context.contains("garden") && !context.contains("museum"),
+        "{context}"
+    );
+    std::env::set_var("JARVIS_CLOUD_CONTEXT", "recent");
+    cloud::test_set_cloud(Some(cloud::TestCloudDecision::Answer("answer".into())));
+    let turn = gate
+        .answer_turn(
+            "What is the capital of France?",
+            Channel::Api,
+            "api",
+            None,
+            false,
+            ts + 3,
+        )
+        .unwrap();
+    assert_eq!(turn.route, "cloud");
+    assert!(turn.context_sent);
+    let meta = gate.db.turns(1).unwrap();
+    assert!(meta[0]
+        .meta_json
+        .as_deref()
+        .is_some_and(|m| m.contains("\"context_sent\":true")));
+    std::env::remove_var("JARVIS_CLOUD_CONTEXT");
+    cloud::test_set_cloud(None);
+    drop(gate);
+    drop(g);
+    let _ = std::fs::remove_file(dbp);
+    let _ = std::fs::remove_file(sp);
 }

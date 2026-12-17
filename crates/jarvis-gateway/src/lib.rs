@@ -22,7 +22,7 @@ use axum::{
     Json, Router,
 };
 pub use cli::*;
-use jarvis_brain::{Brain, Context, Reply};
+use jarvis_brain::{Brain, Context, Reply, TurnClass};
 use jarvis_core::{Clock, Fs, Secret, System};
 use jarvis_storage::{
     retrieval::{Answer, Channel, Config, Embedder},
@@ -72,6 +72,11 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/v1/telemetry", "status"),
     ("GET", "/v1/nodes", "status"),
     ("GET", "/v1/jobs", "status"),
+    ("GET", "/v1/turns", "status"),
+    ("GET", "/v1/memory/chunks", "memory:read"),
+    ("GET", "/v1/queue", "status"),
+    ("POST", "/v1/queue/{id}/cancel", "admin"),
+    ("GET", "/v1/voice/status", "status"),
     ("GET", "/v1/tasks", "tasks"),
     ("POST", "/v1/tasks", "tasks"),
     ("POST", "/v1/tasks/prune", "tasks"),
@@ -922,6 +927,130 @@ fn store<T>(r: jarvis_storage::Result<T>) -> Result<T> {
 fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
     r.map_err(|_| DOWN)
 }
+pub(crate) struct TurnResult {
+    pub reply: String,
+    pub route: String,
+    pub job_id: Option<i64>,
+    pub memory_ids: Vec<i64>,
+    pub cloud_reason: Option<String>,
+    pub context_sent: bool,
+}
+impl TurnResult {
+    fn new(reply: &str, route: &str) -> Self {
+        Self {
+            reply: reply.into(),
+            route: route.into(),
+            job_id: None,
+            memory_ids: Vec::new(),
+            cloud_reason: None,
+            context_sent: false,
+        }
+    }
+}
+enum ResolveOutcome {
+    Resolved(String),
+    Clarify(String),
+}
+fn queue_ttl() -> i64 {
+    std::env::var("JARVIS_CLOUD_QUEUE_TTL")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|n| (60..=365 * 86400).contains(n))
+        .unwrap_or(7 * 86400)
+}
+fn contains_word(lower: &str, word: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == word)
+}
+fn replace_word(text: &str, target: &str, replacement: &str) -> String {
+    text.split_whitespace()
+        .map(|w| {
+            let core = w.trim_matches(|c: char| !c.is_alphanumeric());
+            if core.eq_ignore_ascii_case(target) {
+                w.replacen(core, replacement, 1)
+            } else {
+                w.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+fn replace_phrase_ci(text: &str, phrase: &str, replacement: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut rest = text;
+    let mut rest_lower = lower.as_str();
+    while let Some(pos) = rest_lower.find(phrase) {
+        out.push_str(&rest[..pos]);
+        out.push_str(replacement);
+        rest = &rest[pos + phrase.len()..];
+        rest_lower = &rest_lower[pos + phrase.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+fn is_personal_recall(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    let padded = format!(" {} ", lower);
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .iter()
+        .any(|w| matches!(*w, "i" | "me" | "my" | "we" | "our" | "us"))
+        || padded.contains(" that ")
+        || padded.contains(" this ")
+        || lower.starts_with("remember")
+        || lower.contains("last time")
+        || words.iter().any(|w| matches!(*w, "her" | "him" | "them"))
+        || lower.contains("when did i")
+        || lower.contains("where did i")
+        || lower.contains("who did i")
+}
+fn is_question_like(s: &str) -> bool {
+    let lower = s.trim().to_ascii_lowercase();
+    if lower.ends_with('?') {
+        return true;
+    }
+    matches!(
+        lower.split_whitespace().next(),
+        Some(
+            "what"
+                | "how"
+                | "why"
+                | "when"
+                | "where"
+                | "who"
+                | "which"
+                | "can"
+                | "could"
+                | "explain"
+                | "tell"
+        )
+    )
+}
+fn build_turn_meta(
+    capture: Option<&str>,
+    cloud_reason: &Option<String>,
+    context_sent: bool,
+) -> Option<String> {
+    let mut obj = capture
+        .and_then(|c| serde_json::from_str::<Value>(c).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if let Some(reason) = cloud_reason {
+        obj.insert("cloud_reason".into(), json!(reason));
+        obj.insert("context_sent".into(), json!(context_sent));
+    }
+    if obj.is_empty() {
+        None
+    } else {
+        Some(Value::Object(obj).to_string())
+    }
+}
+
 pub struct Gateway {
     db: Store,
     state: Connection,
@@ -958,6 +1087,37 @@ impl Gateway {
         secrets::migrate(&state)?;
         let runtime = providers::Runtime::default();
         runtime.reload(&state)?;
+        // First start with an enabled embedding backend: create and activate
+        // the matching versioned index so background indexing begins without
+        // a manual dashboard step. Existing indexes are left untouched.
+        let start_ts = system().unix_seconds().unwrap_or(0);
+        if let Ok(cfg) = providers::embedding_config(&state) {
+            if cfg["enabled"] == true && db.active_index().ok().flatten().is_none() {
+                if let (Some(provider), Some(model)) =
+                    (cfg["provider"].as_str(), cfg["model"].as_str())
+                {
+                    if !provider.is_empty()
+                        && provider != "disabled"
+                        && !model.is_empty()
+                        && db.indexes().is_ok_and(|list| {
+                            !list
+                                .iter()
+                                .any(|i| i.provider == provider && i.model == model)
+                        })
+                    {
+                        if let Ok(id) = db.index_create(
+                            provider,
+                            model,
+                            "1",
+                            cfg["dimensions"].as_i64().unwrap_or(0),
+                            start_ts,
+                        ) {
+                            let _ = db.index_activate(id, start_ts);
+                        }
+                    }
+                }
+            }
+        }
         let mut brain = Brain::new(
             store(Store::open(path))?,
             providers::LocalModel {
@@ -1040,72 +1200,526 @@ impl Gateway {
     fn talk(&mut self, text: &str, channel: Channel) -> Result<String> {
         self.talk_confirmed(text, channel, false)
     }
+    fn channel_name(channel: &Channel) -> &'static str {
+        match channel {
+            Channel::Local => "cli",
+            Channel::Speech => "voice",
+            Channel::Telegram => "telegram",
+            Channel::Api => "api",
+            Channel::Mcp => "mcp",
+        }
+    }
     fn talk_confirmed(&mut self, text: &str, channel: Channel, confirmed: bool) -> Result<String> {
-        let (cloud, _) = store(self.db.cloud_control())?;
-        let policy_ok = !matches!(std::env::var("JARVIS_CLOUD_POLICY").as_deref(), Ok("never"));
-        let offline_only = providers::load_routing(&self.state)
-            .map(|(mode, _)| mode == "offline_only")
-            .unwrap_or(true);
-        let ready = cloud && policy_ok && !offline_only;
-        self.brain.set_cloud(ready);
-        let ctx = Context {
-            config: Config {
-                channel,
-                confirmed,
-                ..Default::default()
-            },
-            online: ready,
-            synthesis: ready,
+        let ts = now()?;
+        let name = Self::channel_name(&channel);
+        let turn = self.answer_turn(text, channel, name, None, confirmed, ts)?;
+        Ok(turn.reply)
+    }
+    /// Shared turn pipeline for every channel. Deterministic commands and
+    /// memory run locally first. General misses can use cloud, and unavailable
+    /// cloud work is queued with a job id when eligible. Every turn is recorded.
+    #[allow(clippy::too_many_arguments)]
+    fn answer_turn(
+        &mut self,
+        text: &str,
+        channel: Channel,
+        channel_name: &str,
+        reply_to: Option<&str>,
+        confirmed: bool,
+        ts: i64,
+    ) -> Result<TurnResult> {
+        let started = self.platform.elapsed_ms();
+        let raw = text.trim();
+        if raw.is_empty() || text.len() > 1024 || text.chars().any(char::is_control) {
+            self.record_turn_pair(
+                ts,
+                channel_name,
+                text,
+                "Invalid request.",
+                "invalid",
+                None,
+                reply_to,
+                &[],
+                0,
+                None,
+                None,
+            )?;
+            return Ok(TurnResult::new("Invalid request.", "invalid"));
+        }
+        if store(self.db.contains_secret(raw))? || jarvis_storage::looks_secret(raw) {
+            self.record_turn_pair(
+                ts,
+                channel_name,
+                raw,
+                "I don't have that.",
+                "blocked",
+                None,
+                reply_to,
+                &[],
+                0,
+                None,
+                None,
+            )?;
+            return Ok(TurnResult::new("I don't have that.", "blocked"));
+        }
+        // Resolve recent people/place references before retrieval.
+        let original_personal = is_personal_recall(raw);
+        let resolved = match self.resolve_references(raw)? {
+            ResolveOutcome::Clarify(question) => {
+                self.record_turn_pair(
+                    ts,
+                    channel_name,
+                    raw,
+                    &question,
+                    "clarify",
+                    None,
+                    reply_to,
+                    &[],
+                    0,
+                    None,
+                    None,
+                )?;
+                return Ok(TurnResult::new(&question, "clarify"));
+            }
+            ResolveOutcome::Resolved(value) => value,
+        };
+        let personal = original_personal || is_personal_recall(&resolved);
+        let question = is_question_like(&resolved);
+        let threshold_ok =
+            self.brain.route_threshold().is_none() || self.brain.routes_complex(&resolved);
+        let preflight = cloud::preflight(&self.db);
+        let cloud_ready = preflight == cloud::CloudReason::Ready;
+        self.brain.set_cloud(cloud_ready);
+        let mut config = Config {
+            channel,
+            confirmed,
+            personal_recall: personal,
             ..Default::default()
         };
-        let reply = match store(self.brain.handle(text, ctx))? {
+        let ctx = Context {
+            config: std::mem::take(&mut config),
+            online: cloud_ready,
+            synthesis: cloud_ready,
+            ..Default::default()
+        };
+        let reply = match store(self.brain.handle(&resolved, ctx))? {
             Reply::Text(s) => s,
             Reply::Vault(_) => return Err(DENY),
         };
-        if ready && reply == "Could you clarify?" {
-            match cloud::answer(&self.db, text) {
+        let class = self.brain.last_class();
+        let memory_ids = self.brain.last_memory_ids();
+        let capture_meta = self.brain.last_meta();
+        let mut route;
+        let mut job_id = None;
+        let mut cloud_reason: Option<String> = None;
+        let mut context_sent = false;
+        let mut final_reply = reply.clone();
+        match class {
+            TurnClass::Blocked => route = "blocked",
+            TurnClass::Command => {
+                route = "command";
+                if !memory_ids.is_empty() {
+                    route = "memory_capture";
+                }
+            }
+            TurnClass::MemoryHit => route = "memory",
+            TurnClass::MemoryMiss => {
+                if personal {
+                    route = "memory_miss";
+                    final_reply = "I don't have that in memory.".into();
+                    if std::env::var("JARVIS_CLOUD_PERSONAL").as_deref() == Ok("queue")
+                        && self.cloud_queue_eligible(preflight)
+                    {
+                        let reason = preflight.as_str();
+                        if let Some(id) = store(self.db.queue_cloud_question(
+                            &resolved,
+                            ts,
+                            channel_name,
+                            reply_to,
+                            queue_ttl(),
+                            reason,
+                        ))? {
+                            job_id = Some(id);
+                            route = "cloud_queued";
+                            final_reply = format!(
+                                    "I don't have that in memory. I saved this as job #{id}. Cloud has no personal context, so the answer may be incomplete."
+                                );
+                        }
+                    }
+                    cloud_reason = Some(preflight.as_str().into());
+                } else {
+                    let (r, reply, id, sent, reason) = self.cloud_or_queue(
+                        &resolved,
+                        ts,
+                        channel_name,
+                        reply_to,
+                        preflight,
+                        question,
+                        threshold_ok,
+                    )?;
+                    route = r;
+                    final_reply = reply;
+                    job_id = id;
+                    context_sent = sent;
+                    cloud_reason = Some(reason);
+                }
+            }
+            TurnClass::General => {
+                if reply != "Could you clarify?" && reply != "I don't have that." {
+                    route = "local_chat";
+                } else if !personal && question && threshold_ok {
+                    let (r, reply, id, sent, reason) = self.cloud_or_queue(
+                        &resolved,
+                        ts,
+                        channel_name,
+                        reply_to,
+                        preflight,
+                        question,
+                        threshold_ok,
+                    )?;
+                    route = r;
+                    final_reply = reply;
+                    job_id = id;
+                    context_sent = sent;
+                    cloud_reason = Some(reason);
+                } else if personal {
+                    route = "memory_miss";
+                    final_reply = "I don't have that in memory.".into();
+                    cloud_reason = Some(preflight.as_str().into());
+                } else {
+                    route = "clarify";
+                }
+            }
+        }
+        if store(self.db.contains_secret(&final_reply))?
+            || jarvis_storage::looks_secret(&final_reply)
+        {
+            final_reply = "I don't have that.".into();
+            route = "blocked";
+        }
+        let latency =
+            i64::try_from(self.platform.elapsed_ms().saturating_sub(started)).unwrap_or(i64::MAX);
+        let meta = build_turn_meta(capture_meta.as_deref(), &cloud_reason, context_sent);
+        self.record_turn_pair(
+            ts,
+            channel_name,
+            raw,
+            &final_reply,
+            route,
+            job_id,
+            reply_to,
+            &memory_ids,
+            latency,
+            None,
+            meta.as_deref(),
+        )?;
+        Ok(TurnResult {
+            reply: final_reply,
+            route: route.to_string(),
+            job_id,
+            memory_ids,
+            cloud_reason,
+            context_sent,
+        })
+    }
+    fn cloud_queue_eligible(&self, reason: cloud::CloudReason) -> bool {
+        if matches!(
+            reason,
+            cloud::CloudReason::NotConfigured
+                | cloud::CloudReason::PolicyNever
+                | cloud::CloudReason::ProviderError
+        ) {
+            return false;
+        }
+        if matches!(
+            std::env::var("JARVIS_CLOUD_QUEUE").as_deref(),
+            Ok("0" | "off" | "never")
+        ) {
+            return false;
+        }
+        !matches!(std::env::var("JARVIS_CLOUD_POLICY").as_deref(), Ok("never"))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn cloud_or_queue(
+        &mut self,
+        resolved: &str,
+        ts: i64,
+        channel_name: &str,
+        reply_to: Option<&str>,
+        preflight: cloud::CloudReason,
+        question: bool,
+        threshold_ok: bool,
+    ) -> Result<(&'static str, String, Option<i64>, bool, String)> {
+        let use_recent = std::env::var("JARVIS_CLOUD_CONTEXT").as_deref() == Ok("recent");
+        let context = if use_recent && question {
+            self.recent_context(resolved, ts)
+        } else {
+            None
+        };
+        if preflight == cloud::CloudReason::Ready {
+            let sent = context.is_some();
+            return Ok(match cloud::answer_with_context(&self.db, resolved, context.as_deref()) {
                 cloud::DirectAnswer::Answered(answer) => {
                     if !answer.is_empty()
                         && answer.len() <= 16384
                         && !store(self.db.contains_secret(&answer))?
+                        && !jarvis_storage::looks_secret(&answer)
                     {
-                        return Ok(answer);
+                        ("cloud", answer, None, sent, "ready".into())
+                    } else {
+                        (
+                            "cloud_failed",
+                            "Cloud request failed or has an unknown result. I did not queue a duplicate."
+                                .into(),
+                            None,
+                            sent,
+                            "provider_error".into(),
+                        )
                     }
-                    return Ok(reply);
                 }
-                // A send was attempted but did not succeed. Do not enqueue a
-                // second copy that could duplicate paid provider work.
-                cloud::DirectAnswer::Failed => return Ok(reply),
-                cloud::DirectAnswer::Unavailable => {}
+                cloud::DirectAnswer::Failed => (
+                    "cloud_failed",
+                    "Cloud request failed or has an unknown result. I did not queue a duplicate."
+                        .into(),
+                    None,
+                    sent,
+                    "provider_error".into(),
+                ),
+                cloud::DirectAnswer::Unavailable(reason)
+                | cloud::DirectAnswer::Retryable(reason) => {
+                    self.queue_reply(resolved, ts, channel_name, reply_to, reason)
+                }
+            });
+        }
+        // Not ready. A question-like request may queue when cloud is configured.
+        if threshold_ok && question && self.cloud_queue_eligible(preflight) {
+            return Ok(self.queue_reply(resolved, ts, channel_name, reply_to, preflight));
+        }
+        let message = match preflight {
+            cloud::CloudReason::NotConfigured => "Cloud is not configured.",
+            cloud::CloudReason::PolicyNever => "Cloud is disabled by policy.",
+            cloud::CloudReason::Disabled => "Cloud is off.",
+            _ => "Cloud is unavailable right now.",
+        };
+        Ok((
+            "cloud_unavailable",
+            message.to_string(),
+            None,
+            false,
+            preflight.as_str().into(),
+        ))
+    }
+    fn queue_reply(
+        &self,
+        resolved: &str,
+        ts: i64,
+        channel_name: &str,
+        reply_to: Option<&str>,
+        reason: cloud::CloudReason,
+    ) -> (&'static str, String, Option<i64>, bool, String) {
+        match store(self.db.queue_cloud_question(
+            resolved,
+            ts,
+            channel_name,
+            reply_to,
+            queue_ttl(),
+            reason.as_str(),
+        )) {
+            Ok(Some(id)) => (
+                "cloud_queued",
+                format!(
+                    "Cloud is unavailable right now. I saved this as job #{id} and will answer when it is available."
+                ),
+                Some(id),
+                false,
+                reason.as_str().into(),
+            ),
+            Ok(None) => (
+                "cloud_queue_full",
+                "Cloud is unavailable right now and the queue is full.".into(),
+                None,
+                false,
+                reason.as_str().into(),
+            ),
+            Err(_) => (
+                "cloud_unavailable",
+                "Cloud is unavailable right now.".into(),
+                None,
+                false,
+                reason.as_str().into(),
+            ),
+        }
+    }
+    fn recent_context(&self, current: &str, ts: i64) -> Option<String> {
+        let rows = self.db.turns(24).ok()?;
+        let mut safe = Vec::new();
+        for turn in rows {
+            let route = turn.route.as_deref().unwrap_or_default();
+            let capture_meta = turn.meta_json.as_deref().is_some_and(|raw| {
+                !serde_json::from_str::<Value>(raw).is_ok_and(|v| {
+                    ["people", "place", "tags", "chunk_id"]
+                        .iter()
+                        .all(|k| v.get(*k).is_none())
+                })
+            });
+            if turn.role != "user"
+                || turn.redacted
+                || turn.text == "[redacted]"
+                || turn.text == current
+                || turn.ts >= ts
+                || turn.text.len() > 300
+                || route.starts_with("memory")
+                || matches!(route, "command" | "blocked" | "invalid" | "intent")
+                || capture_meta
+                || store(self.db.contains_secret(&turn.text)).unwrap_or(true)
+                || jarvis_storage::looks_secret(&turn.text)
+            {
+                continue;
+            }
+            let text = turn
+                .text
+                .split_whitespace()
+                .filter(|w| !w.contains('@') && w.chars().filter(|c| c.is_numeric()).count() < 4)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !text.is_empty() {
+                safe.push(text);
+            }
+            if safe.len() == 3 {
+                break;
             }
         }
-        let question = text.trim_end().ends_with('?')
-            || matches!(
-                text.split_whitespace()
-                    .next()
-                    .map(str::to_ascii_lowercase)
-                    .as_deref(),
-                Some(
-                    "what"
-                        | "how"
-                        | "why"
-                        | "when"
-                        | "where"
-                        | "who"
-                        | "which"
-                        | "can"
-                        | "could"
-                        | "explain"
-                        | "tell"
-                )
-            );
-        let threshold_ok =
-            self.brain.route_threshold().is_none() || self.brain.routes_complex(text);
-        if ready && question && reply == "Could you clarify?" && threshold_ok {
-            store(self.db.queue_question(text, now()?))?;
-            return Ok("I don't know offline. I've queued it.".into());
+        if safe.is_empty() {
+            None
+        } else {
+            safe.reverse();
+            Some(safe.join(" / "))
         }
-        Ok(reply)
+    }
+    fn resolve_references(&self, text: &str) -> Result<ResolveOutcome> {
+        let mut people: Vec<String> = Vec::new();
+        let mut places: Vec<String> = Vec::new();
+        let mut restaurant_places: Vec<String> = Vec::new();
+        if let Ok(rows) = self.db.turns(24) {
+            for turn in rows {
+                let Some(raw) = turn.meta_json else { continue };
+                let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                let push = |list: &mut Vec<String>, s: Option<&str>| {
+                    if let Some(s) = s {
+                        for word in s.split_whitespace() {
+                            let w = word.trim().to_ascii_lowercase();
+                            if !w.is_empty() && !list.contains(&w) {
+                                list.push(w);
+                            }
+                        }
+                    }
+                };
+                push(&mut people, v["people"].as_str());
+                push(&mut places, v["place"].as_str());
+                let tags = v["tags"].as_str().unwrap_or_default().to_ascii_lowercase();
+                if (tags.contains("restaurant") || tags.contains("meal"))
+                    && v["place"].as_str().is_some()
+                {
+                    push(&mut restaurant_places, v["place"].as_str());
+                }
+            }
+        }
+        let lower = text.to_ascii_lowercase();
+        let mut out = text.to_string();
+        let pronouns = [("her", "her"), ("him", "him"), ("them", "them")];
+        for (word, _) in pronouns {
+            if contains_word(&lower, word) {
+                if people.len() > 1 {
+                    return Ok(ResolveOutcome::Clarify(format!(
+                        "Which person do you mean: {}?",
+                        people.join(" or ")
+                    )));
+                }
+                if let Some(person) = people.first() {
+                    out = replace_word(&out, word, person);
+                }
+                break;
+            }
+        }
+        let lower = out.to_ascii_lowercase();
+        for phrase in [
+            "that restaurant",
+            "this restaurant",
+            "that place",
+            "this place",
+            "that cafe",
+            "this cafe",
+        ] {
+            if lower.contains(phrase) {
+                let restaurant = phrase.contains("restaurant") || phrase.contains("cafe");
+                let candidates = if restaurant {
+                    &restaurant_places
+                } else {
+                    &places
+                };
+                if candidates.len() > 1 {
+                    return Ok(ResolveOutcome::Clarify(format!(
+                        "Which place do you mean: {}?",
+                        candidates.join(" or ")
+                    )));
+                }
+                if let Some(place) = candidates.first() {
+                    out = replace_phrase_ci(&out, phrase, place);
+                }
+                return Ok(ResolveOutcome::Resolved(out));
+            }
+        }
+        Ok(ResolveOutcome::Resolved(out))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn record_turn_pair(
+        &self,
+        ts: i64,
+        channel: &str,
+        user_text: &str,
+        reply: &str,
+        route: &str,
+        job_id: Option<i64>,
+        reply_to: Option<&str>,
+        memory_ids: &[i64],
+        latency_ms: i64,
+        error: Option<&str>,
+        meta: Option<&str>,
+    ) -> Result<()> {
+        let ids = memory_ids
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        store(self.db.turn_add(
+            ts,
+            channel,
+            "user",
+            user_text,
+            Some(route),
+            job_id,
+            reply_to,
+            &ids,
+            latency_ms,
+            error,
+            meta,
+        ))?;
+        store(self.db.turn_add(
+            ts,
+            channel,
+            "assistant",
+            reply,
+            Some(route),
+            job_id,
+            reply_to,
+            &ids,
+            latency_ms,
+            error,
+            meta,
+        ))?;
+        Ok(())
     }
     fn task_channel(&self, channel: &str) -> Channel {
         if channel == "telegram" {
@@ -1388,20 +2002,8 @@ impl Gateway {
         }
         Ok(processed)
     }
-    /// One pipeline for every channel: save the task, run the brain, record the
-    /// result or the failure. The task ID is stable across a restart.
-    fn task_talk(
-        &mut self,
-        text: &str,
-        channel: Channel,
-        name: &str,
-        kind: &str,
-        ts: i64,
-    ) -> Result<(i64, String)> {
-        self.task_talk_confirmed(text, channel, name, kind, ts, false)
-    }
     #[allow(clippy::too_many_arguments)]
-    fn task_talk_confirmed(
+    fn task_turn_confirmed(
         &mut self,
         text: &str,
         channel: Channel,
@@ -1409,19 +2011,49 @@ impl Gateway {
         kind: &str,
         ts: i64,
         confirmed: bool,
-    ) -> Result<(i64, String)> {
+        reply_to: Option<&str>,
+    ) -> Result<(i64, TurnResult)> {
         if kind == "chat" {
             if let Some(intent) = intents::parse(text, ts)? {
-                return intents::handle(self, intent, text, name, ts);
+                let (id, reply) = intents::handle(self, intent, text, name, ts)?;
+                self.record_turn_pair(
+                    ts,
+                    name,
+                    text,
+                    &reply,
+                    "intent",
+                    None,
+                    reply_to,
+                    &[],
+                    0,
+                    None,
+                    None,
+                )?;
+                return Ok((
+                    id,
+                    TurnResult {
+                        reply,
+                        route: "intent".into(),
+                        job_id: None,
+                        memory_ids: Vec::new(),
+                        cloud_reason: None,
+                        context_sent: false,
+                    },
+                ));
             }
         }
-        let id = store(self.db.task_create(kind, text, name, ts))?;
-        match self.talk_confirmed(text, channel, confirmed) {
-            Ok(reply) => {
-                if !store(self.db.task_update(id, "done", Some(&reply), None, ts))? {
+        let title = if store(self.db.contains_secret(text))? || jarvis_storage::looks_secret(text) {
+            "[redacted]"
+        } else {
+            text
+        };
+        let id = store(self.db.task_create(kind, title, name, ts))?;
+        match self.answer_turn(text, channel, name, reply_to, confirmed, ts) {
+            Ok(turn) => {
+                if !store(self.db.task_update(id, "done", Some(&turn.reply), None, ts))? {
                     return Err(DOWN);
                 }
-                Ok((id, reply))
+                Ok((id, turn))
             }
             Err(e) => {
                 let _ = self
@@ -1485,6 +2117,16 @@ fn start_sync(ts: i64) {
             record_sync(error.is_none(), error.as_deref(), ts);
             SYNC_RUNNING.store(false, Ordering::SeqCst);
         });
+}
+fn binary_on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(path) = std::env::var("PATH") else {
+        return false;
+    };
+    path.split(':').any(|dir| {
+        std::fs::metadata(std::path::Path::new(dir).join(name))
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
 }
 fn zone() -> jiff::tz::TimeZone {
     jarvis_storage::time::timezone(None, &system())
@@ -1612,6 +2254,11 @@ impl Gateway {
         let ts = now()?;
         let method = parts.method.as_str();
         let path = parts.uri.path();
+        let queue_cancel = path
+            .strip_prefix("/v1/queue/")
+            .and_then(|s| s.strip_suffix("/cancel"))
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|id| *id > 0);
         let facts = path
             .strip_prefix("/v1/facts/")
             .and_then(|s| s.split_once('/'))
@@ -1636,7 +2283,9 @@ impl Gateway {
                     Some(_) => None,
                 })
         });
-        let route = if facts.is_some() {
+        let route = if queue_cancel.is_some() {
+            "/v1/queue/{id}/cancel"
+        } else if facts.is_some() {
             "/v1/facts/{subject}/{key}"
         } else if task.is_some_and(|(_, action)| action.is_some()) {
             match task {
@@ -1686,7 +2335,7 @@ impl Gateway {
         let text = || field(&v, "text");
         let label = || field(&v, "label");
         let safe = |s: &str| {
-            if store(self.db.contains_secret(s))? {
+            if store(self.db.contains_secret(s))? || jarvis_storage::looks_secret(s) {
                 Err(DENY)
             } else {
                 Ok(())
@@ -1745,8 +2394,18 @@ impl Gateway {
                         return Ok(json!({"reply":reply}));
                     }
                 }
-                let (id, reply) = self.task_talk(s, Channel::Api, "api", "chat", ts)?;
-                Ok(json!({"id":id,"task":id,"reply":reply}))
+                let (id, turn) =
+                    self.task_turn_confirmed(s, Channel::Api, "api", "chat", ts, false, None)?;
+                Ok(json!({
+                    "id":id,
+                    "task":id,
+                    "reply":turn.reply,
+                    "route":turn.route,
+                    "job_id":turn.job_id,
+                    "memory_ids":turn.memory_ids,
+                    "cloud_reason":turn.cloud_reason,
+                    "context_sent":turn.context_sent
+                }))
             }
             ("POST", "/v1/tasks") => {
                 let title = field(&v, "title")?;
@@ -2555,6 +3214,119 @@ impl Gateway {
                         crate::mcp::client::invoke(&self.db, &self.state, &request, false, false)?;
                     Ok(json!({"workflow":name,"result":result}))
                 }
+            }
+            ("GET", "/v1/turns") => {
+                let q =
+                    Query::<std::collections::HashMap<String, String>>::try_from_uri(&parts.uri)
+                        .map_err(|_| BAD)?;
+                let limit = q
+                    .get("limit")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(50)
+                    .clamp(1, 200);
+                let items: Vec<Value> = store(self.db.turns(limit))?
+                    .into_iter()
+                    .map(|t| {
+                        json!({
+                            "id":t.id,"ts":t.ts,"channel":t.channel,"role":t.role,
+                            "text":t.text,"redacted":t.redacted,"route":t.route,
+                            "job_id":t.job_id,"reply_to":t.reply_to,"memory_ids":t.memory_ids,
+                            "latency_ms":t.latency_ms,"error":t.error,"meta_json":t.meta_json
+                        })
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("GET", "/v1/memory/chunks") => {
+                let chunks = store(self.db.list_chunks(100))?;
+                let mut facts = Vec::new();
+                for line in store(self.db.listing(Listing::Facts))?
+                    .into_iter()
+                    .take(100)
+                {
+                    if store(self.db.contains_secret(&line))? || jarvis_storage::looks_secret(&line)
+                    {
+                        continue;
+                    }
+                    facts.push(json!({"text":line}));
+                }
+                let active = store(self.db.active_index())?;
+                Ok(json!({
+                    "chunks": chunks,
+                    "facts": facts,
+                    "embedding": {
+                        "active": active.map(|i| json!({"id":i.id,"model":i.model,"status":i.status,"indexed":i.indexed,"total":i.total})),
+                        "indexes": store(self.db.indexes())?.into_iter().map(|i| json!({
+                            "id":i.id,"provider":i.provider,"model":i.model,"revision":i.revision,
+                            "status":i.status,"total":i.total,"indexed":i.indexed,"active":i.active
+                        })).collect::<Vec<_>>()
+                    }
+                }))
+            }
+            ("GET", "/v1/queue") => {
+                let items: Vec<Value> = store(self.db.cloud_queue(200))?
+                    .into_iter()
+                    .map(|j| {
+                        json!({
+                            "id":j.id,"kind":j.kind,"state":j.state,"question":j.payload,
+                            "result":j.result,"reason":j.route_reason,"source_channel":j.source_channel,
+                            "reply_to":j.reply_to,"expires_at":j.expires_at,
+                            "created_at":j.created_at,"updated_at":j.updated_at,
+                            "cancel_requested":j.cancel_requested
+                        })
+                    })
+                    .collect();
+                Ok(json!({"items":items}))
+            }
+            ("POST", _) if queue_cancel.is_some() => {
+                let id = queue_cancel.ok_or(BAD)?;
+                if store(self.db.cloud_job_target(id))?.is_none() {
+                    return Err(MISS);
+                }
+                if store(self.db.cancel_cloud_job(id, ts))? {
+                    Ok(json!({"id":id,"cancelled":true}))
+                } else {
+                    Err(CONFLICT)
+                }
+            }
+            ("GET", "/v1/voice/status") => {
+                let has = |k: &str| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty());
+                let mut missing = Vec::new();
+                for k in ["JARVIS_INPUT", "WHISPER_MODEL", "JARVIS_MIC"] {
+                    if !has(k) {
+                        missing.push(k);
+                    }
+                }
+                let mic = std::env::var("JARVIS_MIC").ok();
+                let mic_ok = matches!(mic.as_deref(), Some("termux" | "tinycap"));
+                if !mic_ok {
+                    missing.push("JARVIS_MIC=termux|tinycap");
+                }
+                let mut bins = Vec::new();
+                for bin in ["whisper-cli", "espeak-ng", "ffmpeg"] {
+                    if !binary_on_path(bin) {
+                        missing.push(match bin {
+                            "whisper-cli" => "whisper-cli",
+                            _ => bin,
+                        });
+                    }
+                    bins.push((bin, binary_on_path(bin)));
+                }
+                let last_transcript = store(self.db.turns(1))?
+                    .into_iter()
+                    .find(|t| t.channel == "voice" || t.channel == "button");
+                Ok(json!({
+                    "button": {
+                        "configured": missing.is_empty(),
+                        "missing": missing,
+                        "root_required": true,
+                        "note": "Physical button capture reads /dev/input via su/getevent."
+                    },
+                    "telegram_voice": has("JARVIS_BOT_TOKEN") && bins.iter().all(|(b, ok)| !matches!(*b, "whisper-cli" | "ffmpeg") || *ok),
+                    "voice_reply": has("JARVIS_VOICE_REPLY") && std::env::var("JARVIS_VOICE_REPLY").as_deref() == Ok("1"),
+                    "prerequisites": bins.into_iter().map(|(b,ok)| json!({"name":b,"present":ok})).collect::<Vec<_>>(),
+                    "last_transcript": last_transcript.map(|t| json!({"ts":t.ts,"channel":t.channel,"route":t.route,"text":t.text}))
+                }))
             }
             ("GET", "/v1/status" | "/v1/doctor") => {
                 let alert: Option<i64> =

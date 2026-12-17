@@ -138,22 +138,25 @@ impl Store {
     }
     pub fn claim_cloud(&self, now: i64, id: Option<i64>) -> Result<Option<CloudJob>> {
         Ok(self.0.query_row("update jobs set state='running',updated_at=?1,attempts=attempts+1
- where id=(select id from jobs where kind in ('agent','cloud_qa') and state='queued' and (?2 is null or id=?2) order by id limit 1)
+ where id=(select id from jobs where kind in ('agent','cloud_qa') and state='queued' and cancel_requested=0 and (?2 is null or id=?2) order by id limit 1)
  returning id,kind='agent',substr(cast(payload as blob),1,4097)",params![now,id],|r|Ok(CloudJob{id:r.get(0)?,agent:r.get(1)?,payload:String::from_utf8(r.get(2)?).unwrap_or_default()})).optional()?)
     }
     pub fn cloud_result(&self, id: i64) -> Result<Option<String>> {
         let value:Option<String>=self.0.query_row("select result from jobs where id=? and state='done' and kind in ('agent','cloud_qa')",[id],|r|r.get(0)).optional()?;
         if let Some(s) = &value {
-            if self.contains_secret(s)? {
+            if self.contains_secret(s)? || looks_secret(s) {
                 return Err(Error::Invalid);
             }
         }
         Ok(value)
     }
     pub fn finish_cloud(&self, id: i64, now: i64, state: &str, body: &str) -> Result<()> {
-        if !matches!(state, "done" | "failed" | "unknown" | "queued")
-            || body.len() > 16384
+        if !matches!(
+            state,
+            "done" | "failed" | "unknown" | "queued" | "cancelled"
+        ) || body.len() > 16384
             || self.contains_secret(body)?
+            || looks_secret(body)
         {
             return Err(Error::Invalid);
         }
@@ -204,7 +207,7 @@ fn atomic_delivery() -> Result<()> {
 impl Store {
     pub fn cloud_snapshot(&self, id: i64) -> Result<String> {
         let text:String=self.0.query_row("select text from chunks where id=? and deleted=0 and length(cast(text as blob))<=2048 and instr(lower(coalesce(tags,'')),'private')=0",[id],|r|r.get(0))?;
-        if self.contains_secret(&text)? {
+        if self.contains_secret(&text)? || looks_secret(&text) {
             return Err(Error::Invalid);
         }
         Ok(text)
@@ -212,7 +215,7 @@ impl Store {
     pub fn cloud_notice(&self) -> Result<Option<(String, String)>> {
         let notice:Option<(String,String)>=self.0.query_row("select idem,body from outbox where channel='notification' and state='queued' and idem glob 'cloud-[0-9]*' order by id limit 1",[],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         if let Some((key, text)) = &notice {
-            if self.contains_secret(text)? || self.contains_secret(key)? {
+            if self.contains_secret(text)? || looks_secret(text) {
                 self.0.execute(
                     "update outbox set state='failed',body='' where idem=?",
                     [key],
@@ -226,6 +229,38 @@ impl Store {
         self.0.execute("update outbox set state='sent' where idem=? and channel='notification' and idem glob 'cloud-[0-9]*'",[key])?;
         Ok(())
     }
+}
+
+#[test]
+fn secret_results_and_notices_are_blocked() -> Result<()> {
+    let db = Store::open(":memory:")?;
+    db.queue_question("q", 1)?;
+    db.claim_cloud(1, None)?;
+    assert!(db
+        .finish_cloud(1, 2, "done", "sk-legacy-secret-token")
+        .is_err());
+    db.finish_cloud(1, 2, "done", "safe answer")?;
+    db.0.execute(
+        "update jobs set result='vault secret=sk-legacy-secret-token' where id=1",
+        [],
+    )?;
+    assert!(db.cloud_result(1).is_err());
+    db.0.execute(
+        "insert into outbox(idem,channel,body) values('cloud-99','notification','sk-legacy-secret-token')",
+        [],
+    )?;
+    db.0.execute("update outbox set state='sent' where idem='cloud-1'", [])?;
+    assert!(db.cloud_notice()?.is_none());
+    let (state, body): (String, String) = db.0.query_row(
+        "select state,body from outbox where idem='cloud-99'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(state, "failed");
+    assert!(body.is_empty());
+    db.chunk("snapshot sk-legacy-secret-token", 1)?;
+    assert!(db.cloud_snapshot(1).is_err());
+    Ok(())
 }
 
 #[test]

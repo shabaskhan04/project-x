@@ -23,6 +23,14 @@ pub enum Reply {
     Text(String),
     Vault(VaultValue),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnClass {
+    Command,
+    MemoryHit,
+    MemoryMiss,
+    General,
+    Blocked,
+}
 fn string(key: &str) -> &'static str {
     include_str!("../strings.toml")
         .lines()
@@ -51,6 +59,9 @@ pub struct Brain<M, C, E> {
     route_complexity: Option<usize>,
     history: VecDeque<(String, String)>,
     last_decision: Option<String>,
+    last_class: TurnClass,
+    last_memory_ids: Vec<i64>,
+    last_meta: Option<String>,
     pub tape: Tape,
 }
 impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
@@ -65,8 +76,62 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             route_complexity: None,
             history: VecDeque::new(),
             last_decision: None,
+            last_class: TurnClass::General,
+            last_memory_ids: Vec::new(),
+            last_meta: None,
             tape: Tape::Off,
         }
+    }
+    pub fn last_class(&self) -> TurnClass {
+        self.last_class
+    }
+    pub fn last_memory_ids(&self) -> Vec<i64> {
+        self.last_memory_ids.clone()
+    }
+    pub fn last_meta(&self) -> Option<String> {
+        self.last_meta.clone()
+    }
+    fn day_parts(&self, ts: i64) -> (i64, String) {
+        let z = jiff::tz::TimeZone::get(&self.zone).unwrap_or(jiff::tz::TimeZone::UTC);
+        let date = jiff::Timestamp::from_second(ts)
+            .map(|t| t.to_zoned(z.clone()).date())
+            .unwrap_or_else(|_| ts_date());
+        let start = z
+            .to_ambiguous_timestamp(date.at(0, 0, 0, 0))
+            .earlier()
+            .map(|t| t.as_second())
+            .unwrap_or(ts.div_euclid(86400) * 86400);
+        (start, date.to_string())
+    }
+    fn capture(&mut self, text: &str, now: i64, origin: &str) -> Result<Option<i64>> {
+        if self.db.contains_secret(text)? || jarvis_storage::looks_secret(text) {
+            return Ok(None);
+        }
+        let (day_start, day) = self.day_parts(now);
+        let Some(c) = jarvis_storage::extract_capture(text, day_start) else {
+            return Ok(None);
+        };
+        let people = c.people.join(" ");
+        let tags = c.tags.join(" ");
+        let ts = c.ts.unwrap_or(now);
+        let id = self.db.capture_chunk(
+            &c.text,
+            ts,
+            None,
+            &people,
+            c.place.as_deref(),
+            &tags,
+            origin,
+            None,
+            &day,
+        )?;
+        if let Some(id) = id {
+            self.last_memory_ids.push(id);
+            self.last_meta = Some(
+                json!({"people":people,"place":c.place,"tags":tags,"chunk_id":id}).to_string(),
+            );
+        }
+        Ok(id)
     }
     /// Route only inputs with at least this many words to cloud synthesis
     /// when cloud is on and online. None keeps the provider default.
@@ -101,46 +166,73 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             Channel::Api => "api",
             Channel::Mcp => "mcp",
         };
-        let original = {
-            let lower = s.to_ascii_lowercase();
-            !self.db.contains_secret(s)?
-                && (lower.starts_with("remember ")
-                    || lower.starts_with("decide ")
-                    || lower.starts_with("i decided ")
-                    || lower.starts_with("i decide ")
-                    || lower.starts_with("correct my ")
-                    || lower.starts_with("fix my ")
-                    || lower.starts_with("save note ")
-                    || rules::rule(s).is_none() && Extractor::detect(s, now).is_some())
-        };
+        let lower = s.to_ascii_lowercase();
+        let safe_user = !self.db.contains_secret(s)?
+            && !jarvis_storage::looks_secret(s)
+            && !lower.starts_with("vault ")
+            && !lower.starts_with("/private");
         self.db.message(
             now,
             channel,
             "user",
-            if original {
+            if safe_user {
                 Message::Plain(s)
             } else {
                 Message::Sensitive
             },
         )?;
+        self.last_class = TurnClass::General;
+        self.last_memory_ids.clear();
+        self.last_meta = None;
         let reply = match self.process(s, &mut ctx) {
             Err(Error::Invalid | Error::TooLarge) => fixed("invalid"),
             other => other?,
         };
-        self.db
-            .message(now, channel, "assistant", Message::Sensitive)?;
-        if let Reply::Text(ref t) = reply {
-            if self.db.contains_secret(t)? {
-                return Ok(fixed("missing"));
-            }
+        if safe_user
+            && self.last_class == TurnClass::General
+            && !lower.ends_with('?')
+            && (lower.starts_with("i ")
+                || lower.starts_with("we ")
+                || lower.starts_with("my ")
+                || lower.starts_with("our "))
+            && !matches!(
+                lower.trim_end_matches(['.', '!']),
+                "i am fine" | "i'm fine" | "i am good" | "i'm good"
+            )
+        {
+            let _ = self.capture(s, now, "auto");
         }
+        let safe_reply = match &reply {
+            Reply::Text(t) => {
+                if self.db.contains_secret(t)? {
+                    return Ok(fixed("missing"));
+                }
+                !jarvis_storage::looks_secret(t)
+            }
+            Reply::Vault(_) => false,
+        };
+        self.db.message(
+            now,
+            channel,
+            "assistant",
+            if safe_reply {
+                Message::Plain(match &reply {
+                    Reply::Text(t) => t.as_str(),
+                    Reply::Vault(_) => "[redacted]",
+                })
+            } else {
+                Message::Sensitive
+            },
+        )?;
         Ok(reply)
     }
     fn process(&mut self, s: &str, ctx: &mut Context) -> Result<Reply> {
         use Command::*;
         let c = &mut ctx.config;
+        self.last_class = TurnClass::Command;
         let local = matches!(c.channel, Channel::Local);
         if ctx.transcript || matches!(c.channel, Channel::Speech) && !c.confirmed {
+            self.last_class = TurnClass::General;
             return Ok(fixed("clarify"));
         }
         let command = rules::rule(s);
@@ -151,6 +243,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                     || value.is_empty()
                     || label.contains(value)
                     || self.db.contains_secret(label)?
+                    || jarvis_storage::looks_secret(label)
                 {
                     return Ok(fixed("invalid"));
                 }
@@ -180,7 +273,8 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             }
             _ => (),
         }
-        if self.db.contains_secret(s)? {
+        if self.db.contains_secret(s)? || jarvis_storage::looks_secret(s) {
+            self.last_class = TurnClass::Blocked;
             return Ok(fixed("missing"));
         }
         if let Some(reply) = self.conversational_decision(s, c.now)? {
@@ -220,6 +314,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 || value.len() > 80
                 || value.chars().any(char::is_control)
                 || self.db.contains_secret(value)?
+                || jarvis_storage::looks_secret(value)
             {
                 return Ok(fixed("invalid"));
             }
@@ -266,6 +361,28 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             return self.save_fact(s, ex, c.now);
         }
         let lower = s.to_ascii_lowercase();
+        let question_like = lower.trim_end().ends_with('?')
+            || matches!(
+                lower.split_whitespace().next(),
+                Some(
+                    "what"
+                        | "how"
+                        | "why"
+                        | "when"
+                        | "where"
+                        | "who"
+                        | "which"
+                        | "did"
+                        | "do"
+                        | "does"
+                        | "can"
+                        | "could"
+                        | "tell"
+                )
+            );
+        if c.personal_recall && question_like {
+            return self.retrieve(s, ctx);
+        }
         if lower.starts_with("what is my ") || lower.trim_end_matches('?') == "where do i live" {
             let key = lower
                 .trim_end_matches('?')
@@ -380,7 +497,9 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 || reason.is_empty()
                 || reason.len() > 512
                 || self.db.contains_secret(choice)?
+                || jarvis_storage::looks_secret(choice)
                 || self.db.contains_secret(reason)?
+                || jarvis_storage::looks_secret(reason)
             {
                 return Ok(Some(fixed("invalid")));
             }
@@ -518,11 +637,18 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 .trim_start_matches(|c: char| c.is_whitespace() || ".,:;-".contains(c))
                 .trim();
             let added = tail.trim_end_matches('.').trim();
-            if added.is_empty() || added.len() > 512 || self.db.contains_secret(added)? {
+            if added.is_empty()
+                || added.len() > 512
+                || self.db.contains_secret(added)?
+                || jarvis_storage::looks_secret(added)
+            {
                 return Ok(Some(fixed("invalid")));
             }
             let combined = format!("{}. {}", d.reason.trim_end_matches('.').trim(), added);
-            if combined.len() > 1024 || self.db.contains_secret(&combined)? {
+            if combined.len() > 1024
+                || self.db.contains_secret(&combined)?
+                || jarvis_storage::looks_secret(&combined)
+            {
                 return Ok(Some(fixed("invalid")));
             }
             // Keep the original timestamp and source while superseding the
@@ -660,7 +786,9 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 if let Some(ex) = Extractor::detect(text, c.now) {
                     return self.save_fact(text, ex, c.now);
                 }
-                self.db.chunk(text, c.now)?;
+                if self.capture(text, c.now, "explicit")?.is_none() {
+                    self.db.chunk(text, c.now)?;
+                }
                 fixed("saved")
             }
             Forget(text) => {
@@ -702,7 +830,9 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
         // Escaping quotes or backslashes can hide a match in serialized JSON.
         fn private(db: &Store, value: &serde_json::Value) -> bool {
             match value {
-                serde_json::Value::String(s) => db.contains_secret(s).unwrap_or(true),
+                serde_json::Value::String(s) => {
+                    db.contains_secret(s).unwrap_or(true) || jarvis_storage::looks_secret(s)
+                }
                 serde_json::Value::Array(items) => items.iter().any(|v| private(db, v)),
                 serde_json::Value::Object(fields) => fields.values().any(|v| private(db, v)),
                 _ => false,
@@ -715,7 +845,10 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             task,
             data: data.to_string(),
         };
-        if prompt.data.len() > 16384 || self.db.contains_secret(&prompt.data).ok()? {
+        if prompt.data.len() > 16384
+            || self.db.contains_secret(&prompt.data).ok()?
+            || jarvis_storage::looks_secret(&prompt.data)
+        {
             return None;
         }
         let mut out = match &mut self.tape {
@@ -728,7 +861,10 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             }
             _ => self.model.complete(&prompt)?,
         };
-        if out.text.len() > 2048 || self.db.contains_secret(&out.text).ok()? {
+        if out.text.len() > 2048
+            || self.db.contains_secret(&out.text).ok()?
+            || jarvis_storage::looks_secret(&out.text)
+        {
             return None;
         }
         out.log_probs.truncate(24);
@@ -740,6 +876,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
         Some(out)
     }
     fn chat(&mut self, s: &str, now: Option<i64>) -> Result<Reply> {
+        self.last_class = TurnClass::General;
         let lower = s.to_ascii_lowercase();
         if matches!(lower.as_str(), "hello" | "hi" | "how are you?" | "thanks")
             || lower.starts_with("rewrite ")
@@ -772,24 +909,39 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             None => Ok(fixed("clarify")),
         }
     }
-    fn queue(&self, s: &str, now: i64) -> Result<Reply> {
-        self.db.queue_question(s, now)?;
-        Ok(fixed("offline"))
+    fn queue(&mut self, _s: &str, _now: i64) -> Result<Reply> {
+        // The gateway owns cloud queueing so every channel gets a job id,
+        // reply target, TTL and dedupe. The brain only reports the miss.
+        self.last_class = TurnClass::General;
+        Ok(fixed("clarify"))
     }
     fn retrieve(&mut self, q: &str, ctx: &Context) -> Result<Reply> {
         let c = &ctx.config;
-        if self.db.contains_secret(q)? {
+        if self.db.contains_secret(q)? || jarvis_storage::looks_secret(q) {
             return Ok(fixed("missing"));
         }
         Ok(match self.db.retrieve(q, c, &self.embed)? {
-            Answer::Missing | Answer::Denied => fixed("missing"),
-            Answer::Value(v) => Reply::Vault(v),
+            Answer::Missing | Answer::Denied => {
+                self.last_class = TurnClass::MemoryMiss;
+                fixed("missing")
+            }
+            Answer::Value(v) => {
+                self.last_class = TurnClass::MemoryHit;
+                Reply::Vault(v)
+            }
             Answer::Labels(labels) => {
+                self.last_class = TurnClass::MemoryHit;
                 Reply::Text(string("labels").replace("{}", &labels.join(", ")))
             }
-            Answer::Fact(s) | Answer::Pack(s) => Reply::Text(s),
+            Answer::Fact(s) | Answer::Pack(s) => {
+                self.last_class = TurnClass::MemoryHit;
+                Reply::Text(s)
+            }
             Answer::Chunks(hits) => {
+                self.last_class = TurnClass::MemoryHit;
+                self.last_memory_ids = hits.iter().map(|h| h.id).collect();
                 let Some(best) = hits.first() else {
+                    self.last_class = TurnClass::MemoryMiss;
                     return Ok(fixed("missing"));
                 };
                 let cloud = self.cloud
@@ -805,7 +957,10 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 };
                 let mut blocks = vec![];
                 for hit in hits.iter().take(3) {
-                    if hit.text.len() > 3072 || self.db.contains_secret(&hit.text)? {
+                    if hit.text.len() > 3072
+                        || self.db.contains_secret(&hit.text)?
+                        || jarvis_storage::looks_secret(&hit.text)
+                    {
                         return Ok(fixed("missing"));
                     }
                     if cloud && self.db.analyze(&hit.text, c)?.wants_secret {
@@ -816,6 +971,7 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                 let task = if cloud { Task::Cloud } else { Task::Reader };
                 if let Some(out) = self.generate(task, reader_data(&prepare(q), &blocks)) {
                     if out.text.trim() == "NOT_FOUND" {
+                        self.last_class = TurnClass::MemoryMiss;
                         return Ok(fixed("missing"));
                     }
                     if let Some((body, id)) = out.text.trim().rsplit_once(" [") {
@@ -828,15 +984,86 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
                         }
                     }
                 }
-                Reply::Text(
-                    string("quote")
-                        .replace("{id}", &best.id.to_string())
-                        .replace("{text}", &best.text),
-                )
+                if q.trim().starts_with('"') {
+                    Reply::Text(
+                        string("quote")
+                            .replace("{id}", &best.id.to_string())
+                            .replace("{text}", &best.text),
+                    )
+                } else {
+                    Reply::Text(self.format_chunk_answer(q, best))
+                }
             }
         })
     }
+    fn format_chunk_answer(&self, q: &str, h: &jarvis_storage::retrieval::Hit) -> String {
+        let date = h.ts.and_then(|ts| {
+            let z = jiff::tz::TimeZone::get(&self.zone).unwrap_or(jiff::tz::TimeZone::UTC);
+            let d = jiff::Timestamp::from_second(ts).ok()?.to_zoned(z).date();
+            let months = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            Some(format!(
+                "{} {} {}",
+                d.day(),
+                months[(d.month() as usize).saturating_sub(1)],
+                d.year()
+            ))
+        });
+        let lower_q = q.to_ascii_lowercase();
+        let title = |s: &str| {
+            s.split_whitespace()
+                .map(|w| {
+                    let mut c = w.chars();
+                    c.next()
+                        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let place = h.place.as_deref().map(title).filter(|s| !s.is_empty());
+        let source = format!(" Source: memory #{}.", h.id);
+        if lower_q.contains("where") {
+            if let Some(place) = &place {
+                let when = date.map(|d| format!(" on {d}")).unwrap_or_default();
+                return format!("You were at {place}{when}.{source}");
+            }
+        }
+        let text = h.text.trim();
+        let body = text
+            .strip_prefix("I ")
+            .or_else(|| text.strip_prefix("i "))
+            .unwrap_or(text);
+        let cleaned = body
+            .split_whitespace()
+            .filter(|w| {
+                !matches!(
+                    w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-')
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "yesterday" | "today" | "last week" | "last night"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if body != text {
+            let when = date.map(|d| format!(" on {d}")).unwrap_or_default();
+            format!(
+                "You {}{when}.{source}",
+                cleaned.trim_end_matches(['.', ','])
+            )
+        } else {
+            let when = date.map(|d| format!(" ({d})")).unwrap_or_default();
+            format!("\"{text}\"{when}.{source}")
+        }
+    }
 }
+
+fn ts_date() -> jiff::civil::Date {
+    jiff::civil::Date::new(1970, 1, 1).unwrap_or_else(|_| unreachable!("valid date"))
+}
+
 fn redact(text: &str, people: &[String]) -> String {
     text.split_whitespace()
         .map(|w| {

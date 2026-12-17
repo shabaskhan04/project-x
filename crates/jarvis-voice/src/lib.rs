@@ -243,8 +243,6 @@ impl Local {
             return Err(Busy);
         }
         drop(state);
-        // One shared heavy-process slot across STT, local LLM and embeddings.
-        let _heavy = jarvis_core::heavy::acquire(180).ok_or(Busy)?;
         turn(self, p, threads(&fs), reply)
     }
 }
@@ -306,8 +304,13 @@ fn turn<S: Stt, T>(
     cores: u32,
     reply: impl FnOnce(&S, Transcript) -> Result<T>,
 ) -> Result<T> {
-    let _guard = ResourceGovernor::voice_turn().ok_or(Busy)?;
-    let transcript = engine.listen(&trim(p)?, cores)?;
+    // The governor and the shared heavy-process slot cover capture and STT
+    // only. Router, memory, embedding, cloud and TTS run after they are free.
+    let transcript = {
+        let _guard = ResourceGovernor::voice_turn().ok_or(Busy)?;
+        let _heavy = jarvis_core::heavy::acquire(180).ok_or(Busy)?;
+        engine.listen(&trim(p)?, cores)?
+    };
     reply(engine, transcript)
 }
 pub fn stream(tts: &impl Tts, out: &impl AudioOut, text: &str) -> Result<()> {

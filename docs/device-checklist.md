@@ -133,3 +133,19 @@ same steps run on the Galaxy A10 with owner credentials and synthetic secrets.
 - [ ] Measure idle RSS and MemAvailable, then cold/warm startup, throughput, peak memory and thermal throttling with identical prompts and context at 2/4/6 threads and each affinity setting. Compare Q4_K_M, Q4_0 and Q5_K_M for the same base model. Require headroom and quality gates before selecting a winner.
 - [ ] Verify voice capture/playback, embeddings, import and retrieval scales, exact synthetic vault recall, router accuracy and grounding, Telegram, provider consent, local tools and every Android capability. Confirm cluster fallback and encrypted backup/restore with the dashboard.
 - [ ] Run 24 hours through sleep, reboot, charger changes and network loss. Check RSS trend, bounded logs, durable jobs and exactly one delivery per reminder.
+
+## Turn pipeline, memory and cloud queue (2026-12-17)
+
+Host tests cover the synthetic flows below. Do not tick these until they run
+on a real A10 with the owner's own data and synthetic secrets.
+
+- [ ] Send text on button, Telegram and API. Confirm all channels create turns in the same table and show correct route, source and job badges in the dashboard. Confirm a phone restart keeps the turns.
+- [ ] Capture "remember I saw Priya at Luigi's yesterday" and ask "when did I see her?" and "what is the name of that restaurant?". Confirm the answer names Priya/Luigi's with a memory source, and a missing memory says "I don't have that in memory." without a cloud request.
+- [ ] Ask an ambiguous "her" or "that restaurant" after two captures. Confirm a clarification question appears.
+- [ ] With cloud off, ask a general question. Confirm one queued job with the channel reply target, duplicate question reuse, cancel from dashboard, expiry after TTL, and one notification/Telegram delivery after reconnect. Repeat with a failed provider attempt and confirm no duplicate send.
+- [ ] With `JARVIS_CLOUD_CONTEXT=recent`, confirm at most the last three safe user turns are sent and `context_sent` is recorded, and that commands, blocked requests and memory captures are excluded. With default settings confirm no context is sent.
+- [ ] Send arbitrary voice speech on button and Telegram. Confirm voice heavy permit and governor are released before router, memory, cloud and TTS. Confirm vault/forget/admin/provider/settings speech needs local confirmation, low-confidence STT asks for confirmation or text, and Telegram voice needs device confirmation.
+- [ ] Run the canary secret through turns, chunks, cloud queue, notifications, logs and dashboard. Confirm `JARVIS_CANARY_SECRET_7f3a91` never appears.
+- [ ] With local embedding enabled (bge-small-en-v1.5 Q8), confirm the first start auto-activates an index, a new memory chunk is indexed by the background loop, and lexical fallback still answers when the embedder is stopped.
+- [ ] Measure gateway RSS (estimate 25-50 MB), embedder RSS (60-90 MB), Whisper transient (120-160 MB) and espeak transient (10-20 MB). Confirm R1 registration uses required_mb 700 and the governor refuses when memory is short.
+- [ ] Confirm the dashboard Conversations, Memory chunks, Queue, Voice and Workers/Nodes views show real gateway data or an empty state, and that only owner requests pass the direct allowlist.

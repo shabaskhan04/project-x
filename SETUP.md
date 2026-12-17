@@ -476,6 +476,9 @@ Common variables:
 | `JARVIS_INPUT`, `JARVIS_MIC`, `JARVIS_KEY`, `JARVIS_BUTTON` | Button device, microphone command, key code and tap mode |
 | `JARVIS_CLOUD_PROFILE`, `JARVIS_CLOUD_KEY`, `JARVIS_CLOUD_MODEL`, `JARVIS_CLOUD_POLICY` | Cloud provider profile and policy. Off by default |
 | `JARVIS_CLOUD_TOKENS`, `JARVIS_CLOUD_MICROS`, `JARVIS_CLOUD_CALL_MICROS` | Daily and per-call limits |
+| `JARVIS_CLOUD_CONTEXT` | `recent` sends at most the last 3 safe user turns for a general question, excluding commands, blocked requests and memory captures; default none. The turn records `context_sent` |
+| `JARVIS_CLOUD_PERSONAL` | `queue` opts personal recall misses into the cloud queue; default keeps them local |
+| `JARVIS_CLOUD_QUEUE`, `JARVIS_CLOUD_QUEUE_TTL`, `JARVIS_CLOUD_QUEUE_MAX` | Queue switch, TTL (default 7 days) and depth (default 100). Queue only when cloud is configured and policy is not `never` |
 | `JARVIS_TASK_KEEP_DAYS`, `JARVIS_TASK_MAX` | Task retention, default 30 days and 500 finished rows |
 
 After a change, reboot the phone or restart the service, then run `status`
@@ -495,7 +498,9 @@ Send `/pair CODE` in a private chat with the bot within five minutes.
 
 **Voice.** Install `whisper-cli`, `ffmpeg` with `libopus`, `espeak-ng` and a
 capture/playback tool (`tinycap`/`tinyplay` or Termux). Set `WHISPER_MODEL` and
-the input variables. Voice is off by default. Check the real button events,
+the input variables. Voice is off by default; it needs about 120-160 MB
+transient for Whisper and 10-20 MB transient for espeak. The gateway itself
+uses about 25-50 MB and the optional embedder about 60-90 MB. Check the real button events,
 gain and latency as described in [docs/stage-07.md](docs/stage-07.md) and
 [docs/runbook-a10-jan9.md](docs/runbook-a10-jan9.md).
 

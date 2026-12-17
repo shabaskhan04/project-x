@@ -10,6 +10,7 @@ use serde_json::{json, Value as Json};
 const TABLES: &[&str] = &[
     "sources",
     "messages",
+    "turns",
     "chunks",
     "facts",
     "decisions",
@@ -95,7 +96,7 @@ impl Store {
                 tx.query_row(&format!("select count(*) from \"{table}\""), [], |r| {
                     r.get(0)
                 })?;
-            if count != 0 && !matches!(*table, "messages" | "tasks" | "task_events") {
+            if count != 0 && !matches!(*table, "messages" | "turns" | "tasks" | "task_events") {
                 return Err(Error::Invalid);
             }
         }
@@ -129,6 +130,7 @@ impl Store {
             return Err(Error::Invalid);
         }
         tx.execute("delete from messages", [])?;
+        tx.execute("delete from turns", [])?;
         tx.execute("delete from task_events", [])?;
         tx.execute("delete from tasks", [])?;
         for table in TABLES {

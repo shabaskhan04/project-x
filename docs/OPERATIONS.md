@@ -122,18 +122,26 @@ only checks registration and endpoint readiness; real inference must be checked
 with a chat under offline-only mode and in logs. For the A10 package use the
 same registration on the phone with `models/chat.gguf` and the verified manifest.
 
-Local embeddings use a separate llama.cpp-compatible endpoint:
+Local embeddings use a separate llama.cpp-compatible endpoint. The default
+recommended model is bge-small-en-v1.5 Q8_0 (about 35 MB file, 60-90 MB RSS);
+all-MiniLM-L6-v2 also works. A fresh gateway start with an enabled embedding
+backend creates and activates the matching index automatically if no active
+index exists.
 
 ```bash
 llama-server --host 127.0.0.1 --port 8081 --embedding -m "$models_dir/embed.gguf"
-xcore embedding set local all-MiniLM-L6-v2 http://127.0.0.1:8081/v1/embeddings
-xcore indexing create local all-MiniLM-L6-v2
+xcore embedding set local bge-small-en-v1.5 http://127.0.0.1:8081/v1/embeddings
+xcore indexing create local bge-small-en-v1.5
 xcore indexing step
 ```
 
-Semantic retrieval is optional; exact and full-text search stay available if the
+The background indexing loop indexes new memory chunks incrementally. Semantic
+retrieval is optional; exact and full-text search stay available if the
 embedding endpoint is absent. Use independent model/revision indexes and delete
-or rebuild after changing the embedding model.
+or rebuild after changing the embedding model. Voice stays off by default and
+needs `whisper-cli`, `ffmpeg` and `espeak-ng`; budget 120-160 MB transient for
+Whisper or 10-20 MB transient for espeak. The gateway process itself uses about
+25-50 MB.
 
 ## Stage 14 model evaluation and packaging
 

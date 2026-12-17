@@ -245,6 +245,7 @@ pub const TABLES: &[&str] = &[
     "meta",
     "sources",
     "messages",
+    "turns",
     "chunks",
     "embedding_indexes",
     "embedding_vectors",

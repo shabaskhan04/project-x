@@ -10,6 +10,10 @@ const LIMIT = 65536;
 const GET_PATHS = new Set([
   "/v1/status",
   "/v1/doctor",
+  "/v1/turns",
+  "/v1/memory/chunks",
+  "/v1/queue",
+  "/v1/voice/status",
   "/v1/telemetry",
   "/v1/settings",
   "/v1/nodes",
@@ -63,6 +67,10 @@ const POST_PATHS = new Set([
 
 function taskAction(path: string): boolean {
   return /^\/v1\/tasks\/\d+\/(cancel|resume|approve|checkpoint)$/.test(path);
+}
+
+function queueAction(path: string): boolean {
+  return /^\/v1\/queue\/\d+\/cancel$/.test(path);
 }
 
 function factPath(path: string): boolean {
@@ -173,7 +181,7 @@ export async function POST(request: Request) {
   }
   if (typeof body.path === "string" && body.path !== "/v1/chat" && body.path !== "/v1/facts/delete") {
     const method = body.method === "PUT" ? "PUT" : body.method === "DELETE" ? "DELETE" : "POST";
-    if (!POST_PATHS.has(body.path) && !taskAction(body.path)) {
+    if (!POST_PATHS.has(body.path) && !taskAction(body.path) && !queueAction(body.path)) {
       return Response.json({ error: "bad request" }, { status: 400 });
     }
     return call(body.path, method, body.body);

@@ -37,6 +37,7 @@ pub struct Config {
     pub bm25: f64,
     pub vault_min: f64,
     pub margin: f64,
+    pub personal_recall: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -58,6 +59,7 @@ impl Default for Config {
             bm25: 0.30,
             vault_min: 0.80,
             margin: 0.10,
+            personal_recall: false,
         }
     }
 }
@@ -81,6 +83,9 @@ pub struct Hit {
     pub text: String,
     pub ts: Option<i64>,
     pub source: Option<i64>,
+    pub people: String,
+    pub place: Option<String>,
+    pub tags: Option<String>,
 }
 #[derive(Default)]
 pub struct QueryPlan {
@@ -165,7 +170,11 @@ impl Store {
         }
         let lower_raw = raw.to_ascii_lowercase();
         let day = c.now.div_euclid(86400) * 86400;
-        let period = if lower_raw.contains("last week") {
+        let period = if lower_raw.contains("last night") {
+            Some((day - 86400, day - 1))
+        } else if lower_raw.contains("this morning") {
+            Some((day, day + 86399))
+        } else if lower_raw.contains("last week") {
             Some((day - 7 * 86400, day - 86400 + 86399))
         } else if lower_raw.contains("next week") {
             Some((day + 86400, day + 7 * 86400 + 86399))
@@ -180,7 +189,7 @@ impl Store {
                 .filter(|w| {
                     !matches!(
                         w.to_ascii_lowercase().as_str(),
-                        "last" | "this" | "next" | "week"
+                        "last" | "this" | "next" | "week" | "night" | "morning"
                     )
                 })
                 .collect::<Vec<_>>()
@@ -286,7 +295,7 @@ impl Store {
         Ok(p)
     }
     pub fn retrieve(&self, input: &str, c: &Config, e: &dyn Embedder) -> Result<Answer> {
-        let p = self.analyze(input, c)?;
+        let mut p = self.analyze(input, c)?;
         if self.contains_secret(input)? {
             return Ok(Answer::Denied);
         }
@@ -336,8 +345,41 @@ impl Store {
             let hit=self.0.query_row("select pack_entries.body from pack_fts join pack_entries on id=pack_fts.rowid where pack_fts match ? order by rank limit 1",[expr],|r|r.get(0)).optional()?;
             return Ok(hit.map_or(Answer::Missing, Answer::Pack));
         }
+        // Expand common personal-recall synonyms for ranking, after fact lookup.
+        let mut expanded = p.words.clone();
+        for w in &p.words {
+            let extra: &[&str] = match w.as_str() {
+                "restaurant" => &["dinner", "lunch", "meal", "ate", "cafe"],
+                "saw" => &["met", "visited"],
+                "ate" => &["dinner", "lunch", "meal"],
+                _ => &[],
+            };
+            for word in extra {
+                if !expanded.iter().any(|x| x == word) {
+                    expanded.push((*word).to_string());
+                }
+            }
+        }
+        p.words = expanded;
         let hits = self.rank(&p, c, e)?;
-        if hits.first().is_some_and(|h| h.passes(c.dense, c.bm25)) {
+        let strong = hits.first().is_some_and(|h| h.passes(c.dense, c.bm25));
+        // Personal recall can rely on a direct lexical/metadata match even when
+        // BM25 is small (short queries against a tiny local corpus).
+        let direct = c.personal_recall
+            && hits.first().is_some_and(|h| {
+                let hay = format!(
+                    "{} {} {} {}",
+                    h.text,
+                    h.people,
+                    h.place.clone().unwrap_or_default(),
+                    h.tags.clone().unwrap_or_default()
+                )
+                .to_lowercase();
+                p.words
+                    .iter()
+                    .any(|w| w.len() >= 4 && hay.contains(&w.to_lowercase()))
+            });
+        if strong || direct {
             Ok(Answer::Chunks(hits))
         } else {
             Ok(Answer::Missing)

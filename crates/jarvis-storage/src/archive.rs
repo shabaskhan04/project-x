@@ -8,6 +8,7 @@ use serde_json::Value as Json;
 const TABLES: &[&str] = &[
     "sources",
     "messages",
+    "turns",
     "chunks",
     "facts",
     "reminders",
@@ -101,6 +102,7 @@ impl Store {
         // so no title or result survives the wipe.
         tx.execute("delete from task_events", [])?;
         tx.execute("delete from tasks", [])?;
+        tx.execute("delete from decisions", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -181,8 +183,10 @@ impl Store {
             return Err(Error::Invalid);
         }
         tx.execute("delete from messages", [])?;
+        tx.execute("delete from turns", [])?;
         tx.execute("delete from task_events", [])?;
         tx.execute("delete from tasks", [])?;
+        tx.execute("delete from decisions", [])?;
         for table in TABLES {
             if tx.query_row(&format!("select exists(select 1 from {table})"), [], |r| {
                 r.get::<_, bool>(0)

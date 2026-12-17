@@ -10,38 +10,61 @@ struct Session {
     pending: Option<(Secret<String>, u128)>,
 }
 impl Session {
-    fn answer(&mut self, g: &mut Gateway, t: Transcript, local: bool, now: u128) -> Result<Answer> {
+    fn answer(
+        &mut self,
+        g: &mut Gateway,
+        t: Transcript,
+        local: bool,
+        now: u128,
+        channel_name: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Answer> {
         let pending = self.pending.take();
-        let s = t.text.expose().to_ascii_lowercase();
-        let mut command = s.trim();
+        let raw = t.text.expose();
+        if raw.chars().any(char::is_control)
+            || store(g.db.contains_secret(raw))?
+            || jarvis_storage::looks_secret(raw)
+        {
+            return Ok(Answer::Text("I don't have that.".into()));
+        }
+        let s = raw.to_ascii_lowercase();
+        let mut command = s.trim().to_string();
         let mut approved = false;
         if let Some((ref prior, deadline)) = pending {
             if local && now < deadline && t.confident && command == "yes confirm" {
-                command = prior.expose();
+                command = prior.expose().clone();
                 approved = true;
             }
         }
         let fixed = |s: &str| Ok(Answer::Text(s.into()));
-        if command.chars().any(char::is_control) || store(g.db.contains_secret(command))? {
+        if command.chars().any(char::is_control)
+            || store(g.db.contains_secret(&command))?
+            || jarvis_storage::looks_secret(&command)
+        {
             return fixed("I don't have that.");
         }
+        let lower = command.to_ascii_lowercase();
+        let command = lower.as_str();
+        let sensitive = command.starts_with("vault ")
+            || command.starts_with("forget ")
+            || command.starts_with("cancel ")
+            || command.starts_with("delete ")
+            || command.starts_with("purge")
+            || command.starts_with("admin ")
+            || command.starts_with("provider ")
+            || command.starts_with("settings")
+            || command == "cloud on"
+            || command == "cloud off"
+            || command.starts_with("emergency ");
         let vault = command.strip_prefix("vault get ");
-        let cancel = ["cancel reminder ", "cancel schedule "]
-            .iter()
-            .any(|prefix| {
-                command
-                    .strip_prefix(prefix)
-                    .is_some_and(|s| s.parse::<u32>().is_ok())
-            });
-        if !matches!(
-            command,
-            "help" | "status" | "jobs" | "nodes" | "list reminders" | "list schedules"
-        ) && !cancel
-            && vault.is_none()
-        {
-            return fixed("Please use a supported voice command.");
+        if !t.confident {
+            if !local {
+                return fixed("I am not sure what you said. Please send it as text.");
+            }
+            self.pending = Some((Secret::new(command.to_owned()), now + 20000));
+            return fixed(&format!("Did you say {command}? Say yes confirm."));
         }
-        if !approved && (cancel || vault.is_some() || !t.confident) {
+        if !approved && sensitive {
             if !local {
                 return fixed("Please confirm on the device.");
             }
@@ -58,11 +81,24 @@ impl Session {
                 None => fixed("I don't have that."),
             };
         }
-        // Voice requests share the durable task pipeline with CLI, Telegram
-        // and HTTP. The confirmed flag only affects speech clarification.
+        // Arbitrary non-sensitive speech shares the one turn pipeline with
+        // CLI, Telegram and HTTP. The confirmed flag only unlocks speech.
         let ts = g.platform.unix_seconds().ok_or(DOWN)?;
-        let (_, reply) =
-            g.task_talk_confirmed(command, Channel::Speech, "voice", "chat", ts, true)?;
+        let (_, turn) = g.task_turn_confirmed(
+            command,
+            Channel::Speech,
+            channel_name,
+            "chat",
+            ts,
+            true,
+            reply_to,
+        )?;
+        let mut reply = turn.reply;
+        if local {
+            if let Some((_, queued)) = store(g.db.pending_voice_result(ts))? {
+                reply = format!("Queued answer: {queued} {reply}");
+            }
+        }
         Ok(Answer::Text(reply))
     }
 }
@@ -94,7 +130,7 @@ pub(super) fn start(g: Shared) {
                     let answer = {
                         let mut gate = g.lock().map_err(|_| Unavailable)?;
                         session
-                            .answer(&mut gate, t, true, clock.elapsed_ms())
+                            .answer(&mut gate, t, true, clock.elapsed_ms(), "button", None)
                             .map_err(|_| Unavailable)?
                     };
                     match answer {
@@ -121,17 +157,20 @@ pub(super) fn remote(
     pcm: &[u8],
     model: String,
     spoken: bool,
+    reply_to: Option<String>,
 ) -> audio::Result<(String, Option<Vec<u8>>)> {
     use audio::Tts;
     Local::new(model).pipeline(pcm, |e, t| {
         let mut gate = g.lock().map_err(|_| Unavailable)?;
         let Answer::Text(s) = Session::default()
-            .answer(&mut gate, t, false, 0)
+            .answer(&mut gate, t, false, 0, "telegram", reply_to.as_deref())
             .map_err(|_| Unavailable)?
         else {
             return Err(Unavailable);
         };
-        if store(gate.db.contains_secret(&s)).map_err(|_| Unavailable)? {
+        if store(gate.db.contains_secret(&s)).map_err(|_| Unavailable)?
+            || jarvis_storage::looks_secret(&s)
+        {
             return Err(Unavailable);
         }
         drop(gate);
@@ -169,6 +208,8 @@ mod tests {
                     },
                     local,
                     now,
+                    "button",
+                    None,
                 )
                 .unwrap()
         };
