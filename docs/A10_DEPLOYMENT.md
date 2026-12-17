@@ -1,5 +1,7 @@
 # Galaxy A10 Deployment
 
+> For an experimental user-space install, follow the [Termux guide](STANDALONE.md). This page covers the rooted Magisk deployment. Keep their data directories separate and avoid running both on the same ports.
+
 The Galaxy A10 is the authoritative Project-X device after migration. This
 guide assumes a rooted SM-A105F/DS-class device with Magisk, the Android release
 package and a Linux host with `adb`. Use only your own device and synthetic test

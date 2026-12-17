@@ -1,5 +1,7 @@
 # Quick start: dashboard and daily use
 
+For a local assistant without a dashboard, start with the [standalone R1 installer](STANDALONE.md). The diagram below describes a separate hosted dashboard deployment. A standalone R1 device also runs its own model server.
+
 This is the short path. For every option and check, see
 [SETUP.md](../SETUP.md), [A10_DEPLOYMENT.md](A10_DEPLOYMENT.md) and
 [VERCEL_DASHBOARD.md](VERCEL_DASHBOARD.md).

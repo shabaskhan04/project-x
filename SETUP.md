@@ -1,6 +1,8 @@
 # Project-X setup guide
 
-This guide sets up Project-X in two places:
+**Installing the published R1 server?** Follow the [standalone setup guide](docs/STANDALONE.md) for Linux or Android Termux. It includes verified downloads, model registration, startup and troubleshooting. Use `xcore-r1` for that installation.
+
+The sections below cover the source and rooted-device installations.
 
 - **Part A: Linux** — a laptop or desktop. This is the development machine and
   the optional heavy worker.

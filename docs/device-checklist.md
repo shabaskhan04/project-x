@@ -1,6 +1,13 @@
 # Device checklist (deferred checks)
 (Agents append items per stage. Final run order is in spec Section 20.)
 
+## Standalone R1 on Termux · v0.1.0
+
+- [ ] Follow the [release instructions](STANDALONE.md) in a fresh Termux home on each supported ARM architecture. Record Android version, ABI and installer checksum.
+- [ ] Verify download recovery, checksum rejection and model activation. Use synthetic input to test offline inference after restart.
+- [ ] Measure peak RAM, first-token latency, heat and background survival with the screen off. Check reminder delivery after reboot with Termux:Boot enabled.
+- [ ] Stop the gateway and model, check both ports are released and confirm that rerunning setup preserves synthetic history.
+
 ## Added 2026-12-15 (provider manager, embedding metadata, Google accounts, calendar flow)
 - [ ] Add a provider key through `jarvis providers add ... --key` with stdin on the A10; confirm the key never appears in `jarvis providers`, logs or dashboard output.
 - [ ] Select each routing mode and confirm sensitive data and offline mode never choose a cloud target.

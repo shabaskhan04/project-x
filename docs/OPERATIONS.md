@@ -1,5 +1,7 @@
 # Stage 16 operations
 
+For the GitHub Release scripts, see [R1 daily use](STANDALONE.md#daily-use) and [troubleshooting](STANDALONE.md#troubleshooting). The procedures below cover the rooted Android release archives.
+
 ## Build and verify
 
 On Linux x86_64 use the Stage 0 toolchain, NDK r26d, cargo-ndk on PATH, both Android Rust targets, Python 3.11+, GNU tar, zstd, curl, CMake and a C/C++ compiler. Set ANDROID_NDK_HOME if the NDK lives outside ~/android-ndk/android-ndk-r26d. Run `./build-release.sh` from the repository. It caches three checksum-pinned source archives in target/j16. Keep the checkout, build cache and toolchain private. Record the printed archive digests independently. Run `cargo audit`, `scripts/check.sh` and `cargo test --release --workspace --locked` before distribution.

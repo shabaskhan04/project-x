@@ -3,7 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start-on-linux">Run on Linux</a> ·
+  <a href="docs/STANDALONE.md">Install R1</a> ·
+  <a href="#quick-start-on-linux">Linux source</a> ·
   <a href="#install-on-the-a10">Set up Android</a> ·
   <a href="#how-a-request-flows">Follow a request</a> ·
   <a href="#what-works-today">Feature status</a> ·
@@ -25,7 +26,7 @@ Try a calculation with the network disconnected. Then schedule a reminder, resta
 
 ## Standalone setup
 
-Download the [Linux x86-64 installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-linux.sh) or [Android ARM installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-android.sh) and [SHA256SUMS](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/SHA256SUMS). Follow the [verification and setup commands](https://github.com/shabaskhan04/project-x/releases/tag/v0.1.0) in Bash. Android support is experimental and requires Termux on Android 9 or later.
+Download the [Linux x86-64 installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-linux.sh) or [Android ARM installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-android.sh) and [SHA256SUMS](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/SHA256SUMS). Follow the [verification, setup and troubleshooting guide](docs/STANDALONE.md) in Bash. Android support is experimental and requires Termux on Android 9 or later.
 
 The installer downloads R1 on first use or verifies an existing copy, starts the local gateway and checks inference. Open a new terminal and run `xcore-r1 status`, then `xcore-r1` to chat. Use `xcore-r1 stop` to shut down.
 

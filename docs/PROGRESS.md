@@ -1,5 +1,11 @@
 # PROGRESS
 
+## Standalone R1 release · v0.1.0
+
+- Published [Linux and Android installers with SHA-256 checksums](https://github.com/shabaskhan04/project-x/releases/tag/v0.1.0). Both public downloads matched the local release checksums.
+- Verified Linux setup, the Hugging Face download, local model registration, generation and restart. Checked both Android ELF architectures and embedded archives. Phone execution, boot persistence and live optional integrations remain open.
+- The separate Android release-candidate workflow failed during CMake configuration on `2ee7d66`. The Termux artifacts were built locally. See the [installation guide](STANDALONE.md) and [device checklist](device-checklist.md).
+
 ## Dashboard dependency refresh · 2026-12-16
 
 - `xcore.sh`: `dashboard_packages_ready` now checks for `node_modules`, the
