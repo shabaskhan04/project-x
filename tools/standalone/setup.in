@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Project-X R1. Run with bash. The archive after the final marker is embedded.
+set +x
+set -euo pipefail
+umask 077
+platform=@PLATFORM@
+digest=@DIGEST@
+model_sha=638df8c6e1be3b738ca73b6b8d07516ed1f8c665a6a2fb584612c953882292d0
+url=https://huggingface.co/Kh4n0098/project-x-r1/resolve/6dd3f3e9b4b409f339e154eb25b268d47b10dec2/project-x-r1-Q4_K_M.gguf
+fail(){ echo "$*" >&2; exit 1; }
+ask(){ read -r -p "$1 [$2] " REPLY || exit 1; REPLY=${REPLY:-$2}; }
+yesno(){ ask "$1 (y/n)" n; [[ $REPLY == [Yy]* ]]; }
+[[ $EUID != 0 ]] || fail 'Run as your own user, without sudo or su.'
+case $platform in
+ linux) [[ $(uname -sm) == 'Linux x86_64' && ! -e /system/bin/getprop ]] || fail 'Requires Linux x86_64.'; arch=x86_64;;
+ android)
+   [[ -n ${PREFIX:-} && -x /system/bin/getprop ]] || fail 'Use bash in Termux.'
+   case $(dpkg --print-architecture) in aarch64) arch=arm64-v8a;; arm) arch=armeabi-v7a;; *) fail 'Requires ARM Termux.';; esac
+   [[ $(getprop ro.build.version.sdk) -ge 28 ]] || fail 'Android 9 or newer required.';;
+esac
+deps(){
+ yesno "Install missing packages ($*)?" || fail "Required packages: $*"
+ if [[ $platform == android ]]; then pkg install -y "$@"
+ elif command -v apt-get >/dev/null; then sudo apt-get update && sudo apt-get install -y "$@"
+ elif command -v pacman >/dev/null; then sudo pacman -S --needed "$@"
+ elif command -v dnf >/dev/null; then sudo dnf install -y "$@"
+ else fail "Install $* and retry."; fi
+}
+for tool in curl tar gzip base64 sha256sum nohup timeout; do
+ command -v "$tool" >/dev/null || { deps curl tar gzip coreutils; break; }
+done
+unset JARVIS_LAN JARVIS_BOT_TOKEN JARVIS_CLOUD_KEY XCORE_GROQ_KEY XCORE_BOT_TOKEN
+export XCORE_HOME="$HOME/.local/share/project-x-r1"
+root=$XCORE_HOME
+mkdir -p "$root"/{models,versions}
+chmod 700 "$root"
+[[ ${#root} -lt 90 ]] || fail 'Home path too long for the gateway socket.'
+mkdir "$root/.installing" || fail "Setup already active. If interrupted, remove the empty $root/.installing directory."
+stage=$(mktemp -d "$root/versions/build.XXXXXXXX")
+trap 'rmdir "$root/.installing"' EXIT
+echo "Project-X R1 | $arch | private server at $root"
+echo 'Skip optional credentials for offline use. Groq enables cloud requests. Telegram enables bot polling.'
+line=$(awk '/^__PROJECT_X_ARCHIVE__$/ {print NR+1; exit}' "$0")
+[[ $line =~ ^[0-9]+$ ]] || fail 'Missing package.'
+tail -n +"$line" "$0" | base64 -d >"$stage/runtime.tgz"
+(cd "$stage"; printf '%s  runtime.tgz\n' "$digest" | sha256sum -c -; tar -xzf runtime.tgz common "$arch"; rm runtime.tgz; mv "$arch"/{jarvis,llama-server} common/)
+app=$stage/common
+
+"$app/llama-server" --version || fail 'Incompatible CPU or system libraries.'
+(cd "$root"; "$app/jarvis" status >/dev/null 2>&1 || [[ $? -lt 126 ]]) || fail 'Incompatible gateway binary.'
+model=$root/models/chat.gguf
+check(){ printf '%s  %s\n' "$model_sha" "$1" | sha256sum -c - >/dev/null; }
+if [[ -e $model ]]; then
+ check "$model" || fail "Existing model differs. Move it aside first: $model"
+else
+ ask 'Existing merged GGUF path, or Enter to download 380 MiB' download
+ if [[ $REPLY == download ]]; then
+   curl -q -fL --proto '=https' --retry 3 --connect-timeout 20 --max-time 3600 -C - -o "$model.part" "$url"
+ else
+   check "$REPLY" || fail 'Wrong GGUF.'
+   cp -- "$REPLY" "$model.part"
+ fi
+ check "$model.part" || { rm -f "$model.part"; fail 'Model checksum failed.'; }
+ mv "$model.part" "$model"
+fi
+port(){ while true; do ask "$1" "$2"; [[ $REPLY =~ ^[1-9][0-9]{3,4}$ ]] && (( REPLY >= 1024 && REPLY <= 65535 )) && break; echo 'Use 1024 to 65535.'; done; }
+default_port=8765
+default_model=8090
+default_threads=2
+if [[ -s $root/r1.settings ]]; then read -r default_model default_threads <"$root/r1.settings"; fi
+if [[ -f $root/env.sh ]]; then
+ saved=$(sed -n 's/^export JARVIS_PORT=\([0-9]*\)$/\1/p' "$root/env.sh")
+ default_port=${saved:-8765}
+fi
+port 'Local gateway port' "$default_port"; export JARVIS_PORT=$REPLY
+port 'Local model port' "$default_model"; model_port=$REPLY
+[[ $model_port != "$JARVIS_PORT" ]] || fail 'Use different ports.'
+ask 'Inference threads (1-8)' "$default_threads"; [[ $REPLY =~ ^[1-8]$ ]] || fail 'Invalid thread count.'
+threads=$REPLY
+if yesno 'Prepare Node.js for the optional Supabase web dashboard?'; then
+ if ! command -v npm >/dev/null || ! node -e 'process.exit(Number(process.versions.node.split(".")[0])<22?1:0)'; then
+   if [[ $platform == android ]]; then deps nodejs-lts; else deps nodejs npm; fi
+ fi
+ node -e 'process.exit(Number(process.versions.node.split(".")[0])<22?1:0)' || fail 'Use Node.js 22+ for this dashboard.'
+fi
+launcher=$HOME/.local/bin/xcore-r1
+if [[ -e $launcher ]]; then
+ grep -Fq 'project-x-r1/versions/' "$launcher" || fail "Unrecognized launcher: $launcher"
+ bash "$launcher" dashboard stop
+ bash "$launcher" stop
+ if [[ -f $root/current/dashboard/.env.local ]]; then
+   cp "$root/current/dashboard/.env.local" "$app/dashboard/"
+ fi
+fi
+printf '%s %s\n' "$model_port" "$threads" >"$root/r1.settings"
+if [[ -t 0 ]]; then
+ bash "$app/xcore.sh" setup
+else
+ bash "$app/xcore.sh" setup </dev/null
+fi
+ln -s "$app" "$stage/active"
+mv -Tf "$stage/active" "$root/current"
+(cd "$root"; "$app/jarvis" models add r1 "$model" --sha256 "$model_sha" --endpoint "http://127.0.0.1:$model_port/v1/chat/completions" --threads "$threads" --context 1024 >/dev/null
+ "$app/jarvis" models enable r1 >/dev/null
+ "$app/jarvis" models test r1 | grep -q '"ok":true' || fail 'Gateway could not verify R1.'
+ "$app/jarvis" chat 'calculate 24 * 7' | grep -q '"reply":"168"' || fail 'Chat test failed.')
+curl -qfsS --noproxy '*' --max-time 90 -H 'Content-Type: application/json' -d '{"prompt":"Hello","n_predict":4}' "http://127.0.0.1:$model_port/completion" | grep -q '"tokens_predicted":[1-9]' || fail 'R1 generation failed.'
+if [[ -t 0 ]] && yesno 'Set a vault PIN and generate a Telegram pairing code? This replaces any unpaired PIN.'; then
+ while true; do
+  read -rs -p 'New PIN (6-12 digits): ' pin; echo
+  read -rs -p 'Repeat PIN: ' repeat; echo
+  [[ $pin =~ ^[0-9]{6,12}$ && $pin == "$repeat" ]] && break
+  echo 'PINs must match and contain 6-12 digits.'
+ done
+ echo 'Send /pair followed by this code to your own bot within five minutes. Keep the PIN local.'
+ printf '%s\n' "$pin" | (cd "$root" && "$app/jarvis" pair) || echo 'Pairing unavailable. Check whether a bot is already paired.'
+ unset pin repeat
+fi
+echo "Verified gateway and R1. Run bash $launcher to chat."
+if yesno 'Automatically start the local server at login or boot?'; then
+ if [[ $platform == linux ]]; then
+  mkdir -p "$HOME/.config/systemd/user"
+  cat >"$HOME/.config/systemd/user/project-x-r1.service" <<'UNIT'
+[Unit]
+Description=Project-X R1
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash %h/.local/bin/xcore-r1 start
+ExecStop=/bin/bash %h/.local/bin/xcore-r1 stop
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload && systemctl --user enable project-x-r1.service || fail 'Server running. User systemd unavailable.'
+ else
+  mkdir -p "$HOME/.termux/boot"
+  printf '#!%s/bin/bash\nbash "$HOME/.local/bin/xcore-r1" start\n' "$PREFIX" >"$HOME/.termux/boot/project-x-r1"
+  chmod 700 "$HOME/.termux/boot/project-x-r1"
+  echo 'Install and open Termux:Boot once and allow background activity.'
+ fi
+fi
+exit 0
+__PROJECT_X_ARCHIVE__

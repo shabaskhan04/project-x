@@ -27,6 +27,11 @@ DASH_LOG="$DATA_DIR/dashboard.log"
 DASH_PID="$DATA_DIR/dashboard.pid"
 BIN_DIR="$HOME/.local/bin"
 LAUNCHER="$BIN_DIR/xcore"
+if [[ -f $REPO/r1.bash ]]; then
+  # shellcheck source=tools/standalone/r1.bash
+  source "$REPO/r1.bash"
+  LAUNCHER="$BIN_DIR/xcore-r1"
+fi
 if [ -x "$REPO/jarvis" ] && [ ! -f "$REPO/Cargo.toml" ]; then
   JARVIS="$REPO/jarvis"
 else
@@ -239,7 +244,7 @@ ask_bot() {
     fi
     if [[ "$token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]; then
       BOT_TOKEN="$token"
-      say "Telegram bot token saved. Pair it after setup with: xcore pair"
+      say "Telegram bot token saved. Pair it after setup with: $LAUNCHER pair"
       return 0
     fi
     say "That does not look like a Telegram bot token (format 123456:ABC...). Try again."
@@ -513,6 +518,7 @@ update_dashboard_gateway_url() {
 start_gateway() {
   mkdir -p "$DATA_DIR"
   chmod 700 "$DATA_DIR"
+  if declare -F start_r1 >/dev/null; then start_r1 || return 1; fi
   if is_running; then
     return 0
   fi
@@ -553,10 +559,15 @@ start_gateway() {
 }
 
 stop_gateway() {
+  if declare -F stop_r1 >/dev/null; then stop_r1; fi
   if [ -f "$PID_FILE" ]; then
     local pid
     pid=$(cat "$PID_FILE" 2>/dev/null || true)
-    if [[ "$pid" =~ ^[0-9]+$ ]] && kill "$pid" 2>/dev/null; then
+    # The gateway disables process dumps, so /proc/PID/exe may be unreadable.
+    local executable
+    if [[ "$pid" =~ ^[1-9][0-9]+$ ]] &&
+      IFS= read -r -d '' executable 2>/dev/null <"/proc/$pid/cmdline" &&
+      [[ $executable == "$JARVIS" ]] && kill "$pid" 2>/dev/null; then
       local i
       for i in $(seq 1 50); do
         is_running || break
@@ -594,9 +605,13 @@ install_launcher() {
   mkdir -p "$BIN_DIR"
   chmod 700 "$BIN_DIR" 2>/dev/null || true
   {
-    printf '#!/usr/bin/env bash\n'
-    printf 'if [ -z "${XCORE_HOME:-}" ]; then export XCORE_HOME=%q; fi\n' "$DATA_DIR"
-    printf 'exec'
+    printf '#!%s\n' "$BASH"
+    if [[ $LAUNCHER == */xcore-r1 ]]; then
+      printf 'export XCORE_HOME=%q\n' "$DATA_DIR"
+    else
+      printf 'if [ -z "${XCORE_HOME:-}" ]; then export XCORE_HOME=%q; fi\n' "$DATA_DIR"
+    fi
+    printf 'exec %q' "$BASH"
     printf ' %q' "$SELF"
     printf ' "${@:-open}"\n'
   } >"$LAUNCHER.tmp"
@@ -774,7 +789,7 @@ start_dashboard() {
 setup() {
   say "Project-X setup"
   say "X answers offline for rules, memory and reminders. Groq answers open questions when cloud is on."
-  say "Press Enter to skip any optional part. Change them later with: xcore setup"
+  say "Press Enter to skip any optional part. Change them later with: $LAUNCHER setup"
   say ""
   load_env
   ask_key
@@ -855,6 +870,10 @@ setup() {
   fi
   say ""
   say "Next steps:"
+  if [[ $LAUNCHER == */xcore-r1 ]]; then
+    say "  $LAUNCHER  (chat, status, setup, stop, restart)"
+    return 0
+  fi
   say "  xcore            open chat"
   say "  xcore setup      change Groq, Telegram or dashboard settings"
   if [ -n "$dashboard_on" ]; then
@@ -961,7 +980,7 @@ case "${1:-}" in
     ;;
   install | setup | configure)
     setup
-    say "Run 'xcore' to open X."
+    say "Run '$LAUNCHER' to open X."
     ;;
   open)
     open_chat

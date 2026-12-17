@@ -23,7 +23,13 @@ Try a calculation with the network disconnected. Then schedule a reminder, resta
 > [!IMPORTANT]
 > The target phone is a rooted Galaxy A10 with 2 GB RAM and LineageOS 18.1. Real-device memory, background delivery, voice and battery life still need [device testing](docs/device-checklist.md).
 
-## First five minutes
+## Standalone setup
+
+Download the [Linux x86-64 installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-linux.sh) or [Android ARM installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-android.sh) and [SHA256SUMS](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/SHA256SUMS). Follow the [verification and setup commands](https://github.com/shabaskhan04/project-x/releases/tag/v0.1.0) in Bash. Android support is experimental and requires Termux on Android 9 or later.
+
+The installer downloads R1 on first use or verifies an existing copy, starts the local gateway and checks inference. Open a new terminal and run `xcore-r1 status`, then `xcore-r1` to chat. Use `xcore-r1 stop` to shut down.
+
+## Build from source
 
 From a Linux machine with Git, clone the repository and run the interactive setup.
 
