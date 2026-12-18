@@ -1,13 +1,13 @@
 # Install Project-X R1 from GitHub Releases
 
-The [v0.1.0 release](https://github.com/shabaskhan04/project-x/releases/tag/v0.1.0) bundles the Rust gateway and llama.cpp server. Choose one installer. You can skip every external account prompt and use X offline after the model download.
+The [v0.1.0 release](https://github.com/shabaskhan04/project-x/releases/tag/v0.1.0) bundles the Rust gateway and llama.cpp server. Choose one installer. The installer works offline without external accounts. The full Project-X setup needs the required services listed in [Required and optional setup](../README.md#required-and-optional-setup).
 
 | Platform | Requirements | Verification |
 | --- | --- | --- |
 | Linux | Recent x86-64 glibc distribution, Bash, curl and sha256sum | Local installation, download, inference and restart tested |
 | Android | Android 9+, ARM64 or ARMv7 Termux, Bash, curl and sha256sum | Experimental. Package contents and CPU architectures verified. Phone testing pending. |
 
-Run as your regular user. Keep the installation in private home storage. On Android, open Termux and run `pkg install curl coreutils` if needed. Allow about **1 GiB of free storage** as a starting estimate, plus extra space for the optional dashboard.
+Run as your regular user. Keep the installation in private home storage. On Android, open Termux and run `pkg install curl coreutils` if needed. Allow about **1 GiB of free storage** as a starting estimate, plus extra space for the required dashboard.
 
 ## Download and verify
 
@@ -42,9 +42,9 @@ installer=setup-android.sh
 
 ## First run
 
-1. **Model.** Press Enter to download the [merged R1 model](https://huggingface.co/Kh4n0098/project-x-r1) (about 380 MiB). For an existing copy, enter its absolute file path without quotes. The installer checks the pinned SHA-256. No Hugging Face token or additional adapter is needed. R1 is an optional local chat model with a 700 MB admission estimate; a phone gateway without R1 has no local chat LLM and uses cloud or the offline queue for general questions. The phone also needs about 25-50 MB for the gateway, 60-90 MB for the optional local embedder (bge-small-en-v1.5 Q8), and 10-20 MB transient for espeak or 120-160 MB transient for Whisper when voice is enabled.
+1. **Model.** Press Enter to download the [merged R1 model](https://huggingface.co/Kh4n0098/project-x-r1) (about 380 MiB). For an existing copy, enter its absolute file path without quotes. The installer checks the pinned SHA-256. No Hugging Face token or additional adapter is needed. R1 is an optional local chat model with a 700 MB admission estimate; a phone gateway without R1 has no local chat LLM and uses cloud or the offline queue for general questions. The phone also needs about 25-50 MB for the gateway, 60-90 MB for the required local embedder (bge-small-en-v1.5 Q8), and 10-20 MB transient for espeak or 120-160 MB transient for Whisper when voice is enabled.
 2. **Ports and threads.** Defaults are gateway `8765`, model `8090` and two inference threads. Keep both services on loopback. Choose distinct free ports if another instance is running.
-3. **Optional services.** Skip Node.js, Groq, Telegram and Supabase for local use. Groq enables sending eligible requests to a cloud provider. A local web dashboard needs Node.js 22+ and a configured Supabase project. Follow the [dashboard guide](VERCEL_DASHBOARD.md) for migrations and owner setup. The installer does not provision external accounts. Embeddings and voice are optional and off by default; voice additionally needs `whisper-cli`, `ffmpeg` and `espeak-ng`.
+3. **Required services.** Setup asks for each required service and turns it on where it can: cloud, Telegram, dashboard, backup and sync with relay, embeddings (GGUF path or loopback URL; it starts `llama-server --embedding` and activates the index), voice (`whisper-cli`, `ffmpeg`, `espeak-ng` and Whisper model), `mcp.json`, Google OAuth client, LAN IPv4 and laptop tools. It resumes the morning brief and starts the dashboard preview by default. After start, setup checks the cloud switch, `jarvis google accounts` (an active account with refresh access), `jarvis mcp list` for each usable server, and `jarvis nodes`; it reports those services as set up only when these checks pass. The installer does not provision external accounts. Press Enter at a prompt to stay offline; setup lists missing required services at the end and lets you continue offline. Add them later with `xcore-r1 setup`. The second A10 is required; setup reports it paired only when `jarvis nodes` lists a node, and the build is not wired into chat yet. A local chat model (R1) is optional and not needed. The Linux coding worker is optional and can be set up later.
 4. **Verification.** Wait for `Verified gateway and R1`. Setup registers the model, checks a calculation and requests a short generation. A calculator response alone only tests local rules.
 5. **Pairing and startup.** Only create a pairing code when you intend to pair your own bot. Keep the PIN private. Linux can enable a user systemd service at login. Android boot startup requires installing and opening Termux:Boot once and allowing background activity. Test a reboot before relying on reminders.
 
@@ -59,7 +59,7 @@ xcore-r1 models test r1
 xcore-r1 chat "calculate 24 * 7"
 ```
 
-Look for active model `r1`, local inference and a reply of `168`. Run `xcore-r1` for interactive chat. Use `xcore-r1 setup` to revisit optional credentials. To change model ports or threads, rerun the verified installer.
+Look for active model `r1`, local inference and a reply of `168`. Run `xcore-r1` for interactive chat. Use `xcore-r1 setup` to add or change required credentials. To change model ports or threads, rerun the verified installer.
 
 | Goal | Command |
 | --- | --- |

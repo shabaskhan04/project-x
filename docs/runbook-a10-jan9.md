@@ -84,7 +84,7 @@ notification. Record the notification you see.
 - [ ] Check `current/jarvis doctor` service reachability with the network on
       and off.
 - [ ] Configure read-only GitHub MCP if approved, run `current/jarvis mcp list
-      github`, and check `current/jarvis brief` is paused by default.
+      github`, check `current/jarvis brief` starts paused, then run `current/jarvis brief resume` during the required setup.
 - [ ] Run `current/jarvis brief resume` and `current/jarvis brief run` with a
       disposable calendar/GitHub source. Confirm a repeated run reports no new
       changes and `current/jarvis brief pause` stops the loop.

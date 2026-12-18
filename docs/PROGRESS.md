@@ -1,3 +1,96 @@
+## Enforced setup and required service steps · 2026-12-18
+
+`xcore.sh setup` now enforces the required service list and turns services on
+where the script can:
+
+- Prompts and saves cloud (Groq), Telegram, Supabase/dashboard, Supabase user
+  access token, device UUID, recovery passphrase and relay mail key in the
+  private `env.sh` (mode 600). Missing backup values are generated.
+- Adds embedding setup: an embedding GGUF path or loopback URL prompt, starts
+  `llama-server --embedding` on a saved port (using `LLAMA_SERVER`,
+  `$REPO/llama-server` or PATH), saves the embedder PID/log, sets the endpoint
+  with `jarvis embedding set`, activates the index (restarts the gateway when
+  needed) and runs an index step. Setup verifies the local `/health` endpoint
+  before reporting embeddings as on. `stop` stops the embedder.
+- Adds voice setup: Whisper model path, checks `whisper-cli`, `ffmpeg` and
+  `espeak-ng`, sets voice reply on and writes optional button input variables.
+- Adds MCP setup: copies an owner `mcp.json` into the data directory with mode
+  600 and checks that at least one enabled server has an approved tool and a
+  usable transport (`https://` URL with `https://` probe, or absolute executable
+  command). After start it runs `jarvis mcp list` for each usable server and
+  reports MCP tools as on only when every usable server answers with a tool list
+  and no error.
+- Adds Google OAuth client ID/secret prompts, a private LAN IPv4 prompt
+  (validated, cleartext warning), and a laptop tool check (`python3`, `git`,
+  `npm`).
+- Runs `jarvis google accounts` after start. Setup reports Google accounts as
+  connected only when an account is active (not revoked), has an email and has
+  refresh access (`has_refresh: true`); otherwise it reports Google OAuth as
+  missing.
+- Resumes the morning brief after the gateway starts, switches cloud on with
+  `jarvis cloud on` and reports cloud as missing if the switch fails, checks
+  Google accounts and MCP server answers, checks `jarvis nodes` for the second
+  A10, and builds/starts the dashboard local preview by default (new `[Y/n]`).
+- Second A10 status comes from `jarvis nodes`. Setup reports it paired (with
+  names) only when at least one node is listed, and notes that chat work is not
+  routed to it yet. With no node listed, setup lists it as missing.
+- Ends with a required service status list. Missing items are named and setup
+  still allows offline use: it prints that rules, memory, reminders and the
+  queue work offline and asks the user to press Enter to continue offline (or
+  Ctrl+C to stop). Non-interactive runs do not block.
+- Adds `ci/xcore-setup-test.sh` with stubbed `jarvis`, `llama-server` and
+  `curl` binaries. It covers positive setup, revoked Google account, failing
+  MCP server, invalid `mcp.json`, cloud switch failure, missing node and empty
+  offline setup.
+- Docs updated: `README.md`, `SETUP.md`, `docs/STANDALONE.md`,
+  `docs/QUICK_START.md`, `docs/providers.md`, `docs/OPERATIONS.md`,
+  `docs/LINUX_OWNER_TESTING.md`, `docs/OWNER_PRETEST_LINUX.md`,
+  `docs/IMPLEMENTATION_MATRIX.md`, `docs/QUESTIONS.md`, `101/02-usage.md`,
+  `101/honesty.md` and this log.
+
+Verification on host: `bash -n xcore.sh` passed; `bash ci/xcore-setup-test.sh`
+passed. Positive run: Google connected, MCP on (1 server answered), second A10
+paired with node name, cloud on, and the summary said all required services are
+set up. Negative run with revoked Google, MCP error, no node and cloud switch
+failure listed exactly `cloud google oauth mcp tools second A10 compute node`
+as missing and did not print `Google accounts: connected.` or `MCP tools: on`.
+Invalid `mcp.json` listed only `mcp tools` missing. Empty offline setup exited
+0, answered `calculate 24 * 7` with `168`, listed all missing required services
+and did not block. `bash ci/setup-all-test.sh` also passed. Could not build the
+real gateway here because cargo is not installed in this container, and no live
+embedding model, cloud, Supabase, Google or Vercel service was run.
+
+## Setup requirement classification and docs update · 2026-12-18
+
+Owner-confirmed classification applied to the user-facing docs and the 101
+guide:
+
+- **Required in the full setup:** cloud provider (setup required; offline rules,
+  memory, reminders and queue still work without network), embeddings,
+  dashboard, Telegram, voice, MCP tools and morning brief, Google accounts and
+  OAuth, Supabase backup and sync, encrypted relay, LAN HTTP access (encrypted
+  network only), laptop tools (ingestion, training, `web/` viewer) and the
+  second A10 compute node.
+- **Optional:** local chat model (R1/Qwen) is not needed; the Linux coding
+  worker is optional and can be set up later.
+- Updated `README.md`, `SETUP.md`, `docs/STANDALONE.md`, `docs/QUICK_START.md`,
+  `docs/VERCEL_DASHBOARD.md`, `docs/providers.md`, `docs/A10_DEPLOYMENT.md`,
+  `docs/how-it-works.md`, `docs/OPERATIONS.md`, `docs/LINUX_OWNER_TESTING.md`,
+  `docs/OWNER_TEST.md`, `docs/OWNER_PRETEST_LINUX.md`,
+  `docs/LINUX_TO_A10_MIGRATION.md`, `docs/IMPLEMENTATION_MATRIX.md`,
+  `docs/MASTER_CHECKLIST.md`, `docs/QUESTIONS.md`, `tools/worker/README.md`,
+  the whole `101/` guide and setup prompt wording.
+- No runtime default changed: cloud is still off until configured and switched
+  on, voice stays off until configured, and the morning brief still starts
+  paused. Docs now mark them required and tell the owner to enable them during
+  setup. The second A10 is marked required but still not wired into chat; that
+  limitation remains explicit. Live cloud, Supabase/Vercel and A10 checks stay
+  open.
+
+Verified on host: docs review. Checks for the text-only script prompt edits:
+`bash -n xcore.sh tools/standalone/setup.in scripts/setup-all.sh` and
+`sh ci/setup-all-test.sh`.
+
 ## Shared turn pipeline, memory capture and offline cloud queue · 2026-12-17
 
 - Storage migration 015 adds durable `turns` for every channel, cloud queue

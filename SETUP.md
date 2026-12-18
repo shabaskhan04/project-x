@@ -4,6 +4,15 @@
 
 The sections below cover the source and rooted-device installations.
 
+**Required services in the full setup:** cloud provider, embeddings, dashboard,
+Telegram, voice, MCP tools and morning brief, Google accounts and OAuth,
+Supabase backup and sync, encrypted relay, LAN HTTP access and laptop tools.
+The full setup also requires a second A10 compute node. Its pairing is
+host-tested only and is not wired into chat yet. **Optional:** a local chat
+model (R1/Qwen) is not needed, and the Linux coding worker can be set up later.
+Press Enter at a setup prompt to stay offline and add the service later with
+`xcore setup`.
+
 - **Part A: Linux** — a laptop or desktop. This is the development machine and
   the optional heavy worker.
 - **Part B: A10** — the rooted Samsung Galaxy A10. This is the primary
@@ -41,9 +50,51 @@ on Linux, run this from the repository root:
 bash xcore.sh
 ```
 
-The setup asks for the optional parts one by one. Input is hidden where a
-value is private. Press Enter to skip a part, or type `off` to clear a saved
-value.
+The setup asks for the required services one by one and turns them on where
+the script can. Input is hidden where a value is private. Press Enter to stay
+offline and add a part later, or type `off` to clear a saved value. Setup
+writes the values to the private `env.sh` (mode 600).
+
+- **Cloud:** Groq key. Setup sets policy `always` and runs `jarvis cloud on`. If the switch does not turn on, setup reports cloud as missing.
+- **Telegram:** bot token. Pair after setup with `xcore pair`.
+- **Dashboard:** Supabase URL, anon key and owner UUID. Setup writes
+  `dashboard/.env.local`, creates the dashboard token, and builds and starts a
+  local preview by default. Vercel variables and the two SQL files are printed
+  for the hosted deployment.
+- **Supabase backup and sync and encrypted relay:** user access token, device
+  UUID, recovery passphrase and mail key. Setup generates missing values and
+  saves them in `env.sh`.
+- **Embeddings:** path to a local GGUF model (for example bge-small-en-v1.5 Q8)
+  or a loopback URL. Setup starts `llama-server --embedding`, sets the
+  embedding endpoint, restarts the gateway if needed, and activates the index.
+- **Voice:** Whisper model path, tool check (`whisper-cli`, `ffmpeg`,
+  `espeak-ng`) and optional button input settings. Setup sets voice reply on.
+- **MCP tools:** path to `mcp.json`. Setup copies it into the private data
+  directory and checks that at least one enabled server has an approved tool
+  and a usable transport (an `https://` URL with an `https://` probe, or an
+  absolute executable command). After the gateway starts, setup runs
+  `jarvis mcp list` for each usable server. It reports MCP tools as on only if
+  every usable server answers with a tool list and no error.
+- **Google accounts:** OAuth client ID and optional secret. Connect the Google
+  account after setup with `xcore google authorize` (see
+  [docs/providers.md](docs/providers.md)). After the gateway starts, setup runs
+  `jarvis google accounts`. It reports accounts as connected only if at least
+  one account is active (not revoked) and has refresh access. Otherwise setup
+  reports Google OAuth as missing.
+- **LAN HTTP:** private IPv4 address. Use only on an encrypted network; HTTP is
+  cleartext.
+- **Morning brief:** setup resumes it after the gateway starts.
+- **Laptop tools:** setup checks `python3`, `git` and `npm`.
+- **Second A10 compute node:** required, but the current build has pairing only
+  and is not wired into chat yet. After the gateway starts, setup runs
+  `jarvis nodes`. It reports the node as paired only when at least one node is
+  listed, and still notes that chat work is not routed to it. Otherwise setup
+  lists it as missing.
+
+At the end, setup lists any required services still missing and lets you
+continue in offline mode. Rules, memory, reminders and the queue keep working
+offline. A local chat model is optional and not needed. The Linux coding worker
+is optional and can be set up later.
 
 - **Groq cloud:** API key. With a key, it sets `JARVIS_CLOUD_PROFILE=groq`,
   `JARVIS_CLOUD_POLICY=always`, probes and limits, and runs `jarvis cloud on`.
@@ -54,7 +105,7 @@ value.
   user UUID. Setup checks the project, creates a gateway token with the
   dashboard scopes, writes `dashboard/.env.local` (mode 600) and saves the
   token in `$XCORE_HOME/dashboard-token.json` (mode 600). It also asks for an
-  optional public HTTPS gateway URL for a Vercel-hosted dashboard. Run both
+  public HTTPS gateway URL for a Vercel-hosted dashboard in direct mode (required; the encrypted relay is also required). Run both
   SQL migration files in the Supabase SQL editor once, and create the owner
   user in Supabase Authentication. Host the dashboard on Vercel; the phone
   serves only the gateway API. See
@@ -180,7 +231,7 @@ Run these from the same private directory:
 If the gateway is not running, the CLI answers with a connection error. Start
 it again in the first terminal and retry.
 
-### A5. HTTP API and tokens (optional)
+### A5. HTTP API and tokens (required in the full setup)
 
 The gateway also listens on `127.0.0.1:8765` by default. Set `JARVIS_PORT` to
 change it. Create a least-privilege token on the local socket:
@@ -201,7 +252,7 @@ with:
 cargo run --quiet --locked -p jarvis-gateway --bin jarvis -- openapi > docs/openapi.json
 ```
 
-### A6. MCP tools and the morning brief (optional)
+### A6. MCP tools and the morning brief (required)
 
 Put an owner-controlled `mcp.json` in the working directory. Every server is
 disabled until you set `"enabled": true`. Remote servers also need a separate
@@ -218,7 +269,8 @@ Read tools run directly. Write, destructive and spend tools need the exact call
 with `--confirm`, or `"preapproved": true` on that one tool. Treat all tool
 output as untrusted data.
 
-The morning brief starts paused:
+The morning brief is required in the full setup. The current code starts it
+paused, so resume it during setup:
 
 ```bash
 "$bin" brief
@@ -227,10 +279,12 @@ The morning brief starts paused:
 "$bin" brief pause
 ```
 
-### A7. Cloud providers (optional, off by default)
+### A7. Cloud providers (required; current code default is off)
 
-Zero-cost mode is the default. A fresh database starts with cloud off and
-policy `never`. A profile fills only the API format and HTTPS URL. See
+A cloud provider is required in the full setup. Offline rules, memory,
+reminders and the offline queue still work without network. Zero-cost mode is
+the current default. A fresh database starts with cloud off and policy `never`.
+A profile fills only the API format and HTTPS URL. See
 [docs/providers.md](docs/providers.md) for the five profiles.
 
 ```bash
@@ -256,7 +310,7 @@ An API key does not prove that use is free. Confirm a free entitlement with no
 metered overage before you enable it. No profile upgrades automatically or
 falls back to a paid model.
 
-### A8. Telegram (optional)
+### A8. Telegram (required)
 
 Set `JARVIS_BOT_TOKEN` privately before `jarvis serve`. In a private chat with
 the bot, send `/pair CODE` within five minutes. Only the first owner can pair.
@@ -265,14 +319,14 @@ Commands include `/status`, `/help`, `/tasks`, `/approve ID`, `/resume ID`,
 access for sensitive use. Full rules are in
 [docs/stage-06.md](docs/stage-06.md).
 
-### A9. Voice (optional)
+### A9. Voice (required)
 
 Install `ffmpeg` with `libopus`, `whisper-cli` from whisper.cpp and
 `espeak-ng`. Set `WHISPER_MODEL` to a local tiny model. Set
 `JARVIS_VOICE_REPLY=1` to also send audio replies. Details and safety limits
 are in [docs/stage-07.md](docs/stage-07.md).
 
-### A10. Linux coding worker (optional)
+### A10. Linux coding worker (optional; can be set up later)
 
 Needs Python 3.10+ and Git. Write an owner-controlled job file:
 
@@ -299,7 +353,7 @@ through Linux user and network namespaces by default. If the host does not
 allow namespaces, the job is refused unless the owner sets `"network": true`.
 See [tools/worker/README.md](tools/worker/README.md).
 
-### A11. Backup, restore and dashboard (optional)
+### A11. Backup, restore and dashboard (required)
 
 These need a real Supabase project and owner account. Run `bash xcore.sh setup`
 and give the Supabase URL, anon key and owner Auth UUID. Setup writes the
@@ -432,7 +486,7 @@ adb shell su -c 'cd /data/adb/jarvis && ./current/jarvis doctor'
 each probe. `AMBER` means unverified or degraded; check the line and the hint.
 Record real phone output only.
 
-### B5. Add models (needed for local model and voice)
+### B5. Add models (embedding is required; local chat model is optional)
 
 Model files are not included. Download them from a source you trust. The phone
 needs `curl` and free storage. Run from the data directory:
@@ -448,8 +502,9 @@ cd /data/adb/jarvis
 hex SHA-256. It resumes a partial `.part` file, verifies the hash and refuses a
 mismatch. The file lands in `/data/adb/jarvis/models/`.
 
-No model is enabled by default. To enable one, edit
-`/data/adb/jarvis/services.toml`. Start from `current/profiles/s1.toml`, check
+No model is enabled by default. The embedding model is required in the full
+setup. The local chat model is optional. Voice requires a Whisper model. To
+enable one, edit `/data/adb/jarvis/services.toml`. Start from `current/profiles/s1.toml`, check
 the binary path, model path, port, thread count and memory estimate for your
 phone, then restart (reboot, or stop and restart `jarvisd`). On a 2 GB phone,
 run only one heavy process at a time. Values such as `rss_mb` and `warm_s` in
@@ -474,7 +529,7 @@ Common variables:
 | `JARVIS_VOICE_REPLY` | `1` adds best-effort audio replies |
 | `WHISPER_MODEL` | Local speech model for Telegram voice notes |
 | `JARVIS_INPUT`, `JARVIS_MIC`, `JARVIS_KEY`, `JARVIS_BUTTON` | Button device, microphone command, key code and tap mode |
-| `JARVIS_CLOUD_PROFILE`, `JARVIS_CLOUD_KEY`, `JARVIS_CLOUD_MODEL`, `JARVIS_CLOUD_POLICY` | Cloud provider profile and policy. Off by default |
+| `JARVIS_CLOUD_PROFILE`, `JARVIS_CLOUD_KEY`, `JARVIS_CLOUD_MODEL`, `JARVIS_CLOUD_POLICY` | Cloud provider profile and policy. Required in the full setup; current code off by default |
 | `JARVIS_CLOUD_TOKENS`, `JARVIS_CLOUD_MICROS`, `JARVIS_CLOUD_CALL_MICROS` | Daily and per-call limits |
 | `JARVIS_CLOUD_CONTEXT` | `recent` sends at most the last 3 safe user turns for a general question, excluding commands, blocked requests and memory captures; default none. The turn records `context_sent` |
 | `JARVIS_CLOUD_PERSONAL` | `queue` opts personal recall misses into the cloud queue; default keeps them local |
@@ -498,22 +553,24 @@ Send `/pair CODE` in a private chat with the bot within five minutes.
 
 **Voice.** Install `whisper-cli`, `ffmpeg` with `libopus`, `espeak-ng` and a
 capture/playback tool (`tinycap`/`tinyplay` or Termux). Set `WHISPER_MODEL` and
-the input variables. Voice is off by default; it needs about 120-160 MB
+the input variables. Voice is required in the full setup; the current code starts it off until configured. It needs about 120-160 MB
 transient for Whisper and 10-20 MB transient for espeak. The gateway itself
 uses about 25-50 MB and the optional embedder about 60-90 MB. Check the real button events,
 gain and latency as described in [docs/stage-07.md](docs/stage-07.md) and
 [docs/runbook-a10-jan9.md](docs/runbook-a10-jan9.md).
 
-**MCP tools.** Put the owner-controlled config in `/data/adb/jarvis/mcp.json`.
-Servers start disabled. Keep remote tools read-only unless you approve more.
-No live Google Calendar or GitHub account has been tested yet. The calendar
-adapter contract is in [docs/stage-09.md](docs/stage-09.md). The morning brief
-starts paused; enable it with `./current/jarvis brief resume`.
+**MCP tools.** Required in the full setup. Put the owner-controlled config in
+`/data/adb/jarvis/mcp.json`. Servers start disabled. Keep remote tools read-only
+unless you approve more. No live Google Calendar or GitHub account has been
+tested yet. The calendar adapter contract is in
+[docs/stage-09.md](docs/stage-09.md). The morning brief is required; the current
+code starts it paused, so enable it with `./current/jarvis brief resume`.
 
-**Cloud.** Off by default. Set profile, key, model, policy and limits in the
-boot environment, then run `./current/jarvis cloud on` from the data directory.
-Confirm the free entitlement first. Read [docs/providers.md](docs/providers.md)
-and [docs/stage-08.md](docs/stage-08.md).
+**Cloud.** Required in the full setup. The current code default is off. Set
+profile, key, model, policy and limits in the boot environment, then run
+`./current/jarvis cloud on` from the data directory. Confirm the free
+entitlement first. Offline features still work without network. Read
+[docs/providers.md](docs/providers.md) and [docs/stage-08.md](docs/stage-08.md).
 
 ### B7. Memory, vault, reminders and tasks on the phone
 
@@ -607,8 +664,9 @@ are not removed.
 - **Telegram does not answer**: confirm `JARVIS_BOT_TOKEN` was set before the
   gateway started, and that the bot is in a private chat. Pairing codes expire
   after five minutes.
-- **Cloud never sends**: cloud is off by default. You need policy, limits,
-  probes and `cloud on`. A vault match blocks the job.
+- **Cloud never sends**: the current code starts cloud off. Cloud is required
+  in the full setup. You need policy, limits, probes and `cloud on`. A vault
+  match blocks the job.
 - **Install says "Extract the arm64 package"**: the phone ABI is different.
   Build and copy the package for the ABI shown in step B2.
 - **What is real and what is tested?** Read

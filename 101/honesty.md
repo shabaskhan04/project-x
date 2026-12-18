@@ -28,7 +28,7 @@ cd project-x
 bash scripts/setup-all.sh
 ```
 
-The setup asks some questions. You can press Enter to skip cloud, Telegram and the dashboard. Skipping is fine. X still works offline for rules, memory and reminders.
+The setup asks questions for the required services and turns them on where it can. It saves cloud, Telegram, dashboard, backup, embedding, voice, Google and LAN settings. It starts the embedding server and index, turns the morning brief on, copies your MCP file and starts the dashboard preview. After start, setup checks the cloud switch, Google accounts, MCP server answers and the second A10 node list. It reports these as set up only when the checks pass. If you press Enter, X stays offline for now and still works for rules, memory and reminders. At the end, setup shows which required services are still missing and lets you continue offline. You can add them later with `xcore setup`. The full setup also needs laptop tools and a second A10. A local chat model is optional and not needed. The Linux coding worker is optional and can be set up later.
 
 If you use the standalone installer, follow `docs/STANDALONE.md`. It downloads the R1 model, checks its fingerprint, starts the gateway and tests it.
 
@@ -51,13 +51,26 @@ xcore reminders
 
 You should see your reminder in the list.
 
-### Step 4: Add extras only if you want them
+### Step 4: Required parts and optional parts
 
-- **Cloud:** lets X ask a bigger model when it does not know a general answer. It is off by default. You need a provider key and you must turn it on.
-- **Telegram:** lets you talk to X from your own bot. Keep the bot token private.
-- **Dashboard:** a web page you can open on your computer or phone browser. It shows what X is doing. It needs Supabase and a safe HTTPS tunnel to your phone.
-- **Voice:** lets you talk to X. It needs extra speech tools and a microphone.
-- **Embeddings:** helps X search by meaning. It is optional. Normal text search still works without it.
+These parts are required in the full setup:
+
+- **Cloud:** lets X ask a bigger model when it does not know a general answer. It is required. The current code starts it off until you give a provider key and turn it on. Local rules, memory, reminders and the offline queue still work without network.
+- **Telegram:** lets you talk to X from your own bot. It is required. Keep the bot token private.
+- **Dashboard:** a web page you can open on your computer or phone browser. It is required. It shows what X is doing. It needs Supabase and a safe HTTPS tunnel to your phone.
+- **Voice:** lets you talk to X. It is required. It needs extra speech tools and a microphone.
+- **Embeddings:** helps X search by meaning. It is required. Normal text search still works as a fallback.
+- **MCP tools and the morning brief:** approved tools such as calendar and mail. Required.
+- **Google accounts and OAuth:** shared Google login for app actions. Required.
+- **Supabase backup and sync, and encrypted relay:** safe copies of data and dashboard mailbox mode. Required.
+- **LAN access:** local network access. Required, and only on an encrypted network.
+- **Laptop tools:** ingestion, training pipeline and the local encrypted search viewer. Required.
+- **Second A10 compute node:** required, but not ready yet in the current code.
+
+These parts are optional:
+
+- **Local chat model (R1/Qwen):** not needed. Choose it only if you want local chat answers.
+- **Linux coding worker:** can be set up later.
 
 ## How it works
 

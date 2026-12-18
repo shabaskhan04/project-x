@@ -79,7 +79,7 @@ Each turn stores:
 flowchart TD
   Remember[remember I saw Priya at Luigi's yesterday] --> Extract[Extract text, people, place, tags, time]
   Extract --> Store[(chunks with people, place, tags, origin, source_turn)]
-  Store --> Index[Background embedding index if enabled]
+  Store --> Index[Background embedding index]
 
   Ask1[when did I see her] --> People[Find recent person from turns]
   People -->|One person| Replace1[Replace her with Priya]
@@ -151,10 +151,10 @@ flowchart LR
   Release --> Sensitive{Sensitive command?}
   Sensitive -->|Yes| Confirm[Ask local confirmation]
   Sensitive -->|No| Turn[Shared answer_turn]
-  Turn --> TTS[Optional speech reply]
+  Turn --> TTS[Speech reply]
 ```
 
-The heavy permit and governor cover only listening and speech-to-text. They are released before router, memory, cloud and TTS. This keeps memory free for the rest of the turn.
+The heavy permit and governor cover only listening and speech-to-text. They are released before router, memory, cloud and TTS. This keeps memory free for the rest of the turn. Voice, cloud, embeddings, dashboard, Telegram, MCP, Google accounts, backup and sync, encrypted relay, LAN access, the morning brief, laptop tools and the second A10 are required in the full setup. A local chat model is optional and not needed. The Linux coding worker is optional.
 
 Sensitive speech needs local confirmation. Examples: vault, forget, cancel, delete, purge, admin, provider, settings, cloud on/off and emergency. Telegram voice needs device confirmation. Low-confidence speech asks for confirmation or text.
 

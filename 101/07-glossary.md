@@ -18,7 +18,7 @@
 | Index | A saved set of embeddings for fast search. |
 | MCP | A standard way for X to call approved tools. |
 | Worker | A separate computer that can take coding tasks. |
-| Node | Another device in the cluster. The cluster is not wired to chat yet. |
+| Node | Another device in the cluster. The second A10 node is required in the full setup, but the cluster is not wired to chat yet. |
 | Dashboard | The web page that shows and controls X through a safe tunnel. |
 | Direct mode | The dashboard calls the phone gateway through an HTTPS tunnel. |
 | Relay mode | The dashboard uses an encrypted mailbox when no tunnel is set. |
@@ -29,3 +29,5 @@
 | Happy path | The normal path where everything works. |
 | Host test | A test on a computer, not on the real phone. |
 | Device check | A test that must run on the real phone. |
+| Required | A service or part that is mandatory in the full setup. |
+| Optional | A part that is not needed or can be set up later. A local chat model is optional and not needed. The Linux coding worker is optional. |

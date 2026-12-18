@@ -1,6 +1,24 @@
 # QUESTIONS
 (Agents add ambiguities here with the chosen safe default.)
 
+## Enforced setup · 2026-12-18
+
+- `xcore.sh setup` now asks for every required service and enables what the script can: cloud, Telegram, dashboard, backup/sync and relay credentials, embedding endpoint and index, voice, MCP config, Google OAuth client, LAN address, laptop tool check, morning brief and dashboard preview.
+- Missing required services do not block offline use. Setup names them at the end and asks the user to press Enter to continue offline (interactive only). Non-interactive runs exit successfully.
+- Setup runs `jarvis nodes` after start. It reports the second A10 as paired only when at least one node is listed, and notes that chat work is not routed to it. With no node listed, setup reports it missing.
+- Setup runs `jarvis mcp list` for each usable enabled MCP server (approved tool plus an `https://` URL with probe or an absolute executable command) and reports MCP tools as on only when every usable server answers with a tool list and no error.
+- Google OAuth still needs the owner's browser consent. Setup saves the client ID and secret, then runs `jarvis google accounts`. It reports accounts connected only when an active (not revoked) account has refresh access (`has_refresh: true`); otherwise it reports Google OAuth as missing until authorization completes and a token is stored.
+- Setup runs `jarvis cloud on` when a Groq key is saved. If the switch fails, it reports cloud as missing.
+- The local embedding server uses `llama-server --embedding` with the supplied GGUF path on a saved loopback port. A supplied external loopback URL skips the local process. The embedder PID and log live in the private data directory and stop with `xcore stop`.
+
+## Setup classification · 2026-12-18
+
+- Owner decision: cloud, embeddings, dashboard, Telegram, voice, MCP tools and morning brief, Google accounts and OAuth, Supabase backup and sync, encrypted relay, LAN HTTP access, laptop tools and the second A10 are required in the full setup.
+- Cloud setup is required, but offline rules, memory, reminders and the cloud queue keep working without network. Setup prompts still let the user press Enter to stay offline and add the service later with `xcore setup`.
+- A local chat model (R1/Qwen) is optional and not needed. The Linux coding worker is optional and can be set up later.
+- The second A10 is required in the plan, but its pairing remains host-tested only and is not wired into chat. Docs keep that limitation explicit.
+- The current code starts cloud off (`never`), voice off, and the morning brief paused. Docs mark them required and tell the owner to enable them during setup. No runtime default was changed in this docs pass.
+
 ## Stage 00
 - How can §5 be measured before the services exist? Keep estimates separate from actual no-op RSS. Measure each real workload when available and repeat on hardware.
 - Which network targets and LAN peer are authorized? Default to no traffic. Accept an explicit HTTPS URL and defer A14 until a cooperating peer exists.

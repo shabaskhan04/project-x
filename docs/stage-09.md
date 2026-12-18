@@ -83,7 +83,7 @@ untrusted data. Live GitHub access was not tested on the host.
 
 ## Morning brief
 
-The morning brief is an opt-in task. It is paused by default. It calls only
+The morning brief is required in the full setup. The current code starts it paused by default. It calls only
 owner-enabled MCP read tools and reports changed lines once. By default it uses
 `calendar`/`list_events` and `github`/`list_notifications`. You can supply up to
 four calls in the task payload.

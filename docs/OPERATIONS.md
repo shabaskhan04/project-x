@@ -124,9 +124,11 @@ same registration on the phone with `models/chat.gguf` and the verified manifest
 
 Local embeddings use a separate llama.cpp-compatible endpoint. The default
 recommended model is bge-small-en-v1.5 Q8_0 (about 35 MB file, 60-90 MB RSS);
-all-MiniLM-L6-v2 also works. A fresh gateway start with an enabled embedding
-backend creates and activates the matching index automatically if no active
-index exists.
+all-MiniLM-L6-v2 also works. `xcore setup` asks for the embedding GGUF path or
+loopback URL, starts `llama-server --embedding` (using `$REPO/llama-server` or
+`llama-server` on PATH), sets the endpoint and activates the index. A fresh
+gateway start with an enabled embedding backend creates and activates the
+matching index automatically if no active index exists.
 
 ```bash
 llama-server --host 127.0.0.1 --port 8081 --embedding -m "$models_dir/embed.gguf"
@@ -135,10 +137,11 @@ xcore indexing create local bge-small-en-v1.5
 xcore indexing step
 ```
 
-The background indexing loop indexes new memory chunks incrementally. Semantic
-retrieval is optional; exact and full-text search stay available if the
-embedding endpoint is absent. Use independent model/revision indexes and delete
-or rebuild after changing the embedding model. Voice stays off by default and
+The background indexing loop indexes new memory chunks incrementally. Embeddings
+are required in the full setup. Exact and full-text search stay available as a
+fallback if the embedding endpoint is absent. Use independent model/revision
+indexes and delete or rebuild after changing the embedding model. Voice is
+required in the full setup; the current code starts it off until configured. It
 needs `whisper-cli`, `ffmpeg` and `espeak-ng`; budget 120-160 MB transient for
 Whisper or 10-20 MB transient for espeak. The gateway process itself uses about
 25-50 MB.

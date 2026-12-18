@@ -12,7 +12,7 @@ cd project-x
 bash scripts/setup-all.sh
 ```
 
-The setup asks for optional Groq, Telegram and Supabase settings. Press Enter to skip them for offline use.
+The setup asks for each required service and turns it on where it can: Groq cloud, Telegram, Supabase/dashboard, backup and sync with relay, embeddings (it starts the embedder and activates the index), voice, `mcp.json`, Google OAuth client, and LAN IPv4. It resumes the morning brief, checks laptop tools and starts the dashboard preview by default. After start, setup checks the cloud switch, Google accounts (active account with refresh access), each usable MCP server (`jarvis mcp list`) and the second A10 node list (`jarvis nodes`). It reports a service as set up only when the check passes. Press Enter to stay offline. At the end, setup lists required services that are still missing and lets you continue offline. Add them later with `xcore setup`. A local chat model is optional and not needed. The Linux coding worker is optional and can be set up later.
 
 ### Standalone R1 installer
 
@@ -80,7 +80,7 @@ Set these privately where `jarvis serve` starts. Never put secrets in arguments,
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `JARVIS_PORT` | `8765` | Loopback HTTP port |
-| `JARVIS_LAN` | off | Optional private LAN address. Keep off unless the network is encrypted |
+| `JARVIS_LAN` | off | Private LAN address. Required in the full setup. Use only on an encrypted network; HTTP is cleartext |
 | `JARVIS_BOT_TOKEN` | unset | Enables the owner-only Telegram bot |
 | `JARVIS_CLOUD_POLICY` | `never` | `never`, `ask` or `always` |
 | `JARVIS_CLOUD_PROFILE` | unset | `groq`, `openai`, `anthropic`, `xai` or `cerebras` |
@@ -115,9 +115,9 @@ Cloud still needs `jarvis cloud on` on the local socket.
 
 The dashboard token stays on the Vercel server. Vault routes are not in the direct allowlist.
 
-## 6. Embeddings
+## 6. Embeddings (required)
 
-Embeddings are optional. Exact and full-text search work without them.
+Embeddings are required in the full setup. Exact and full-text search remain the fallback when the embedder is absent or stopped.
 
 ```bash
 llama-server --host 127.0.0.1 --port 8081 --embedding -m "$models_dir/embed.gguf"
@@ -128,9 +128,9 @@ xcore indexing step
 
 When an embedding backend is enabled and no active index exists, the gateway creates and activates the matching index on start. The background loop indexes new chunks incrementally.
 
-## 7. Voice
+## 7. Voice (required)
 
-Voice is off by default. It needs:
+Voice is required in the full setup. It needs:
 
 - `whisper-cli` from whisper.cpp
 - `ffmpeg` with `libopus`

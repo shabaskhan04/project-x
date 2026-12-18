@@ -8,8 +8,9 @@
 #   xcore stop | restart    stop or restart the background gateway
 #   xcore dashboard         start or stop the local dashboard
 #
-# Setup asks for the optional services: Groq cloud key, Telegram bot token
-# and Supabase dashboard settings. Press Enter to skip any of them.
+# Setup asks for the required services: Groq cloud key, Telegram bot token
+# and Supabase dashboard settings. Press Enter to stay offline and add them
+# later with xcore setup.
 # Settings and the API key live outside the repository, in a private file.
 set -euo pipefail
 umask 077
@@ -45,6 +46,25 @@ SUPABASE_ANON_KEY=""
 OWNER_ID=""
 GATEWAY_PUBLIC_URL=""
 DASH_CLEAR=0
+EMBED_MODEL=""
+EMBED_PORT=""
+EMBED_URL=""
+EMBED_MODEL_NAME="bge-small-en-v1.5"
+VOICE_MODEL=""
+VOICE_INPUT=""
+VOICE_MIC=""
+VOICE_KEY=""
+VOICE_BUTTON=""
+VOICE_REPLY=""
+MCP_CONFIG=""
+GOOGLE_ID=""
+GOOGLE_SECRET=""
+LAN_ADDR=""
+SUPA_TOKEN=""
+DEVICE_ID=""
+RECOVERY=""
+MAIL_KEY=""
+REQUIRED_MISSING=()
 PROBE_A="https://www.gstatic.com/generate_204"
 PROBE_B="https://connectivitycheck.gstatic.com/generate_204"
 DEFAULT_MODEL="llama-3.3-70b-versatile"
@@ -130,6 +150,156 @@ sys.exit(1)
 PY
 }
 
+add_missing() {
+  local item=$1 existing
+  if [ "${#REQUIRED_MISSING[@]}" -gt 0 ]; then
+    for existing in "${REQUIRED_MISSING[@]}"; do
+      [ "$existing" = "$item" ] && return 0
+    done
+  fi
+  REQUIRED_MISSING+=("$item")
+}
+
+llama_server_bin() {
+  local candidate
+  for candidate in "${LLAMA_SERVER:-}" "$SELF_DIR/llama-server" "$REPO/llama-server" "$SELF_DIR/bin/llama-server" "$REPO/bin/llama-server"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  command -v llama-server 2>/dev/null || return 1
+}
+
+random_b64url() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import base64,secrets;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("="))'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'
+  else
+    head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'
+  fi
+}
+
+random_uuid() {
+  if [ -r /proc/sys/kernel/random/uuid ]; then
+    cat /proc/sys/kernel/random/uuid
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import uuid;print(uuid.uuid4())'
+  else
+    printf '%s-%s-4%s-a%s-%s' "$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$(head -c 2 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$(head -c 2 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$(head -c 2 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  fi
+}
+
+valid_private_ipv4() {
+  local ip=$1 o1 o2 o3 o4 o
+  [[ $ip =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  o1=${BASH_REMATCH[1]}
+  o2=${BASH_REMATCH[2]}
+  o3=${BASH_REMATCH[3]}
+  o4=${BASH_REMATCH[4]}
+  for o in "$o1" "$o2" "$o3" "$o4"; do
+    [ "$((10#$o))" -le 255 ] || return 1
+  done
+  [ "$((10#$o1))" -eq 10 ] && return 0
+  [ "$((10#$o1))" -eq 192 ] && [ "$((10#$o2))" -eq 168 ] && return 0
+  [ "$((10#$o1))" -eq 172 ] && [ "$((10#$o2))" -ge 16 ] && [ "$((10#$o2))" -le 31 ] && return 0
+  return 1
+}
+
+mcp_usable_servers() {
+  local file=$1
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$file" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+try:
+    data = json.load(open(path))
+except Exception:
+    sys.exit(1)
+if not isinstance(data, dict):
+    sys.exit(1)
+allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._-")
+valid_name = lambda s: isinstance(s, str) and 1 <= len(s) <= 100 and all(c in allowed for c in s)
+out = []
+for name, cfg in data.items():
+    if not valid_name(name) or not isinstance(cfg, dict) or cfg.get("enabled") is not True:
+        continue
+    tools = cfg.get("tools")
+    has_tool = False
+    if isinstance(tools, dict):
+        for tname, pol in tools.items():
+            if not valid_name(tname) or tname == "vault_get":
+                continue
+            if isinstance(pol, dict) and pol.get("risk") in ("read", "write", "destructive", "spend"):
+                has_tool = True
+    if not has_tool:
+        continue
+    if "url" in cfg:
+        url, probe = cfg.get("url"), cfg.get("probe")
+        if not isinstance(url, str) or not url.startswith("https://") or "@" in url:
+            continue
+        if not isinstance(probe, str) or not probe.startswith("https://"):
+            continue
+        out.append(name)
+    elif "command" in cfg:
+        cmd = cfg.get("command")
+        if not isinstance(cmd, str) or not cmd.startswith("/"):
+            continue
+        if not (os.path.isfile(cmd) and os.access(cmd, os.X_OK)):
+            continue
+        out.append(name)
+print("\n".join(out))
+sys.exit(0 if out else 1)
+PY
+}
+
+mcp_usable() {
+  mcp_usable_servers "$1" >/dev/null 2>&1
+}
+
+google_connected() {
+  local out=$1
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$out" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+items = data.get("items") if isinstance(data, dict) else None
+ok = isinstance(items, list) and any(
+    isinstance(a, dict)
+    and a.get("id") not in (None, 0, "")
+    and a.get("email")
+    and a.get("revoked") is False
+    and a.get("has_refresh") is True
+    for a in items
+)
+sys.exit(0 if ok else 1)'
+  else
+    printf '%s' "$out" | grep -Eq '"has_refresh"[[:space:]]*:[[:space:]]*true' &&
+      printf '%s' "$out" | grep -Eq '"revoked"[[:space:]]*:[[:space:]]*false'
+  fi
+}
+
+nodes_present() {
+  local out=$1
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s' "$out" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+items = data.get("items") if isinstance(data, dict) else None
+ok = isinstance(items, list) and any(isinstance(n, str) and n.strip() for n in items)
+sys.exit(0 if ok else 1)'
+  else
+    printf '%s' "$out" | grep -Eq '"items"[[:space:]]*:[[:space:]]*\[[[:space:]]*"'
+  fi
+}
+
 ask_key() {
   local key="" model="" tmp="" code=""
   local current="${JARVIS_CLOUD_KEY:-}" current_model="${JARVIS_CLOUD_MODEL:-$DEFAULT_MODEL}"
@@ -138,9 +308,9 @@ ask_key() {
       key="$XCORE_GROQ_KEY"
     elif [ -t 0 ]; then
       if [ -n "$current" ]; then
-        read -r -s -p "Groq API key (hidden, Enter keeps saved key, type 'off' to skip): " key
+        read -r -s -p "Groq API key (required; hidden, Enter keeps saved key, type 'off' to disable): " key
       else
-        read -r -s -p "Groq API key (hidden, press Enter to skip cloud): " key
+        read -r -s -p "Groq API key (required; hidden, press Enter to stay offline): " key
       fi
       echo
     else
@@ -159,7 +329,7 @@ ask_key() {
     if [ -z "$key" ]; then
       GROQ_KEY=""
       GROQ_MODEL=""
-      say "Cloud is off. Local rules, memory and reminders still work."
+      say "Cloud not set up (required). Local rules, memory, reminders and the queue still work offline."
       return 0
     fi
     if ! [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]]; then
@@ -224,9 +394,9 @@ ask_bot() {
   fi
   while true; do
     if [ -n "$current" ]; then
-      read -r -s -p "Telegram bot token (optional, hidden, Enter keeps current, type 'off' to clear): " token
+      read -r -s -p "Telegram bot token (required; hidden, Enter keeps current, type 'off' to clear): " token
     else
-      read -r -s -p "Telegram bot token (optional, hidden, press Enter to skip): " token
+      read -r -s -p "Telegram bot token (required; hidden, press Enter to stay offline): " token
     fi
     echo
     token=${token//[[:space:]]/}
@@ -262,6 +432,556 @@ valid_uuid() {
 dash_env_value() {
   [ -f "$DASH_ENV" ] || return 0
   sed -n "s/^$1=//p" "$DASH_ENV" | head -n 1
+}
+
+ask_backup() {
+  local current_token="${SUPABASE_TOKEN:-}" current_device="${JARVIS_DEVICE:-}"
+  local current_recovery="${JARVIS_RECOVERY:-}" current_mail="${JARVIS_MAIL_KEY:-}" input=""
+  SUPA_TOKEN="$current_token"
+  DEVICE_ID="$current_device"
+  RECOVERY="$current_recovery"
+  MAIL_KEY="$current_mail"
+  if [ "${XCORE_SETUP_SUPABASE_TOKEN+x}" = "x" ]; then SUPA_TOKEN="${XCORE_SETUP_SUPABASE_TOKEN:-}"; fi
+  if [ "${XCORE_SETUP_DEVICE_ID+x}" = "x" ]; then DEVICE_ID="${XCORE_SETUP_DEVICE_ID:-}"; fi
+  if [ "${XCORE_SETUP_RECOVERY+x}" = "x" ]; then RECOVERY="${XCORE_SETUP_RECOVERY:-}"; fi
+  if [ "${XCORE_SETUP_MAIL_KEY+x}" = "x" ]; then MAIL_KEY="${XCORE_SETUP_MAIL_KEY:-}"; fi
+  if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+    say "Supabase backup and sync need the dashboard Supabase settings (required)."
+    say "Encrypted relay also needs Supabase (required)."
+    add_missing "supabase backup and sync"
+    add_missing "encrypted relay"
+    return 0
+  fi
+  if [ -t 0 ]; then
+    if [ -z "$SUPA_TOKEN" ]; then
+      read -r -s -p "Supabase user access token for backup sync (required; hidden; Enter stays offline): " input || true
+      echo
+      input=${input//[[:space:]]/}
+      [ -n "$input" ] && SUPA_TOKEN="$input"
+    fi
+    if [ -z "$DEVICE_ID" ]; then
+      read -r -p "Backup device UUID (required; Enter generates one): " input || true
+      input=${input//[[:space:]]/}
+      if [ -n "$input" ]; then DEVICE_ID="$input"; else DEVICE_ID=$(random_uuid); say "Generated backup device UUID."; fi
+    fi
+    if [ -z "$RECOVERY" ]; then
+      read -r -s -p "Backup recovery passphrase (required; hidden; Enter generates one): " input || true
+      echo
+      input=${input//[[:space:]]/}
+      if [ -n "$input" ]; then
+        RECOVERY="$input"
+      else
+        RECOVERY=$(random_b64url)
+        say "Generated backup recovery key. It is saved in $ENV_FILE (mode 600). Copy it offline."
+      fi
+    fi
+  fi
+  [ -n "$DEVICE_ID" ] || DEVICE_ID=$(random_uuid)
+  [ -n "$MAIL_KEY" ] || MAIL_KEY=$(random_b64url)
+  if [ -n "$DEVICE_ID" ] && ! valid_uuid "$DEVICE_ID"; then
+    say "Backup device ID is not a UUID; backup sync is off."
+    DEVICE_ID=""
+  fi
+  if [ -z "$SUPA_TOKEN" ] || [ -z "$DEVICE_ID" ] || [ -z "$RECOVERY" ]; then
+    say "Supabase backup and sync not fully set up (required)."
+    add_missing "supabase backup and sync"
+  fi
+  if [ -z "$MAIL_KEY" ]; then
+    say "Encrypted relay not set up (required)."
+    add_missing "encrypted relay"
+  fi
+}
+
+ask_embedding() {
+  local current_model="${XCORE_EMBED_MODEL:-}" current_port="${XCORE_EMBED_PORT:-8081}"
+  local current_url="${XCORE_EMBED_URL:-}" input="" bin=""
+  EMBED_MODEL_NAME="${XCORE_EMBED_MODEL_NAME:-bge-small-en-v1.5}"
+  EMBED_MODEL=""
+  EMBED_PORT="$current_port"
+  EMBED_URL=""
+  if [ "${XCORE_SETUP_EMBED_MODEL+x}" = "x" ] || [ "${XCORE_SETUP_EMBED_URL+x}" = "x" ]; then
+    EMBED_MODEL="${XCORE_SETUP_EMBED_MODEL:-}"
+    EMBED_PORT="${XCORE_SETUP_EMBED_PORT:-$current_port}"
+    EMBED_URL="${XCORE_SETUP_EMBED_URL:-}"
+    if [ -n "$EMBED_MODEL" ] && [ -z "$EMBED_URL" ]; then
+      EMBED_URL="http://127.0.0.1:$EMBED_PORT/v1/embeddings"
+    fi
+    if [ -n "$EMBED_MODEL" ] && [ ! -f "$EMBED_MODEL" ]; then
+      say "Embedding model file not found: $EMBED_MODEL"
+      EMBED_MODEL=""
+      EMBED_URL=""
+    fi
+    if [ -n "$EMBED_MODEL" ] && ! llama_server_bin >/dev/null 2>&1; then
+      say "llama-server was not found. Put llama-server on PATH or use a release package."
+      EMBED_MODEL=""
+      EMBED_URL=""
+    fi
+    return 0
+  fi
+  if [ -n "$current_model" ] && [ -f "$current_model" ] && llama_server_bin >/dev/null 2>&1; then
+    EMBED_MODEL="$current_model"
+    EMBED_PORT="$current_port"
+    EMBED_URL="http://127.0.0.1:$EMBED_PORT/v1/embeddings"
+    say "Embeddings: keeping saved model on port $EMBED_PORT."
+    return 0
+  fi
+  if [ ! -t 0 ]; then
+    if [ -n "$current_url" ]; then
+      EMBED_MODEL="$current_model"
+      EMBED_URL="$current_url"
+    fi
+    return 0
+  fi
+  if [ -n "$current_url" ]; then
+    EMBED_MODEL="$current_model"
+    EMBED_URL="$current_url"
+    say "Embeddings: keeping saved endpoint $EMBED_URL."
+    return 0
+  fi
+  if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 1 "http://127.0.0.1:$current_port/health" >/dev/null 2>&1; then
+    EMBED_MODEL=""
+    EMBED_PORT="$current_port"
+    EMBED_URL="http://127.0.0.1:$EMBED_PORT/v1/embeddings"
+    say "Embeddings: using the running local server on port $EMBED_PORT (required)."
+    return 0
+  fi
+  say "Embeddings (required): use a local llama.cpp embedding model such as bge-small-en-v1.5 Q8."
+  while true; do
+    read -r -p "Embedding GGUF path or loopback URL (required; Enter stays offline): " input || true
+    input=${input//[[:space:]]/}
+    if [ -z "$input" ]; then
+      say "Embeddings not set up (required). Local text search stays available."
+      return 0
+    fi
+    if [ "$input" = "off" ] || [ "$input" = "OFF" ] || [ "$input" = none ]; then
+      return 0
+    fi
+    if [[ "$input" =~ ^https?:// ]]; then
+      EMBED_MODEL=""
+      EMBED_URL="$input"
+      say "Embeddings endpoint saved."
+      return 0
+    fi
+    [ -f "$input" ] || { say "File not found: $input"; continue; }
+    EMBED_MODEL="$input"
+    while true; do
+      read -r -p "Embedding server port [$current_port]: " input || true
+      input=${input//[[:space:]]/}
+      input=${input:-$current_port}
+      if [[ "$input" =~ ^[0-9]+$ ]] && [ "$input" -ge 1024 ] && [ "$input" -le 65535 ] && [ "$input" != "${JARVIS_PORT:-8765}" ]; then
+        EMBED_PORT="$input"
+        break
+      fi
+      say "Use a free port from 1024 to 65535, different from the gateway port."
+    done
+    bin=$(llama_server_bin) || true
+    if [ -z "$bin" ]; then
+      say "llama-server was not found. Install it on PATH or use a release package. Embeddings are not on yet."
+      EMBED_MODEL=""
+      return 0
+    fi
+    EMBED_URL="http://127.0.0.1:$EMBED_PORT/v1/embeddings"
+    say "Embeddings: $EMBED_MODEL_NAME will start on port $EMBED_PORT."
+    return 0
+  done
+}
+
+ask_voice() {
+  local current_model="${WHISPER_MODEL:-}" current_input="${JARVIS_INPUT:-}" current_mic="${JARVIS_MIC:-}"
+  local current_key="${JARVIS_KEY:-}" current_button="${JARVIS_BUTTON:-}" current_reply="${JARVIS_VOICE_REPLY:-}"
+  local input="" missing_bins="" b=""
+  VOICE_MODEL="$current_model"
+  VOICE_INPUT="$current_input"
+  VOICE_MIC="$current_mic"
+  VOICE_KEY="$current_key"
+  VOICE_BUTTON="$current_button"
+  VOICE_REPLY="$current_reply"
+  if [ "${XCORE_SETUP_WHISPER_MODEL+x}" = "x" ]; then VOICE_MODEL="${XCORE_SETUP_WHISPER_MODEL:-}"; fi
+  if [ "${XCORE_SETUP_VOICE_REPLY+x}" = "x" ]; then VOICE_REPLY="${XCORE_SETUP_VOICE_REPLY:-}"; fi
+  if [ "${XCORE_SETUP_JARVIS_INPUT+x}" = "x" ]; then VOICE_INPUT="${XCORE_SETUP_JARVIS_INPUT:-}"; fi
+  if [ "${XCORE_SETUP_JARVIS_MIC+x}" = "x" ]; then VOICE_MIC="${XCORE_SETUP_JARVIS_MIC:-}"; fi
+  if [ "${XCORE_SETUP_JARVIS_KEY+x}" = "x" ]; then VOICE_KEY="${XCORE_SETUP_JARVIS_KEY:-}"; fi
+  if [ "${XCORE_SETUP_JARVIS_BUTTON+x}" = "x" ]; then VOICE_BUTTON="${XCORE_SETUP_JARVIS_BUTTON:-}"; fi
+  if [ -n "$VOICE_MODEL" ] && [ ! -f "$VOICE_MODEL" ]; then
+    say "Whisper model file not found: $VOICE_MODEL"
+    VOICE_MODEL=""
+  fi
+  if [ -t 0 ] && [ "${XCORE_SETUP_WHISPER_MODEL+x}" != "x" ]; then
+    if [ -n "$VOICE_MODEL" ]; then
+      read -r -p "Whisper model path (required for voice; Enter keeps saved): " input || true
+    else
+      read -r -p "Whisper model path (required for voice; Enter stays offline): " input || true
+    fi
+    input=${input//[[:space:]]/}
+    if [ -n "$input" ] && [ "$input" != "off" ] && [ "$input" != "OFF" ] && [ "$input" != none ]; then
+      if [ -f "$input" ]; then VOICE_MODEL="$input"; else say "File not found: $input"; fi
+    elif [ "$input" = "off" ] || [ "$input" = "OFF" ] || [ "$input" = none ]; then
+      VOICE_MODEL=""
+    fi
+  fi
+  for b in whisper-cli ffmpeg espeak-ng; do
+    command -v "$b" >/dev/null 2>&1 || missing_bins="$missing_bins $b"
+  done
+  if [ -n "$VOICE_MODEL" ]; then
+    [ -n "$VOICE_REPLY" ] || VOICE_REPLY="1"
+    if [ -t 0 ] && [ "${XCORE_SETUP_JARVIS_INPUT+x}" != "x" ] && [ -z "$VOICE_INPUT" ]; then
+      read -r -p "Button input device (e.g. /dev/input/eventN; Enter skips physical button): " input || true
+      input=${input//[[:space:]]/}
+      [ -n "$input" ] && VOICE_INPUT="$input"
+    fi
+    if [ -t 0 ] && [ "${XCORE_SETUP_JARVIS_MIC+x}" != "x" ] && [ -z "$VOICE_MIC" ] && [ -n "$VOICE_INPUT" ]; then
+      read -r -p "Microphone command (termux or tinycap): " input || true
+      input=${input//[[:space:]]/}
+      case "$input" in termux | tinycap) VOICE_MIC="$input" ;; esac
+    fi
+  fi
+  if [ -n "$VOICE_MIC" ] && [ "$VOICE_MIC" != termux ] && [ "$VOICE_MIC" != tinycap ]; then
+    say "Ignoring JARVIS_MIC=$VOICE_MIC: use termux or tinycap."
+    VOICE_MIC=""
+  fi
+  if [ -n "$missing_bins" ]; then
+    say "Voice needs these tools on PATH:$missing_bins"
+  fi
+  if [ -z "$VOICE_MODEL" ] || [ -n "$missing_bins" ]; then
+    say "Voice not fully set up (required)."
+    add_missing "voice"
+  else
+    say "Voice: Whisper model and tools are set."
+  fi
+}
+
+ask_mcp() {
+  local current="$DATA_DIR/mcp.json" input="" src=""
+  MCP_CONFIG=""
+  if [ "${XCORE_SETUP_MCP_CONFIG+x}" = "x" ]; then
+    src="${XCORE_SETUP_MCP_CONFIG:-}"
+    if [ -n "$src" ] && [ "$src" != off ] && [ "$src" != OFF ] && [ "$src" != none ]; then
+      if [ -f "$src" ]; then
+        cp -- "$src" "$current" && chmod 600 "$current" && MCP_CONFIG="$src"
+      else
+        say "MCP config file not found: $src"
+      fi
+    elif [ -z "$src" ]; then
+      rm -f "$current"
+    fi
+  elif [ ! -t 0 ]; then
+    [ -f "$current" ] && MCP_CONFIG="$current"
+  else
+    if [ -f "$current" ]; then
+      say "MCP tools: keeping $current. Press Enter to keep it."
+    else
+      say "MCP tools (required): give a private mcp.json with owner-approved servers."
+    fi
+    read -r -p "Path to mcp.json (required; Enter keeps existing or stays offline): " input || true
+    input=${input//[[:space:]]/}
+    if [ -n "$input" ] && [ "$input" != off ] && [ "$input" != OFF ] && [ "$input" != none ]; then
+      if [ "$input" = "$current" ]; then
+        MCP_CONFIG="$input"
+      elif [ -f "$input" ]; then
+        cp -- "$input" "$current" && chmod 600 "$current" && MCP_CONFIG="$input"
+        say "MCP config installed: $current"
+      else
+        say "File not found: $input"
+      fi
+    elif [ "$input" = "off" ] || [ "$input" = "OFF" ] || [ "$input" = none ]; then
+      rm -f "$current"
+    fi
+  fi
+  if [ -f "$current" ] && mcp_usable "$current"; then
+    [ -n "$MCP_CONFIG" ] || MCP_CONFIG="$current"
+    say "MCP config saved. Setup checks the servers after start."
+  else
+    if [ -f "$current" ]; then
+      say "MCP config has no usable enabled servers (required). Need an https URL with probe or an absolute executable command, plus an approved tool in $current."
+    else
+      say "MCP tools not set up (required)."
+    fi
+    add_missing "mcp tools"
+  fi
+}
+
+ask_google() {
+  local id="${GOOGLE_CLIENT_ID:-}" secret="${GOOGLE_CLIENT_SECRET:-}" input=""
+  if [ "${XCORE_SETUP_GOOGLE_CLIENT_ID+x}" = "x" ]; then id="${XCORE_SETUP_GOOGLE_CLIENT_ID:-}"; fi
+  if [ "${XCORE_SETUP_GOOGLE_CLIENT_SECRET+x}" = "x" ]; then secret="${XCORE_SETUP_GOOGLE_CLIENT_SECRET:-}"; fi
+  case "$id" in off | OFF | none) id="" ;; esac
+  if [ -t 0 ] && [ "${XCORE_SETUP_GOOGLE_CLIENT_ID+x}" != "x" ]; then
+    if [ -n "$id" ]; then
+      read -r -p "Google OAuth client ID (required; Enter keeps saved, type 'off' to clear): " input || true
+    else
+      read -r -p "Google OAuth client ID (required; Enter stays offline): " input || true
+    fi
+    input=${input//[[:space:]]/}
+    if [ -n "$input" ]; then
+      case "$input" in
+        off | OFF | none) id=""; secret="" ;;
+        *) id="$input" ;;
+      esac
+    fi
+    if [ -n "$id" ] && [ "${XCORE_SETUP_GOOGLE_CLIENT_SECRET+x}" != "x" ]; then
+      read -r -s -p "Google OAuth client secret (hidden, optional; Enter keeps current): " input || true
+      echo
+      input=${input//[[:space:]]/}
+      [ -n "$input" ] && secret="$input"
+    fi
+  fi
+  if [ -n "$id" ] && ! [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    say "Google client ID has unexpected characters."
+    id=""
+  fi
+  if [ -n "$secret" ] && ! [[ "$secret" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    say "Google client secret has unexpected characters."
+    secret=""
+  fi
+  GOOGLE_ID="$id"
+  GOOGLE_SECRET="$secret"
+  if [ -z "$GOOGLE_ID" ]; then
+    say "Google accounts not set up (required)."
+    add_missing "google oauth"
+  fi
+}
+
+ask_lan() {
+  local current="${JARVIS_LAN:-}" input=""
+  LAN_ADDR=""
+  if [ "${XCORE_SETUP_LAN+x}" = "x" ]; then
+    input="${XCORE_SETUP_LAN:-}"
+    case "$input" in off | OFF | none) input="" ;; esac
+    if [ -n "$input" ]; then
+      if valid_private_ipv4 "$input"; then LAN_ADDR="$input"; else say "Ignoring LAN address $input: use a private IPv4 address."; fi
+    fi
+  elif [ ! -t 0 ]; then
+    if [ -n "$current" ] && valid_private_ipv4 "$current"; then LAN_ADDR="$current"; fi
+  else
+    if [ -n "$current" ] && valid_private_ipv4 "$current"; then
+      say "LAN HTTP: keeping $current (required; use only on an encrypted network)."
+    else
+      say "LAN HTTP (required; use only on an encrypted network; HTTP is cleartext)."
+    fi
+    read -r -p "Private LAN IPv4 address (required; Enter stays offline, type 'off' to clear): " input || true
+    input=${input//[[:space:]]/}
+    if [ -z "$input" ]; then
+      [ -n "$current" ] && valid_private_ipv4 "$current" && LAN_ADDR="$current"
+    elif [ "$input" = "off" ] || [ "$input" = "OFF" ] || [ "$input" = none ]; then
+      LAN_ADDR=""
+    elif valid_private_ipv4 "$input"; then
+      LAN_ADDR="$input"
+    else
+      say "Use a private IPv4 address: 10.x.x.x, 172.16-31.x.x or 192.168.x.x."
+      [ -n "$current" ] && valid_private_ipv4 "$current" && LAN_ADDR="$current"
+    fi
+  fi
+  if [ -z "$LAN_ADDR" ]; then
+    say "LAN HTTP not set up (required)."
+    add_missing "lan http"
+  else
+    say "LAN HTTP: $LAN_ADDR (cleartext; use only on an encrypted network)."
+  fi
+}
+
+check_laptop_tools() {
+  local missing="" t=""
+  for t in python3 git npm; do
+    command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+  done
+  if [ -n "$missing" ]; then
+    say "Laptop tools need these tools on PATH:$missing"
+    add_missing "laptop tools"
+  else
+    say "Laptop tools: on (ingestion, training, web viewer)."
+  fi
+}
+
+check_second_a10() {
+  local out="" names=""
+  out=$(cd "$DATA_DIR" && "$JARVIS" nodes 2>/dev/null) || out=""
+  if nodes_present "$out"; then
+    if command -v python3 >/dev/null 2>&1; then
+      names=$(printf '%s' "$out" | python3 -c 'import json, sys; d = json.load(sys.stdin); print(", ".join(str(x) for x in d.get("items", []) if isinstance(x, str) and x.strip()))' 2>/dev/null || true)
+    fi
+    if [ -n "$names" ]; then
+      say "Second A10 compute node: paired ($names). This build does not route chat work to it yet."
+    else
+      say "Second A10 compute node: paired. This build does not route chat work to it yet."
+    fi
+  else
+    say "Second A10 compute node not set up (required). This build has pairing only and is not wired into chat yet."
+    add_missing "second A10 compute node"
+  fi
+}
+
+verify_mcp_after_start() {
+  local file="$DATA_DIR/mcp.json" names_out="" name out="" failed="" ok=0
+  local names=()
+  if [ ! -f "$file" ]; then
+    say "MCP tools not set up (required)."
+    add_missing "mcp tools"
+    return 0
+  fi
+  if ! names_out=$(mcp_usable_servers "$file"); then
+    say "MCP config has no usable enabled servers (required). Check $file."
+    add_missing "mcp tools"
+    return 0
+  fi
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    names+=("$name")
+  done <<< "$names_out"
+  for name in "${names[@]}"; do
+    if out=$(cd "$DATA_DIR" && "$JARVIS" mcp list "$name" 2>/dev/null) && [ -n "$out" ] &&
+      printf '%s' "$out" | grep -q '"tools"' && ! printf '%s' "$out" | grep -q '"error"'; then
+      ok=$((ok + 1))
+    else
+      failed="$failed $name"
+    fi
+  done
+  if [ "$ok" -gt 0 ] && [ -z "$failed" ]; then
+    say "MCP tools: on ($ok server(s) answered)."
+  else
+    if [ -n "$failed" ]; then
+      say "MCP server(s) did not answer:$failed (required). Check $file and server credentials."
+    else
+      say "MCP tools did not answer (required). Check $file and server credentials."
+    fi
+    add_missing "mcp tools"
+  fi
+}
+
+start_embedder() {
+  load_env
+  [ -n "${XCORE_EMBED_MODEL:-}" ] || return 0
+  [ -f "$XCORE_EMBED_MODEL" ] || { say "Embedding model missing: $XCORE_EMBED_MODEL"; return 1; }
+  local port="${XCORE_EMBED_PORT:-8081}" pidfile="$DATA_DIR/embedder.pid" bin="" i=""
+  if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 1 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
+    return 0
+  fi
+  bin=$(llama_server_bin) || { say "llama-server not found; embedding server is not running."; return 1; }
+  touch "$DATA_DIR/embedder.log"
+  chmod 600 "$DATA_DIR/embedder.log"
+  (
+    cd "$DATA_DIR" || exit 1
+    nohup "$bin" --host 127.0.0.1 --port "$port" --embedding -m "$XCORE_EMBED_MODEL" >>"$DATA_DIR/embedder.log" 2>&1 </dev/null &
+    echo $! >"$pidfile"
+  )
+  for i in $(seq 1 100); do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsS --max-time 1 "http://127.0.0.1:$port/health" >/dev/null 2>&1 && return 0
+    elif kill -0 "$(cat "$pidfile" 2>/dev/null || true)" 2>/dev/null; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  say "Embedding server did not become ready. See $DATA_DIR/embedder.log"
+  return 1
+}
+
+embedder_healthy() {
+  [ -n "${EMBED_MODEL:-}${XCORE_EMBED_MODEL:-}" ] || return 0
+  local port="${EMBED_PORT:-${XCORE_EMBED_PORT:-8081}}"
+  command -v curl >/dev/null 2>&1 || return 1
+  curl -fsS --max-time 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1
+}
+
+stop_embedder() {
+  if [ -f "$DATA_DIR/embedder.pid" ]; then
+    local pid i
+    pid=$(cat "$DATA_DIR/embedder.pid" 2>/dev/null || true)
+    if [[ "$pid" =~ ^[1-9][0-9]+$ ]]; then
+      kill "$pid" 2>/dev/null || true
+      for i in $(seq 1 50); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+      done
+    fi
+    rm -f "$DATA_DIR/embedder.pid"
+  fi
+}
+
+configure_after_start() {
+  local out=""
+  if [ -n "${GROQ_KEY:-}" ]; then
+    if (cd "$DATA_DIR" && "$JARVIS" cloud on >/dev/null 2>&1); then
+      say "Cloud: on with Groq (policy always). Settings: $ENV_FILE (mode 600)."
+      say "Open questions go to Groq. Vault values never leave this machine."
+    else
+      say "Cloud: key saved, but the cloud switch did not turn on (required)."
+      add_missing "cloud"
+    fi
+  fi
+  if out=$(cd "$DATA_DIR" && "$JARVIS" brief resume 2>&1); then
+    say "Morning brief: on."
+  else
+    say "Morning brief could not be enabled (required)."
+    add_missing "morning brief"
+  fi
+  local embed_ok=0
+  if [ -n "${EMBED_MODEL:-}" ] && ! embedder_healthy; then
+    start_embedder >/dev/null 2>&1 || true
+  fi
+  if [ -n "${EMBED_URL:-}" ] && embedder_healthy; then
+    if out=$(cd "$DATA_DIR" && "$JARVIS" embedding set local "$EMBED_MODEL_NAME" "$EMBED_URL" 2>&1); then
+      embed_ok=1
+    fi
+  fi
+  if [ "$embed_ok" = "1" ]; then
+    if ! (cd "$DATA_DIR" && "$JARVIS" indexing list 2>/dev/null) | grep -q '"active":true'; then
+      stop_gateway >/dev/null 2>&1 || true
+      start_gateway >/dev/null 2>&1 || true
+    fi
+    if [ -n "${EMBED_MODEL:-}" ] && ! embedder_healthy; then
+      start_embedder >/dev/null 2>&1 || true
+    fi
+    if [ -n "${EMBED_MODEL:-}" ] && ! embedder_healthy; then
+      say "Embedding server is not running (required). See $DATA_DIR/embedder.log"
+      add_missing "embeddings"
+    else
+      (cd "$DATA_DIR" && "$JARVIS" indexing step >/dev/null 2>&1) || true
+      if (cd "$DATA_DIR" && "$JARVIS" embedding 2>/dev/null) | grep -q '"enabled":true'; then
+        say "Embeddings: on with $EMBED_MODEL_NAME at $EMBED_URL."
+      else
+        say "Embeddings could not be enabled (required)."
+        add_missing "embeddings"
+      fi
+    fi
+  else
+    if (cd "$DATA_DIR" && "$JARVIS" embedding 2>/dev/null) | grep -q '"enabled":true' && embedder_healthy; then
+      say "Embeddings: on (saved configuration)."
+    elif [ -n "${EMBED_URL:-}" ]; then
+      say "Embedding server is not running (required). See $DATA_DIR/embedder.log"
+      add_missing "embeddings"
+    else
+      say "Embeddings not set up (required)."
+      add_missing "embeddings"
+    fi
+  fi
+  if [ -n "${GOOGLE_ID:-}" ]; then
+    out=$(cd "$DATA_DIR" && "$JARVIS" google accounts 2>/dev/null) || out=""
+    if google_connected "$out"; then
+      say "Google accounts: connected."
+    else
+      say "Google OAuth client saved, but no active Google account with refresh access is connected (required)."
+      add_missing "google oauth"
+    fi
+  fi
+  verify_mcp_after_start
+  check_second_a10
+}
+
+finish_setup_summary() {
+  say ""
+  say "Required service status:"
+  if [ "${#REQUIRED_MISSING[@]}" -gt 0 ]; then
+    say "  Not set up yet: ${REQUIRED_MISSING[*]}"
+    say "  X will run offline for now. Rules, memory, reminders and the queue work offline."
+    say "  Add the missing services later with: $LAUNCHER setup"
+    if [ -t 0 ]; then
+      local answer=""
+      read -r -p "Press Enter to continue in offline mode, or Ctrl+C to stop and set up required services: " answer || true
+    fi
+  else
+    say "  All required services are set up."
+  fi
+  say "Optional: local chat model (not needed); Linux coding worker (can be set up later)."
 }
 
 ask_supabase() {
@@ -308,10 +1028,10 @@ ask_supabase() {
   if [ -n "$url" ]; then
     say "Dashboard: Supabase is already set. Press Enter to keep it."
   else
-    say "Dashboard (optional): needs a Supabase project with one owner Auth user."
+    say "Dashboard (required): needs a Supabase project with one owner Auth user."
   fi
   while true; do
-    read -r -p "Supabase project URL (Enter skips, type 'off' to clear): " input
+    read -r -p "Supabase project URL (required; Enter stays offline, type 'off' to clear): " input
     input=${input//[[:space:]]/}
     if [ -z "$input" ]; then
       if [ -n "$url" ]; then
@@ -322,7 +1042,7 @@ ask_supabase() {
         SUPABASE_URL=""
         SUPABASE_ANON_KEY=""
         OWNER_ID=""
-        say "Dashboard is off. Add it later with: xcore setup"
+        say "Dashboard not set up (required). Add it later with: xcore setup"
       fi
       return 0
     fi
@@ -394,7 +1114,7 @@ ask_supabase() {
 write_env() {
   local tmp="$DATA_DIR/.env.sh.tmp" extras=""
   if [ -f "$ENV_FILE" ]; then
-    extras=$(grep -vE '^export (JARVIS_CLOUD_(PROFILE|KEY|MODEL|POLICY|PROBE_A|PROBE_B|TIMEOUT_MS|TOKENS|MICROS|CALL_MICROS)|JARVIS_BOT_TOKEN|JARVIS_PORT|JARVIS_DASHBOARD_PORT)=' "$ENV_FILE" 2>/dev/null |
+    extras=$(grep -vE '^export (JARVIS_CLOUD_(PROFILE|KEY|MODEL|POLICY|PROBE_A|PROBE_B|TIMEOUT_MS|TOKENS|MICROS|CALL_MICROS)|JARVIS_BOT_TOKEN|JARVIS_PORT|JARVIS_DASHBOARD_PORT|JARVIS_LAN|XCORE_EMBED_MODEL|XCORE_EMBED_PORT|XCORE_EMBED_URL|XCORE_EMBED_MODEL_NAME|WHISPER_MODEL|JARVIS_VOICE_REPLY|JARVIS_INPUT|JARVIS_MIC|JARVIS_KEY|JARVIS_BUTTON|JARVIS_PIPER|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|SUPABASE_URL|SUPABASE_ANON_KEY|SUPABASE_TOKEN|JARVIS_DEVICE|JARVIS_RECOVERY|JARVIS_MAIL_KEY)=' "$ENV_FILE" 2>/dev/null |
       grep -v -e '^# Project-X local settings' -e '^# Edit limits below' || true)
   fi
   {
@@ -416,6 +1136,61 @@ write_env() {
     fi
     if [ -n "$BOT_TOKEN" ]; then
       printf 'export JARVIS_BOT_TOKEN=%q\n' "$BOT_TOKEN"
+    fi
+    if [ -n "$LAN_ADDR" ]; then
+      printf 'export JARVIS_LAN=%q\n' "$LAN_ADDR"
+    fi
+    if [ -n "$EMBED_PORT" ]; then
+      printf 'export XCORE_EMBED_PORT=%s\n' "$EMBED_PORT"
+    fi
+    if [ -n "$EMBED_URL" ]; then
+      printf 'export XCORE_EMBED_URL=%q\n' "$EMBED_URL"
+    fi
+    if [ -n "$EMBED_MODEL" ]; then
+      printf 'export XCORE_EMBED_MODEL=%q\n' "$EMBED_MODEL"
+    fi
+    if [ -n "$EMBED_MODEL_NAME" ]; then
+      printf 'export XCORE_EMBED_MODEL_NAME=%q\n' "$EMBED_MODEL_NAME"
+    fi
+    if [ -n "$VOICE_MODEL" ]; then
+      printf 'export WHISPER_MODEL=%q\n' "$VOICE_MODEL"
+    fi
+    if [ -n "$VOICE_REPLY" ]; then
+      printf 'export JARVIS_VOICE_REPLY=%q\n' "$VOICE_REPLY"
+    fi
+    if [ -n "$VOICE_INPUT" ]; then
+      printf 'export JARVIS_INPUT=%q\n' "$VOICE_INPUT"
+    fi
+    if [ -n "$VOICE_MIC" ]; then
+      printf 'export JARVIS_MIC=%q\n' "$VOICE_MIC"
+    fi
+    if [ -n "$VOICE_KEY" ]; then
+      printf 'export JARVIS_KEY=%q\n' "$VOICE_KEY"
+    fi
+    if [ -n "$VOICE_BUTTON" ]; then
+      printf 'export JARVIS_BUTTON=%q\n' "$VOICE_BUTTON"
+    fi
+    if [ -n "$GOOGLE_ID" ]; then
+      printf 'export GOOGLE_CLIENT_ID=%q\n' "$GOOGLE_ID"
+    fi
+    if [ -n "$GOOGLE_SECRET" ]; then
+      printf 'export GOOGLE_CLIENT_SECRET=%q\n' "$GOOGLE_SECRET"
+    fi
+    if [ -n "$SUPABASE_URL" ]; then
+      printf 'export SUPABASE_URL=%q\n' "$SUPABASE_URL"
+      printf 'export SUPABASE_ANON_KEY=%q\n' "$SUPABASE_ANON_KEY"
+    fi
+    if [ -n "$SUPA_TOKEN" ]; then
+      printf 'export SUPABASE_TOKEN=%q\n' "$SUPA_TOKEN"
+    fi
+    if [ -n "$DEVICE_ID" ]; then
+      printf 'export JARVIS_DEVICE=%q\n' "$DEVICE_ID"
+    fi
+    if [ -n "$RECOVERY" ]; then
+      printf 'export JARVIS_RECOVERY=%q\n' "$RECOVERY"
+    fi
+    if [ -n "$MAIL_KEY" ]; then
+      printf 'export JARVIS_MAIL_KEY=%q\n' "$MAIL_KEY"
     fi
     if [ -n "${JARVIS_PORT:-}" ]; then
       printf 'export JARVIS_PORT=%s\n' "$JARVIS_PORT"
@@ -445,7 +1220,11 @@ load_env() {
     unset JARVIS_CLOUD_PROFILE JARVIS_CLOUD_KEY JARVIS_CLOUD_MODEL JARVIS_CLOUD_POLICY \
       JARVIS_CLOUD_PROBE_A JARVIS_CLOUD_PROBE_B JARVIS_CLOUD_TIMEOUT_MS \
       JARVIS_CLOUD_TOKENS JARVIS_CLOUD_MICROS JARVIS_CLOUD_CALL_MICROS \
-      JARVIS_DASHBOARD_PORT
+      JARVIS_DASHBOARD_PORT JARVIS_LAN XCORE_EMBED_MODEL XCORE_EMBED_PORT \
+      XCORE_EMBED_URL XCORE_EMBED_MODEL_NAME WHISPER_MODEL JARVIS_VOICE_REPLY \
+      JARVIS_INPUT JARVIS_MIC JARVIS_KEY JARVIS_BUTTON JARVIS_PIPER \
+      GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET SUPABASE_URL SUPABASE_ANON_KEY \
+      SUPABASE_TOKEN JARVIS_DEVICE JARVIS_RECOVERY JARVIS_MAIL_KEY
     set -a
     # shellcheck disable=SC1090
     . "$ENV_FILE"
@@ -524,6 +1303,7 @@ start_gateway() {
   fi
   [ -x "$JARVIS" ] || build_jarvis
   load_env
+  start_embedder || true
   local requested="${JARVIS_PORT:-8765}" port
   port=$(choose_port "$requested" 8765)
   if [ "$port" != "$requested" ]; then
@@ -585,6 +1365,7 @@ stop_gateway() {
   else
     say "X was not running."
   fi
+  stop_embedder
 }
 
 add_path_to_rc() {
@@ -653,7 +1434,7 @@ ask_gateway_public_url() {
     if [ -n "$current" ]; then
       read -r -p "Public HTTPS gateway URL for the Vercel dashboard (Enter keeps current, 'off' clears): " input
     else
-      read -r -p "Public HTTPS gateway URL for the Vercel dashboard (Enter skips direct mode): " input
+      read -r -p "Public HTTPS gateway URL for the Vercel dashboard (required for direct mode; Enter uses relay mode): " input
     fi
     input=${input%/}
     if [ -z "$input" ]; then
@@ -789,12 +1570,36 @@ start_dashboard() {
 setup() {
   say "Project-X setup"
   say "X answers offline for rules, memory and reminders. Groq answers open questions when cloud is on."
-  say "Press Enter to skip any optional part. Change them later with: $LAUNCHER setup"
+  say "Required: cloud, embeddings, dashboard, Telegram, voice, MCP tools and morning brief,"
+  say "Google accounts, backup and sync, encrypted relay, LAN HTTP, laptop tools and the second A10."
+  say "Optional: local chat model (not needed) and Linux coding worker (can be set up later)."
+  say "Press Enter at a prompt to stay offline and add the service later with: $LAUNCHER setup"
   say ""
   load_env
+  mkdir -p "$DATA_DIR"
+  chmod 700 "$DATA_DIR"
+  REQUIRED_MISSING=()
   ask_key
+  if [ -z "$GROQ_KEY" ]; then
+    add_missing "cloud"
+  fi
   ask_bot
+  if [ -z "$BOT_TOKEN" ]; then
+    say "Telegram not set up (required)."
+    add_missing "telegram"
+  fi
   ask_supabase
+  if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ] || [ -z "$OWNER_ID" ]; then
+    say "Dashboard not set up (required)."
+    add_missing "dashboard"
+  fi
+  ask_backup
+  ask_embedding
+  ask_voice
+  ask_mcp
+  ask_google
+  ask_lan
+  check_laptop_tools
   GATEWAY_PUBLIC_URL=""
   if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ] && [ -n "$OWNER_ID" ]; then
     ask_gateway_public_url
@@ -807,16 +1612,18 @@ setup() {
   write_env
   install_launcher
   start_gateway || die "Could not start the gateway."
+  # start_gateway loads env.sh, which clears these managed names when empty.
+  SUPABASE_URL="${SUPABASE_URL:-}"
+  SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY:-}"
+  OWNER_ID="${OWNER_ID:-}"
   if is_running; then
     say "X is running in the background."
   else
     die "X did not answer after start."
   fi
-  if [ -n "$GROQ_KEY" ]; then
-    say "Cloud: on with Groq (policy always). Settings: $ENV_FILE (mode 600)."
-    say "Open questions go to Groq. Vault values never leave this machine."
-  else
-    say "Cloud: off. Settings: $ENV_FILE (mode 600)."
+  configure_after_start
+  if [ -z "$GROQ_KEY" ] && [ -n "${ENV_FILE:-}" ]; then
+    say "Cloud: not set up (required). Offline mode still works. Settings: $ENV_FILE (mode 600)."
   fi
   if [ -n "$BOT_TOKEN" ]; then
     say "Telegram: bot token saved. Pair your phone after setup with: xcore pair"
@@ -831,25 +1638,29 @@ setup() {
     if [ -n "$GATEWAY_PUBLIC_URL" ]; then
       say "  Direct mode URL: $GATEWAY_PUBLIC_URL"
     else
-      say "  No public HTTPS gateway URL yet: set JARVIS_GATEWAY_URL in Vercel to a tunnel URL."
+      say "  Relay mode is on; add a public HTTPS gateway URL for direct mode."
     fi
     say "  Copy the token value from $DATA_DIR/dashboard-token.json. Keep it server-side."
     say "  Guide: $REPO/docs/VERCEL_DASHBOARD.md"
     local do_start=0 start_it=""
-    if [ -t 0 ]; then
-      read -r -p "Build and start a local preview now? [y/N] " start_it || true
-      case "$start_it" in
-        y | Y | yes | YES) do_start=1 ;;
-      esac
-    elif [ "${XCORE_DASHBOARD_START:-}" = "1" ]; then
+    if [ "${XCORE_DASHBOARD_START:-}" = "1" ]; then
       do_start=1
+    elif [ "${XCORE_DASHBOARD_START:-}" = "0" ]; then
+      do_start=0
+    elif [ -t 0 ]; then
+      read -r -p "Build and start the local dashboard preview now? [Y/n] " start_it || true
+      case "$start_it" in
+        "" | y | Y | yes | YES) do_start=1 ;;
+      esac
     fi
     if [ "$do_start" = "1" ]; then
-      if start_dashboard; then
+      if ! command -v npm >/dev/null 2>&1; then
+        say "Dashboard preview needs Node.js 22+ and npm. Dashboard settings are saved (required)."
+      elif start_dashboard; then
         load_env
         say "Local dashboard preview is running at http://127.0.0.1:${JARVIS_DASHBOARD_PORT:-3000}"
       else
-        say "Dashboard did not start. Check $DASH_LOG, then run: xcore dashboard"
+        say "Dashboard preview did not start. Check $DASH_LOG, then run: xcore dashboard"
       fi
     else
       say "Start a local preview later with: xcore dashboard"
@@ -868,6 +1679,7 @@ setup() {
   else
     say "Self-test warning: unexpected reply: $reply"
   fi
+  finish_setup_summary
   say ""
   say "Next steps:"
   if [[ $LAUNCHER == */xcore-r1 ]]; then
@@ -875,7 +1687,7 @@ setup() {
     return 0
   fi
   say "  xcore            open chat"
-  say "  xcore setup      change Groq, Telegram or dashboard settings"
+  say "  xcore setup      change required services and settings"
   if [ -n "$dashboard_on" ]; then
     say "  xcore dashboard  start a local preview (use 'xcore dashboard stop' to stop)"
   fi
@@ -883,7 +1695,7 @@ setup() {
   say "  xcore diagnose   check dependencies and services"
   say "  xcore backup     write a private local archive"
   say "  xcore restore FILE  restore a saved local archive"
-  say "  MCP tools: see SETUP.md"
+  say "  xcore doctor     check configured services and missing requirements"
 }
 
 format_chat() {

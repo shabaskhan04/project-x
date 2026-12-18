@@ -2,6 +2,8 @@
 
 Status legend: Done (host) = implemented and covered by host tests. Partial = some parts done. Open = not started. Deferred = needs device/credentials/live service.
 
+> 2026-12-18 owner-confirmed setup classification: cloud, embeddings, dashboard, Telegram, voice, MCP tools and morning brief, Google accounts, Supabase backup and sync, encrypted relay, LAN access, laptop tools and the second A10 are **required** in the full setup. A local chat model is **optional and not needed**. The Linux coding worker is **optional and can be set up later**. The second A10 is still not wired into chat. See [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md).
+
 > 2026-12-15 final RC pass: earlier "Done (host)" rows below may describe older
 > code. The current requirement-to-evidence table, gaps and exact next commands
 > are in [IMPLEMENTATION_MATRIX.md](IMPLEMENTATION_MATRIX.md). The final pass

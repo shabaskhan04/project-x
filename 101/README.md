@@ -17,9 +17,21 @@ Start here:
 
 ## The short version
 
-Project-X is a private assistant. It runs on your own device. It keeps your facts, reminders, tasks and memory in SQLite. It can use a local model, a cloud provider, Telegram, voice and a web dashboard when you turn them on.
+Project-X is a private assistant. It runs on your own device. It keeps your facts, reminders, tasks and memory in SQLite. Local rules, memory and reminders work offline. The full setup requires a cloud provider, embeddings, the dashboard, Telegram, voice, MCP tools, Google accounts, Supabase backup and sync, encrypted relay, LAN access, the morning brief, laptop tools and a second A10. A local chat model and the Linux coding worker are optional. A local chat model is not needed.
 
 The main rule is simple: **your secrets stay on your device**. Vault values are copied by plain code. They never go into a model prompt, a cloud request, a log, a turn, a memory chunk or the dashboard.
+
+## Required and optional
+
+Required in the full setup: cloud provider, embeddings, dashboard, Telegram,
+voice, MCP tools and morning brief, Google accounts and OAuth, Supabase backup
+and sync, encrypted relay, LAN HTTP access, laptop tools, and the second A10
+compute node. The second A10 is required but not wired into chat yet; its
+pairing is host-tested only.
+
+Optional: the local chat model (R1/Qwen) is not needed. The Linux coding worker
+can be set up later. Setup prompts still let you press Enter to stay offline;
+add the service later with `xcore setup`.
 
 ## What changed in this pass
 
@@ -32,7 +44,8 @@ The main rule is simple: **your secrets stay on your device**. Vault values are 
 - Voice freeform speech uses the same pipeline and releases heavy resources early.
 - The dashboard has Conversations, Memory chunks, Queue, Voice status and Workers/Nodes views.
 - Standalone R1 registration uses a 700 MB memory estimate.
-- An enabled embedding backend auto-creates and activates its index on first start.
+- Embeddings are required in the full setup. An enabled embedding backend auto-creates and activates its index on first start.
+- Setup wording and docs now mark the confirmed required services. A local chat model is not needed and the Linux worker is optional.
 
 ## Honest status
 

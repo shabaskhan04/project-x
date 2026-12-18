@@ -100,7 +100,7 @@ bash xcore.sh
 
 When asked for a Groq API key:
 
-- For an **offline test**, press Enter.
+- For an **offline test**, press Enter. Cloud is required in the full setup; add it later with `xcore setup`.
 - For a **live cloud test**, paste a Groq key with hidden input. Do this only if you confirmed the key is free and has no paid overage.
 
 Expected: the script builds the gateway, writes `~/.local/share/project-x/env.sh` with mode 600, starts the gateway and installs the `xcore` command.
@@ -331,7 +331,7 @@ Expected: the task, memory and database remain. A task that was running during s
 - [ ] Data survived a restart.
 - [ ] Interrupted task shows `unknown` or was recovered.
 
-### 2.9 Test the morning brief (opt-in)
+### 2.9 Test the morning brief (required in full setup; current code starts paused)
 
 ```bash
 "$bin" brief
@@ -341,9 +341,9 @@ Expected: the task, memory and database remain. A task that was running during s
 "$bin" brief pause
 ```
 
-Expected: `brief` starts paused. After `resume`, `brief run` queues one brief. Without configured MCP read tools, it reports no lines or an empty result and does not fail with fake data. `brief pause` returns it to paused.
+Expected: the current code starts the brief paused. The morning brief is required in the full setup, so run `brief resume` during setup. After `resume`, `brief run` queues one brief. Without configured MCP read tools, it reports no lines or an empty result and does not fail with fake data. `brief pause` returns it to paused.
 
-- [ ] Brief is paused by default.
+- [ ] Brief starts paused until resumed during the required setup.
 - [ ] Resume, run and pause work.
 - [ ] No secrets appear in brief output.
 
@@ -800,7 +800,7 @@ Test:
 - Approve it and check the event read-back.
 - Repeat with denied approval: no event.
 - Drop the network after a write: task becomes `unknown`, no duplicate.
-- Configure read-only GitHub MCP if approved, check `jarvis mcp list github` and `jarvis brief` paused by default.
+- Configure read-only GitHub MCP if approved, check `jarvis mcp list github` and `jarvis brief` (required; current code starts paused, so resume it during setup).
 - Resume brief, run it, check deduplication, then pause.
 - Request the context packet with a saved fact and confirm no vault value appears.
 
@@ -808,7 +808,7 @@ Test:
 - [ ] Calendar task waits for approval and reads back.
 - [ ] Denied approval creates nothing.
 - [ ] Lost network gives `unknown` without duplicate.
-- [ ] Brief paused by default and deduplicated.
+- [ ] Brief resumed during setup and deduplicated.
 - [ ] Context packet has no vault value.
 
 ### 9.7 Upgrade, rollback and uninstall

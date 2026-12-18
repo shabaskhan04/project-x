@@ -1,6 +1,6 @@
 # Quick start: dashboard and daily use
 
-For a local assistant without a dashboard, start with the [standalone R1 installer](STANDALONE.md). The diagram below describes a separate hosted dashboard deployment. A standalone R1 device also runs its own model server.
+The [standalone R1 installer](STANDALONE.md) still runs offline without external services. The full Project-X setup requires the dashboard and the other required services listed in [Required and optional setup](../README.md#required-and-optional-setup). The diagram below describes the hosted dashboard deployment. A standalone R1 device also runs its own model server.
 
 This is the short path. For every option and check, see
 [SETUP.md](../SETUP.md), [A10_DEPLOYMENT.md](A10_DEPLOYMENT.md) and
@@ -18,8 +18,10 @@ Browser ──HTTPS──▶ Vercel dashboard (Next.js UI + API routes)
 
 - The **A10** runs only the gateway. It owns your data.
 - **Vercel** runs the dashboard. It uses no phone RAM.
-- **Supabase** handles sign-in and the optional encrypted relay.
+- **Supabase** handles sign-in and the encrypted relay (required in the full setup).
 - The gateway token stays on the Vercel server. It never goes to the browser.
+
+The dashboard is required in the full setup. The other required services are listed in [Required and optional setup](../README.md#required-and-optional-setup).
 
 ## 1. Set up the dashboard (one time)
 
@@ -80,7 +82,8 @@ page should show `Ready`. Open **Telemetry** to see battery, temperature, CPU,
 memory, storage and API use from the phone.
 
 If you prefer a local preview first, run `bash xcore.sh setup` on the laptop.
-It writes `dashboard/.env.local` and can start `http://127.0.0.1:3000`.
+It writes `dashboard/.env.local` and builds and starts the local preview at
+`http://127.0.0.1:3000` by default.
 
 ## 2. Daily flow
 
@@ -123,7 +126,7 @@ does not invent values.
 
 ## 3. Two A10s: primary and computing node
 
-**Status: not ready as a one-click computing node.**
+**Required in the full setup. Status: not ready as a one-click computing node.**
 
 What exists today:
 

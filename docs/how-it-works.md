@@ -1,6 +1,6 @@
 # How Jarvis-Core works
 
-The phone is the primary computer. A long-running program called the gateway accepts requests and checks what each caller may do. The brain applies rules to the request. SQLite holds the records, so a saved fact can be read even when the network and model services are unavailable.
+The phone is the primary computer. A long-running program called the gateway accepts requests and checks what each caller may do. Required in the full setup: cloud, embeddings, dashboard, Telegram, voice, MCP tools and morning brief, Google accounts, Supabase backup and sync, encrypted relay, LAN access, laptop tools and the second A10. Optional: a local chat model (not needed) and the Linux coding worker (can be set up later). The brain applies rules to the request. SQLite holds the records, so a saved fact can be read even when the network and model services are unavailable.
 
 ## What connects to what
 
@@ -135,7 +135,7 @@ flowchart LR
   Release --> Sensitive{Sensitive command?}
   Sensitive -->|Yes| Confirm[Ask local confirmation]
   Sensitive -->|No| Turn[Shared answer_turn]
-  Turn --> TTS[Optional speech reply]
+  Turn --> TTS[Speech reply]
 ```
 
 The heavy permit and governor are released before router, memory, cloud and TTS. Low-confidence speech asks for confirmation or text. Telegram voice needs device confirmation.
@@ -164,7 +164,7 @@ flowchart LR
   Caller -.->|Paired cluster transport| Peer[Node B model services]
 ```
 
-The standard gateway uses offline chat and embedding implementations. Starting the supervisor alone does not connect those models to chat. Node B is optional. Records, scheduling and Telegram stay on A. See [service supervision](stage-04.md) and [pairing](stage-11.md).
+The standard gateway uses offline chat and embedding implementations. Starting the supervisor alone does not connect those models to chat. Node B (the second A10) is required in the full setup, but the current build is not wired into chat yet. Records, scheduling and Telegram stay on A. See [service supervision](stage-04.md) and [pairing](stage-11.md).
 
 ## How recovery works
 

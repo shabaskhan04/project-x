@@ -2,7 +2,7 @@
 # Project-X no-root Linux installer.
 #
 # Works from a fresh source checkout or from an extracted Linux release
-# package. It never uses sudo. Optional services are configured later.
+# package. It never uses sudo. Required services are configured by setup or later.
 set -euo pipefail
 umask 077
 

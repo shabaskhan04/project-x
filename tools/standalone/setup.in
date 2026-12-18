@@ -39,7 +39,7 @@ mkdir "$root/.installing" || fail "Setup already active. If interrupted, remove 
 stage=$(mktemp -d "$root/versions/build.XXXXXXXX")
 trap 'rmdir "$root/.installing"' EXIT
 echo "Project-X R1 | $arch | private server at $root"
-echo 'Skip optional credentials for offline use. Groq enables cloud requests. Telegram enables bot polling.'
+echo 'Required services: Groq cloud, Telegram and the dashboard. Press Enter to stay offline and add them later with xcore-r1 setup.'
 line=$(awk '/^__PROJECT_X_ARCHIVE__$/ {print NR+1; exit}' "$0")
 [[ $line =~ ^[0-9]+$ ]] || fail 'Missing package.'
 tail -n +"$line" "$0" | base64 -d >"$stage/runtime.tgz"
@@ -77,7 +77,7 @@ port 'Local model port' "$default_model"; model_port=$REPLY
 [[ $model_port != "$JARVIS_PORT" ]] || fail 'Use different ports.'
 ask 'Inference threads (1-8)' "$default_threads"; [[ $REPLY =~ ^[1-8]$ ]] || fail 'Invalid thread count.'
 threads=$REPLY
-if yesno 'Prepare Node.js for the optional Supabase web dashboard?'; then
+if yesno 'Prepare Node.js for the required Supabase web dashboard?'; then
  if ! command -v npm >/dev/null || ! node -e 'process.exit(Number(process.versions.node.split(".")[0])<22?1:0)'; then
    if [[ $platform == android ]]; then deps nodejs-lts; else deps nodejs npm; fi
  fi

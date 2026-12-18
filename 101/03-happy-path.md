@@ -113,7 +113,7 @@ sequenceDiagram
   Voice->>Gateway: send transcript to shared turn pipeline
   Gateway->>Brain: handle transcript
   Brain-->>Gateway: reply
-  Gateway->>TTS: optional speech reply
+  Gateway->>TTS: speech reply
   TTS-->>Owner: speak reply
 ```
 

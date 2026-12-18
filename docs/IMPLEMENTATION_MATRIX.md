@@ -1,5 +1,26 @@
 # Requirement-to-implementation matrix (2026-12-15, final RC pass)
 
+## Setup requirement classification · 2026-12-18
+
+Owner-confirmed classification for the full setup:
+
+| Item | Classification |
+| --- | --- |
+| Cloud provider | Required. User sets it up. Offline rules, memory, reminders and queue still work without network. |
+| Embeddings | Required. |
+| Dashboard | Required. |
+| Telegram bot | Required. |
+| Voice | Required. |
+| MCP tools and morning brief | Required. |
+| Google accounts and OAuth | Required. |
+| Supabase backup and sync | Required. |
+| Encrypted relay mode | Required. |
+| LAN HTTP access | Required. Use only on an encrypted network. |
+| Laptop tools (ingestion, training, `web/` viewer) | Required. |
+| Second A10 compute node | Required target. Setup checks `jarvis nodes` and reports the node as paired only when one is listed; pairing is host-tested only and not wired into chat yet. |
+| Local chat model (R1/Qwen) | Optional. Not needed. |
+| Linux coding worker | Optional. Can be set up later. |
+
 ## Turn pipeline, memory and cloud queue pass · 2026-12-17
 
 | Area | Implementation | Files | Verification |

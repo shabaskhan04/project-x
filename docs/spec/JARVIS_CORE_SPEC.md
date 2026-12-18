@@ -1,6 +1,8 @@
 # JARVIS-CORE: Implementation Specification (v1.0)
 
-> Offline-first, on-demand, memory-centric personal assistant for a rooted 2 GB Samsung Galaxy A10 (LineageOS 18.1), with an optional identical second node, Telegram control, MCP, a Vercel dashboard and a Supabase backup.
+> Offline-first, on-demand, memory-centric personal assistant for a rooted 2 GB Samsung Galaxy A10 (LineageOS 18.1), with an identical second node, Telegram control, MCP, a Vercel dashboard and a Supabase backup.
+
+> **Owner setup classification (2026-12-18):** in the full setup, cloud, embeddings, dashboard, Telegram, voice, MCP tools and morning brief, Google accounts, Supabase backup and sync, encrypted relay, LAN access, laptop tools and the second A10 are required. Cloud setup is required but not needed for offline rules, memory and reminders. A local chat model is optional and not needed. The Linux coding worker is optional and can be set up later. See [README.md](../../README.md#required-and-optional-setup).
 > Written 13 Dec 2026 for an AI (or human) implementer who has **no access to the target phone during the build**. Everything is built and tested on a laptop, cross-compiled, and only then run on the A10.
 
 ---

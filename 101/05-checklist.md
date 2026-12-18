@@ -6,7 +6,7 @@ Use this list for setup and verification. Tick a box only after you see the resu
 
 - [ ] Clone the repository.
 - [ ] Run `bash scripts/setup-all.sh` or follow `docs/STANDALONE.md`.
-- [ ] Skip optional cloud, Telegram and dashboard settings for a first offline test.
+- [ ] Configure the required services: cloud, embeddings, dashboard, Telegram, voice, MCP and Google, Supabase backup and sync, encrypted relay, LAN access, morning brief, laptop tools and second A10. Local offline checks still work without them. Press Enter at a prompt to stay offline and add services later with `xcore setup`.
 - [ ] Run `xcore status` or `xcore-r1 status`.
 - [ ] Run `xcore chat "calculate 24 * 7"` and see `168`.
 - [ ] Run `xcore reminders add "tomorrow at 09:00" "Send the form"` and see it in `xcore reminders`.
@@ -20,7 +20,7 @@ Use this list for setup and verification. Tick a box only after you see the resu
 - [ ] Start a fresh database and ask `what is the name of that restaurant?` and see `I don't have that in memory.`
 - [ ] Capture two people and ask `when did I see her?` and see a clarification question.
 - [ ] Capture two restaurant places and ask about `that restaurant` and see a clarification question.
-- [ ] Open the dashboard Conversations view and see route, channel, role and memory badges.
+- [ ] Open the dashboard Conversations view (required) and see route, channel, role and memory badges.
 
 ## C. Cloud queue
 
@@ -53,7 +53,7 @@ Use this list for setup and verification. Tick a box only after you see the resu
 - [ ] Confirm turns, chunks, queue, logs, notifications and dashboard do not contain it.
 - [ ] Run `sh scripts/check.sh` and see `no leaks found`.
 
-## F. Embeddings
+## F. Embeddings (required)
 
 - [ ] Start a local embedding server with `llama-server --embedding`.
 - [ ] Set the embedding backend and model.
@@ -61,7 +61,7 @@ Use this list for setup and verification. Tick a box only after you see the resu
 - [ ] Add a memory chunk and confirm the background loop indexes it.
 - [ ] Stop the embedder and confirm lexical search still answers.
 
-## G. Dashboard
+## G. Dashboard (required)
 
 - [ ] Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `OWNER_ID`, `JARVIS_GATEWAY_URL` and `JARVIS_GATEWAY_TOKEN` on Vercel.
 - [ ] Sign in as owner.

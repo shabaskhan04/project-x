@@ -13,7 +13,7 @@
 
 # Project-X
 
-**X is a personal assistant that remembers facts, schedules reminders and runs tasks on your own device.** Start with a terminal and SQLite. Add a local language model, a Telegram bot or a web dashboard when you need one.
+**X is a personal assistant that remembers facts, schedules reminders and runs tasks on your own device.** Local rules, memory and reminders work offline. The full Project-X setup requires cloud, embeddings, the dashboard, Telegram, voice, MCP tools, Google accounts, Supabase backup and sync, encrypted relay, LAN access, the morning brief, laptop tools and a second A10. A local chat model and the Linux coding worker are optional.
 
 <img src="docs/assets/logo.svg" align="right" width="84" alt="Project-X emblem">
 
@@ -28,7 +28,7 @@ Try a calculation with the network disconnected. Then schedule a reminder, resta
 
 Download the [Linux x86-64 installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-linux.sh) or [Android ARM installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-android.sh) and [SHA256SUMS](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/SHA256SUMS). Follow the [verification, setup and troubleshooting guide](docs/STANDALONE.md) in Bash. Android support is experimental and requires Termux on Android 9 or later.
 
-The installer downloads R1 on first use or verifies an existing copy, starts the local gateway and checks inference. Open a new terminal and run `xcore-r1 status`, then `xcore-r1` to chat. Use `xcore-r1 stop` to shut down.
+The installer downloads R1 on first use or verifies an existing copy, starts the local gateway and checks inference. It can run offline without accounts. For the full setup, add the required services in [Required and optional setup](#required-and-optional-setup). Open a new terminal and run `xcore-r1 status`, then `xcore-r1` to chat. Use `xcore-r1 stop` to shut down.
 
 ## Build from source
 
@@ -40,7 +40,7 @@ cd project-x
 bash scripts/setup-all.sh
 ```
 
-Skip Groq, Telegram and Supabase to start offline. In a new terminal, try these in order.
+Setup asks for each required service below and turns it on where the script can. Press Enter at a prompt to stay offline and add the service later with `xcore setup`. In a new terminal, try these in order.
 
 ```bash
 xcore status
@@ -51,6 +51,28 @@ xcore reminders
 ```
 
 The calculation should return **168**. Look for **Send the form** in the reminder list. If startup fails, run `xcore diagnose`. The launcher is installed under `~/.local/bin`.
+
+## Required and optional setup
+
+These items are required in the full Project-X setup. `xcore setup` asks for each one and turns it on where the script can: it writes cloud, Telegram, Supabase, embedding, voice, Google, LAN and backup settings to the private `env.sh`, starts the local embedding server and activates the index, copies `mcp.json`, resumes the morning brief, and starts the dashboard preview by default. Press Enter at a prompt to stay offline for now and add the service later with `xcore setup`. At the end, setup lists any required services still missing and lets you continue in offline mode.
+
+| Item | Status | Notes |
+| --- | --- | --- |
+| Cloud provider | **Required** | Set up a provider such as Groq. Local rules, memory, reminders and the offline queue still work without network. |
+| Embeddings | **Required** | Configure the local or cloud embedding backend and create the index. Local text search remains the fallback. |
+| Dashboard | **Required** | Supabase project, two SQL migrations, owner user, Vercel deployment, HTTPS tunnel and gateway token. |
+| Telegram bot | **Required** | Owner-only bot token and pairing. |
+| Voice | **Required** | `whisper-cli`, `ffmpeg` with `libopus`, `espeak-ng`, a microphone/playback tool and `WHISPER_MODEL`. |
+| MCP tools and morning brief | **Required** | Owner-controlled `mcp.json`, approved tools and an enabled morning brief. |
+| Google accounts and OAuth | **Required** | Shared Google account for Calendar, Gmail, Drive and other app actions. |
+| Supabase backup and sync | **Required** | Encrypted snapshots and journal restore. |
+| Encrypted relay mode | **Required** | Dashboard mailbox mode when no HTTPS tunnel is set. |
+| LAN HTTP access | **Required** | Set `JARVIS_LAN` only on an encrypted network. HTTP is cleartext. |
+| Morning brief | **Required** | Required in the full setup. `xcore setup` resumes it after the gateway starts. The current code default is paused until resumed. |
+| Laptop tools | **Required** | Ingestion, training pipeline and the local `web/` encrypted search viewer. |
+| Second A10 compute node | **Required** | Required target. The current build has only host-tested pairing and is not wired into chat yet. |
+| Local chat model (R1/Qwen) | Optional | Not needed. A phone gateway without R1 uses cloud or the offline queue for general questions. |
+| Linux coding worker | Optional | Can be set up later. |
 
 ## How a request flows
 
@@ -95,7 +117,7 @@ flowchart TD
 | Review conversations and the queue | [101 guide](101/README.md) · [Dashboard](docs/VERCEL_DASHBOARD.md) | Durable turns from every channel, route badges, memory source, queue cancel and voice status. |
 | Keep a secret | [Vault](docs/SECURITY.md) | A separate local reveal path. Vault values stay out of model prompts, logs and tool calls. |
 | Schedule work | [Reminders and tasks](#task-lifecycle) | Persistent schedules, retries and a way to inspect pending approvals. |
-| Ask an open question | [Local R1](#run-r1-locally) or an [optional provider](docs/providers.md) | A response from a provider allowed by your routing policy. |
+| Ask an open question | [Local R1 (optional)](#run-r1-locally) or a [configured cloud provider (required)](docs/providers.md) | A response from a provider allowed by your routing policy. |
 | Control a phone | [Android actions](docs/stage-10.md) | Device checks, previews and confirmation for supported actions. |
 | Connect another service | [MCP tools](docs/stage-09.md) | Approved reads and a review step for writes. Tool output is treated as untrusted data. |
 | Use voice or a hardware button | [Voice pipeline](docs/stage-07.md) | Optional audio input and speech output on supported hardware. |
@@ -190,7 +212,7 @@ is not retried automatically.
 | Tasks | Durable task rows with events, restart recovery, bounded retry loop, pruning; CLI, HTTP and Telegram share one pipeline | Host-tested |
 | Gateway | Unix socket CLI, loopback HTTP API, owner-only Telegram bot, tokens and rate limits | Host-tested; Telegram live pairing open |
 | Android actions | Battery, network, storage, volume, brightness, settings, media keys, flashlight, screenshot, dry run plus confirmation | Host-tested with simulated probes; real ROM open |
-| Cloud | Off by default; OpenAI/Anthropic formats; five provider profiles; policy, probes, budget reservations, masking | Host-tested with fake servers; live provider open |
+| Cloud | Required in the full setup; current code off by default; OpenAI/Anthropic formats; five provider profiles; policy, probes, budget reservations, masking | Host-tested with fake servers; live provider open |
 | MCP | Gated MCP server over stdio and HTTP; client for stdio and HTTPS servers; approval for writes | Host-tested; live servers open |
 | Morning brief | Opt-in, paused by default; read-only MCP tools; seen-line dedupe; vault-safe output | Host-tested |
 | Context packet | `POST /v1/context/packet` gives a provider-scoped packet of approved facts and unconfirmed records; never vault values | Host-tested |
@@ -209,7 +231,7 @@ offline, app MCP, upgrade, rollback and the 24-hour soak. They are listed in
 
 ## Dashboard setup and daily flow
 
-Short guide: [docs/QUICK_START.md](docs/QUICK_START.md).
+Short guide: [docs/QUICK_START.md](docs/QUICK_START.md). The dashboard is required in the full setup.
 
 1. Create a Supabase project, run both SQL migrations, create the owner user
    and copy the project URL, public anon key and owner User UID.
@@ -240,9 +262,7 @@ bash scripts/setup-all.sh
 
 It checks and offers to install laptop packages, Rust targets and cargo tools,
 checks or downloads the Android NDK, builds the gateway, runs the interactive X
-setup and offers the automated checks. It asks before using sudo or downloading
-the NDK. Press Enter at the optional Groq, Telegram and Supabase prompts to skip
-them. Use `--yes`, `--run-checks` or `--no-checks` for non-interactive choices.
+setup and offers the automated checks. It asks before using sudo or downloading the NDK. The setup prompts cover each required service: Groq cloud, Telegram, Supabase/dashboard, backup and sync with relay, embeddings, voice, MCP, Google OAuth, LAN IPv4 and laptop tools. Setup turns these on where it can: it starts the local embedding server and activates the index, copies `mcp.json`, resumes the morning brief, and starts the dashboard preview by default. Press Enter to stay offline and add a service later with `xcore setup`; at the end, setup lists any required services still missing and lets you continue in offline mode. Use `--yes`, `--run-checks` or `--no-checks` for non-interactive choices.
 
 For a no-root install that only sets up X (tools and NDK must already exist),
 or from a Linux release package, run `scripts/install-linux.sh`:
@@ -254,19 +274,20 @@ bash scripts/install-linux.sh
 Or extract the Linux release package and run its `scripts/install-linux.sh`.
 The installer uses no sudo, checks architecture/RAM/disk, builds only for a
 source checkout (or verifies package checksums), saves private settings in
-`~/.local/share/project-x/env.sh`, starts the gateway and installs `xcore`. The
-setup asks for optional parts: a Groq API key, a Telegram bot token, and
-Supabase dashboard settings (project URL, public anon key, owner Auth UUID).
-Press Enter to skip any part. With Supabase values, setup writes
-`dashboard/.env.local`, asks for an optional public HTTPS gateway URL and
+`~/.local/share/project-x/env.sh`, starts the gateway and installs `xcore`. The setup asks for each required service: a Groq API key, a Telegram bot token, Supabase dashboard settings (project URL, public anon key, owner Auth UUID), backup and sync credentials with the encrypted relay, an embedding GGUF path or loopback URL, a Whisper model and voice settings, `mcp.json`, a Google OAuth client ID, a private LAN IPv4 address and laptop tool checks. It writes values to the private `env.sh`, starts the local embedding server and activates the index, copies `mcp.json`, resumes the morning brief, and builds and starts the dashboard preview by default. Setup verifies Google accounts, MCP server answers, the second A10 node list and the cloud switch before it reports them as ready. Press Enter at a prompt to stay offline and add a part later with `xcore setup`. At the end, setup lists any required services still missing and lets you continue in offline mode. The full
+setup also requires the second A10. Setup reports it paired only when
+`jarvis nodes` lists a node, and this build is not wired into chat yet. A local
+chat model and the Linux coding worker are optional. With
+Supabase values, setup writes
+`dashboard/.env.local`, asks for the public HTTPS gateway URL for direct mode and
 prints the variables to add in Vercel. Host the dashboard on Vercel; the phone
 serves only the gateway API. See [docs/VERCEL_DASHBOARD.md](docs/VERCEL_DASHBOARD.md).
 Open a new terminal and run `xcore` to chat. Type `/exit` to leave the chat.
 
 - `xcore start`, `xcore stop`, `xcore restart` control the background gateway.
-- `xcore configure` (alias `xcore setup`) changes cloud, Telegram or dashboard settings.
+- `xcore configure` (alias `xcore setup`) changes required services and settings.
 - `xcore dashboard` starts a local dashboard preview (builds if needed); `xcore dashboard stop` stops it.
-- `xcore diagnose` (alias `doctor`) checks optional services.
+- `xcore diagnose` (alias `doctor`) checks configured services.
 - `xcore backup [file]`, `xcore restore FILE`, `xcore update`, `xcore uninstall`.
 - `xcore status`, `xcore chat "..."` and other CLI commands also work.
 
@@ -275,8 +296,9 @@ Full owner path: [Linux owner testing](docs/LINUX_OWNER_TESTING.md),
 [migration to A10](docs/LINUX_TO_A10_MIGRATION.md) and
 [A10 deployment](docs/A10_DEPLOYMENT.md).
 
-With a key, cloud is on by default and unanswered questions go to Groq. Vault
-values never leave the machine. Without a key, X stays offline.
+Cloud is required in the full setup. With a key, cloud is on by default and
+unanswered questions go to Groq. Vault values never leave the machine. Without
+a key, X stays offline and queues unanswered questions.
 
 ### Manual start
 
@@ -312,7 +334,7 @@ CLI commands must run from the same private directory as the server because
 they use its `jarvis.sock`. Keep the directory private and use synthetic data
 while you test. Stop the server with `Ctrl+C`; the databases stay.
 
-The full walkthrough, including optional features, is in **[SETUP.md](SETUP.md)**.
+The full walkthrough is in **[SETUP.md](SETUP.md)**.
 
 ## Install on the A10
 
@@ -376,11 +398,11 @@ environment file, never in arguments, logs or the repository.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `JARVIS_PORT` | `8765` | Loopback HTTP port |
-| `JARVIS_LAN` | off | Optional private IPv4 for LAN HTTP. Keep off unless an encrypted network protects it |
-| `JARVIS_BOT_TOKEN` | unset | Enables the owner-only Telegram bot |
+| `JARVIS_LAN` | off | Private IPv4 for LAN HTTP. Required in the full setup. Use only on an encrypted network; HTTP is cleartext |
+| `JARVIS_BOT_TOKEN` | unset | Required. Enables the owner-only Telegram bot |
 | `JARVIS_DELETE_SECONDS` | `60` | Window for deleting a Telegram vault command and notice |
 | `JARVIS_TASK_KEEP_DAYS` / `JARVIS_TASK_MAX` | `30` / `500` | Finished-task retention |
-| `JARVIS_CLOUD_POLICY` | `never` | `never`, `ask` or `always` |
+| `JARVIS_CLOUD_POLICY` | `never` | `never`, `ask` or `always`. Cloud is required in the full setup; the current code default is `never` until configured |
 | `JARVIS_CLOUD_PROFILE` | unset | `groq`, `openai`, `anthropic`, `xai` or `cerebras` |
 | `JARVIS_CLOUD_KEY` / `MODEL` / `URL` | unset | Provider credential, model and optional endpoint override |
 | `JARVIS_CLOUD_TOKENS` / `MICROS` / `CALL_MICROS` | unset | Daily token limit, daily cost limit and per-call cost limit |
@@ -476,8 +498,9 @@ The rules are short and hold everywhere:
 5. No device facts are invented. Phone behaviour is probed with a fallback.
 6. The local socket grants owner privileges. Keep the working directory mode
    700. Keep LAN off unless an encrypted network protects it. HTTP is cleartext.
-7. Cloud is off until the owner sets policy, limits, probes and `jarvis cloud
-   on`. No automatic paid fallback.
+7. Cloud is required in the full setup. The current code keeps it off until the
+   owner sets policy, limits, probes and `jarvis cloud on`. No automatic paid
+   fallback.
 
 ## Contributing
 

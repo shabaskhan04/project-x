@@ -1,7 +1,8 @@
 # Project-X Linux coding worker
 
-This is the optional worker for heavy coding jobs. It runs on a Linux laptop or
-an Oracle Free instance. It does not run on the A10. The phone remains
+This is the optional coding worker for heavy coding jobs. It can be set up
+later. It runs on a Linux laptop or an Oracle Free instance. It does not run
+on the A10. The phone remains
 authoritative and owns the task.
 
 ## Run one job

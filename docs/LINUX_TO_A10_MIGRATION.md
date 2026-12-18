@@ -31,7 +31,7 @@ credentials file or encryption key through chat, Telegram or shared storage.
 ## Export on Linux
 
 ```bash
-xcore backup                       # optional private backup first
+xcore backup                       # private backup first
 xcore migrate-export > migration.json
 chmod 600 migration.json
 ```
@@ -101,11 +101,11 @@ Migration is intentionally conservative:
 Re-create any reminder, schedule or task you still want after import. This
 prevents duplicate reminders and duplicate calendar/email writes.
 
-## After migration: A10 authoritative, laptop optional worker
+## After migration: A10 authoritative, laptop optional coding worker
 
 Once verification passes, treat the A10 as the single source of truth. Do not
 keep editing the laptop database as a second owner brain. The laptop can join
-as an optional coding worker:
+as an optional coding worker (optional; can be set up later):
 
 1. On the A10, create a fresh worker token (dashboard or `jarvis token new
    --scope worker`) and pair/register the laptop as a new worker name.

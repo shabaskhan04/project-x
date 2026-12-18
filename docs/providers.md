@@ -25,8 +25,9 @@ process configuration, not in shell history or the repository.
 
 ## Coding worker backend
 
-The Linux worker in [tools/worker](../tools/worker/README.md) accepts an
-optional coding backend. OpenCode is one supported backend:
+The Linux coding worker is optional and can be set up later. It is in
+[tools/worker](../tools/worker/README.md) and accepts an optional coding
+backend. OpenCode is one supported backend:
 
 ```json
 {
@@ -46,9 +47,13 @@ the owner explicitly sets `network: true` for a trusted job.
 
 ## Embeddings
 
-Online embeddings are optional. Keep API and local vectors in separate model
-or version indexes, and do not make embeddings or Supabase necessary to read
-memory. Local text search remains the fallback when either is absent.
+Embeddings are required in the full setup. `xcore setup` asks for a local
+embedding model (for example bge-small-en-v1.5 Q8) or a loopback URL. With a
+model path it starts `llama-server --embedding`, sets the embedding endpoint,
+creates/activates the index and turns indexing on. You can also set a cloud
+embedding provider manually. Keep API and local vectors in separate model or
+version indexes. Local text search remains the fallback when the embedder is
+absent or stopped.
 
 ## Provider manager (BYOK, gateway.db)
 

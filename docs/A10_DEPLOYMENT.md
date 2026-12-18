@@ -122,7 +122,8 @@ phone. The laptop can later be enrolled as an optional coding worker only.
 
 ## Second A10 as a computing node
 
-A second A10 with the same package is **not ready** as a daily computing node.
+The second A10 compute node is required in the full setup. A second A10 with
+the same package is **not ready** as a daily computing node.
 The `jarvisd cluster` pairing protocol exists and is host-tested, but the
 gateway chat path does not call the cluster yet, and the Android package has no
 boot service for cluster extension mode. The Python worker daemon is for a
@@ -141,11 +142,13 @@ permission denial, timeout and cancellation.
 
 ## Model installation
 
-Models are optional and never bundled. Put GGUF/embedding/whisper models in a
-private models directory, verify their published SHA-256, then configure the
-local model path, context and threads in `env.sh` and restart. The final
-fine-tuned Qwen2.5-0.5B-Instruct GGUF is installed later with the exact steps in
-`docs/OPERATIONS.md`; do not install unverified model weights.
+Models are never bundled. The embedding model is required in the full setup.
+The local chat model is optional and not needed. Voice requires a Whisper
+model. Put GGUF/embedding/whisper models in a private models directory, verify
+their published SHA-256, then configure the local model path, context and
+threads in `env.sh` and restart. The final fine-tuned Qwen2.5-0.5B-Instruct
+GGUF is installed later with the exact steps in `docs/OPERATIONS.md`; do not
+install unverified model weights.
 
 ## Application testing and reminders
 
@@ -187,7 +190,7 @@ good package. Never delete the only copy of the database during recovery.
 - [ ] Credentials reauthorized securely; old tokens revoked.
 - [ ] Boot startup and service restart verified.
 - [ ] Physical button and voice (including denial/cancel) verified.
-- [ ] Model/embedding checksums and local inference verified (or explicitly skipped).
+- [ ] Embedding model checksum and indexing verified. Local chat model verified or marked not needed.
 - [ ] Calendar approval/recheck/conflict and no duplicate event verified.
 - [ ] Telegram text/voice/approval/asynchronous result verified.
 - [ ] Reminder delivery and morning brief quiet hours/missed-run verified.

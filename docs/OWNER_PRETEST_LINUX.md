@@ -15,12 +15,25 @@ optional checks), run `bash scripts/setup-all.sh`. The pretest script below
 additionally runs the alpha checks before launching X.
 
 This one script installs the tools, sets up the Android NDK, runs the automated
-checks, prepares the private `$XCORE_HOME` test directory, and starts X. Press
-Enter at each setup prompt (Groq key, Telegram token, Supabase URL) to stay
-offline. Type `/exit` after the chat opens. Then use the sections below to test
-launch, connection, memory, vault,
-reminders, tasks, restart, HTTP, the dashboard, the worker and optional
-Telegram. The manual steps below do the same work one part at a time.
+checks, prepares the private `$XCORE_HOME` test directory, and starts X. The
+setup prompts cover every required service: Groq cloud, Telegram, Supabase
+dashboard, backup and sync with relay, embeddings (GGUF path or loopback URL),
+voice, `mcp.json`, Google OAuth client, LAN IPv4 and laptop tools. Setup turns
+them on where it can: it starts `llama-server --embedding` and activates the
+index, copies `mcp.json`, resumes the morning brief, and starts the dashboard
+preview by default. After start, setup checks the cloud switch,
+`jarvis google accounts` (active account with refresh access),
+`jarvis mcp list` for each usable server, and `jarvis nodes`. It reports these
+services as set up only when the checks pass. Press Enter at a prompt to stay
+offline and add the service later with `xcore setup`. At the end, setup lists
+required services still missing and lets you continue in offline mode. The full
+setup also requires the second A10; setup reports it paired only when
+`jarvis nodes` lists a node, and the build is not wired into chat yet. A local
+chat model is optional and not needed. The Linux coding worker is optional and
+can be set up later. Type `/exit` after the chat opens. Then use the sections below to test launch,
+connection, memory, vault, reminders, tasks, restart, HTTP, the dashboard, the
+worker and Telegram. The manual steps below do the same work one part at a
+time.
 
 ---
 
@@ -46,8 +59,9 @@ write the exact command, output and machine state. Do not tick the box.
   Never paste them into chat, shell arguments, commits or logs.
 - Keep the gateway directory private (`chmod 700`). The local socket grants
   owner privileges.
-- Keep cloud off unless you intentionally test a free provider entitlement.
-  Press Enter at the Groq prompt for the offline alpha flow.
+- Cloud is required in the full setup. For the offline alpha flow, press Enter
+  at the Groq prompt and keep cloud off until you intentionally test a free
+  provider entitlement.
 - A host pass does not prove phone behaviour. Phone checks stay in
   [runbook-a10-jan9.md](runbook-a10-jan9.md) and
   [device-checklist.md](device-checklist.md).
@@ -127,11 +141,23 @@ From the repository root:
 bash xcore.sh
 ```
 
-Press Enter at each setup prompt (Groq key, Telegram token, Supabase URL) to
-skip these parts. The script builds the gateway, writes `$XCORE_HOME/env.sh`
-with mode `600`, starts the gateway in the background and installs
-`~/.local/bin/xcore`. It then opens the interactive chat. Type `/exit` to leave
-it.
+The setup prompts cover every required service: Groq cloud, Telegram,
+Supabase dashboard, backup and sync with relay, embeddings (GGUF path or
+loopback URL), voice, `mcp.json`, Google OAuth client, LAN IPv4 and laptop
+tools. Setup turns them on where it can: it writes `$XCORE_HOME/env.sh` with
+mode `600`, starts the local embedding server and activates the index, copies
+`mcp.json`, resumes the morning brief, and starts the dashboard preview by
+default. After start, setup checks the cloud switch, `jarvis google accounts`
+(active account with refresh access), `jarvis mcp list` for each usable server,
+and `jarvis nodes`. It reports these services as set up only when the checks
+pass. Press Enter at a prompt to stay offline and add the service later with
+`xcore setup`. At the end, setup lists required services still missing and lets
+you continue in offline mode. The full setup also requires the second A10;
+setup reports it paired only when `jarvis nodes` lists a node, and the build is
+not wired into chat yet. A local chat model is optional and not needed; the
+Linux coding worker is optional and can be set up later. The script builds the
+gateway, starts it in the background and installs `~/.local/bin/xcore`. It then
+opens the interactive chat. Type `/exit` to leave it.
 
 Verify the private settings file:
 
@@ -486,12 +512,13 @@ key in the dashboard.
    `supabase/migrations/20261214010000_dashboard.sql`.
 2. Create the owner Auth user. Disable new signups after provisioning.
 3. Run `bash xcore.sh setup`. Give the Supabase project URL, the public anon
-   key and the owner Auth UUID. Setup checks the project, creates the
+   key and the owner Auth UUID, plus the backup token, recovery passphrase and
+   relay mail key when prompted. Setup checks the project, creates the
    dashboard gateway token, writes `dashboard/.env.local` with mode `600`,
-   and asks for an optional public HTTPS gateway URL for the Vercel dashboard.
-   Copy the printed variables into Vercel Project Settings → Environment
-   Variables (see [VERCEL_DASHBOARD.md](VERCEL_DASHBOARD.md)). Setup can also
-   build and start a local preview on the laptop.
+   asks for the public HTTPS gateway URL for direct mode, and builds and starts
+   the local preview at `http://127.0.0.1:3000` by default. Copy the printed
+   variables into Vercel Project Settings → Environment Variables (see
+   [VERCEL_DASHBOARD.md](VERCEL_DASHBOARD.md)).
 4. Open your Vercel URL, or `http://127.0.0.1:3000` for the local preview, in
    a browser and sign in as the owner.
 
@@ -527,7 +554,7 @@ Never commit or deploy it.
 
 ---
 
-## 6. Connect a Linux coding worker (optional)
+## 6. Connect a Linux coding worker (optional; can be set up later)
 
 Heavy coding jobs run on a Linux laptop, not the phone. The owner approves the
 job. The worker never pushes or deploys.
@@ -619,9 +646,11 @@ rm -rf "$testrepo"
 
 ---
 
-## 7. Connect Telegram (optional)
+## 7. Connect Telegram (required)
 
-Skip this section for a pure offline alpha test.
+Telegram is required in the full setup. For a pure offline alpha test, press
+Enter at the Telegram prompt and skip this section for now. Add it later with
+`xcore setup`.
 
 1. In Telegram, create a bot with `@BotFather` and copy its token.
 2. Add `JARVIS_BOT_TOKEN` to `$XCORE_HOME/env.sh` privately with your editor.
@@ -667,7 +696,7 @@ use. Revoke the test bot token when done.
 | HTTP API and token checks | | |
 | Dashboard direct mode (automated or manual) | | |
 | Linux worker (optional) | | |
-| Telegram (optional) | | |
+| Telegram (required) | | |
 | No secret or vault value in outputs | | |
 
 **Alpha pre-test passes when**

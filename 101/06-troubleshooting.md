@@ -1,5 +1,9 @@
 # Troubleshooting
 
+## A required service is not set up yet
+
+Cloud, embeddings, the dashboard, Telegram, voice, MCP tools and the morning brief, Google accounts, Supabase backup and sync, encrypted relay, LAN access, laptop tools and the second A10 are required in the full setup. Pressing Enter at setup only defers a service. Add it later with `xcore setup`. Local rules, memory, reminders and the cloud queue still work offline while a service is missing. A local chat model is optional and not needed. The Linux coding worker is optional and can be set up later.
+
 ## Direct mode is off
 
 The dashboard says direct mode is off.

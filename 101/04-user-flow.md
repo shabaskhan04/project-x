@@ -10,18 +10,14 @@ flowchart TD
   Choose -->|Linux source| Source[Run bash scripts/setup-all.sh]
   Choose -->|Standalone R1| R1[Download installer and follow STANDALONE.md]
   Choose -->|Android A10| A10[Follow A10_DEPLOYMENT.md and SETUP.md]
-  Source --> Optional[Skip or add Groq, Telegram, Supabase]
-  R1 --> Model[Download or verify R1 model]
+  Source --> Required[Set up required services: cloud, embeddings, dashboard, Telegram, voice, MCP and Google, backup, relay, LAN, brief, laptop tools, second A10]
+  R1 --> Model[Download or verify R1 model optional]
   Model --> Verify[Installer checks gateway and generation]
   A10 --> Phone[Install package and boot service]
-  Optional --> Test[Run xcore status and calculate 24 * 7]
+  Required --> Test[Run xcore status and calculate 24 * 7]
   Verify --> Test
   Phone --> Test
-  Test --> Ready[Ready for local use]
-  Ready --> Dashboard{Want dashboard?}
-  Dashboard -->|Yes| Vercel[Set Supabase, tunnel and Vercel variables]
-  Dashboard -->|No| Done[Done]
-  Vercel --> Done
+  Test --> Done[Done; offline rules, memory and reminders work without network]
 ```
 
 ## 2. Owner asks a personal question

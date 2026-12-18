@@ -19,11 +19,11 @@ Interactive, one-command setup for a Project-X source checkout on Linux:
   1. Check and install laptop tools (system packages, Rust targets, cargo tools).
   2. Check or install the Android NDK (needed for Android packages and checks).
   3. Build the Rust gateway.
-  4. Configure and start X (optional Groq, Telegram and Supabase dashboard).
+  4. Configure and start X (required Groq cloud, Telegram and Supabase dashboard).
   5. Optionally run the automated checks.
 
 The script asks before any action that uses sudo or downloads the NDK.
-Optional service prompts from step 4 still accept Enter to skip.
+Required service prompts from step 4 accept Enter to stay offline and add later.
 
 Options:
   -y, --yes        Accept the recommended answer for yes/no prompts
@@ -203,8 +203,8 @@ else
 fi
 
 step "4/5" "Configure and start X"
-say "Answer the next prompts for optional Groq, Telegram and Supabase dashboard."
-say "Press Enter to skip any optional service. Change them later with: xcore setup"
+say "Answer the next prompts for required Groq cloud, Telegram and Supabase dashboard."
+say "Press Enter to stay offline and add them later with: xcore setup"
 bash "$ROOT/xcore.sh" setup
 
 step "5/5" "Verification"

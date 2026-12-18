@@ -12,6 +12,8 @@ Browser ──HTTPS──▶ Vercel dashboard (Next.js + Supabase Auth)
    └──HTTPS──▶ Supabase Auth + encrypted relay mailbox ◀────┘
 ```
 
+The dashboard is required in the full setup. Encrypted relay mode is also required. Direct mode is the default when a tunnel URL is set.
+
 ## Total flow for one person
 
 1. Create a Supabase project. Run both SQL migrations. Create the owner user.
@@ -177,8 +179,8 @@ Missing kernel files return `null`, never a guessed value. The dashboard shows
 
 ## 6. Local preview
 
-`bash xcore.sh setup` asks for the Supabase values and the optional public
-HTTPS gateway URL. It writes `dashboard/.env.local` with mode 600 and creates
+`bash xcore.sh setup` asks for the required Supabase values and the public
+HTTPS gateway URL for direct mode. It writes `dashboard/.env.local` with mode 600 and creates
 `dashboard-token.json` with mode 600. `xcore dashboard` builds and starts a
 local preview on `http://127.0.0.1:3000`; use it to try the UI before you
 deploy. A local preview can point at a tunnel URL or at

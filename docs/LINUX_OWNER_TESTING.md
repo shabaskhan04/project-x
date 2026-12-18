@@ -36,7 +36,7 @@ The installer checks architecture, available RAM and free space, verifies
 `SHA256SUMS` for packages, builds the gateway only for a source checkout, keeps
 all data in `~/.local/share/project-x` (or `$XCORE_HOME`; mode 700), installs the
 `~/.local/bin/xcore` launcher, and runs first-run setup. It never uses `sudo`.
-Optional services and API keys can be skipped by pressing Enter.
+Required services and API keys can be added later: press Enter to stay offline for now and run `xcore setup`.
 
 Installed commands:
 
@@ -70,15 +70,27 @@ xcore status
 xcore doctor
 ```
 
-`xcore setup`/`xcore configure` asks for each optional service: the Groq API
-key, a Telegram bot token, and Supabase dashboard settings (project URL, anon
-key, owner Auth UUID). Leave a value empty or type `off` to skip it. Stored
-settings are written to `$XCORE_HOME/env.sh` mode 600. With Supabase values,
-setup also writes `dashboard/.env.local` mode 600, creates the dashboard
-gateway token, and offers to build and start the dashboard. Run `xcore
-diagnose` (alias for `xcore doctor`) to see gateway, model, provider, Google,
-Telegram, dashboard and worker status. Optional services are never enabled
-silently.
+`xcore setup`/`xcore configure` asks for each required service and turns it
+on where it can: the Groq API key, a Telegram bot token, Supabase dashboard
+settings, Supabase backup and sync with encrypted relay credentials, an
+embedding GGUF path or loopback URL (it starts `llama-server --embedding` and
+activates the index), a Whisper model and voice settings, `mcp.json`, a Google
+OAuth client ID, and a private LAN IPv4 address. It copies `mcp.json` into the
+private data directory, resumes the morning brief, checks laptop tools, and
+builds and starts the dashboard preview by default. Leave a value empty or
+type `off` to stay offline and add it later. Stored settings are written to
+`$XCORE_HOME/env.sh` mode 600. With Supabase values, setup also writes
+`dashboard/.env.local` mode 600 and creates the dashboard gateway token. After
+start, setup checks the cloud switch, `jarvis google accounts` (active account
+with refresh access), `jarvis mcp list` for each usable MCP server, and
+`jarvis nodes`; it reports a service as set up only when its check passes. At
+the end, setup lists required services that are still missing and lets you
+continue in offline mode. Run `xcore diagnose` (alias for `xcore doctor`) to
+see gateway, model, provider, Google, Telegram, dashboard and worker status.
+Services are never enabled silently. The full setup also requires the second
+A10; setup reports it paired only when `jarvis nodes` lists a node, and the
+build is not wired into chat yet. A local chat model and the Linux coding
+worker are optional; the worker can be set up later.
 
 ## Offline chat
 
@@ -135,9 +147,10 @@ also accepts a compatible public GGUF when you choose to download one.
 
 ## Embedding model setup
 
-Embeddings are optional. Use a local llama.cpp-compatible embedding model with
-`llama-embedding` (384-dimensional candidates are supported), or an explicitly
-authorized cloud embedding provider when offline-only mode is off. Chunks keep
+Embeddings are required in the full setup. Use a local llama.cpp-compatible
+embedding model with `llama-embedding` (384-dimensional candidates are
+supported), or an explicitly authorized cloud embedding provider when
+offline-only mode is off. Chunks keep
 provider/model/revision metadata and each embedding index is independent.
 Rebuild or delete an index after a model change; exact and full-text search
 remain available throughout. See "Embeddings" in `docs/OPERATIONS.md`.
@@ -185,7 +198,7 @@ npx playwright test direct.spec.ts
 
 ## Supabase setup
 
-Optional encrypted backup and dashboard transport. Apply both migrations in
+Required encrypted backup, dashboard transport and encrypted relay. Apply both migrations in
 `supabase/migrations/`, create the owner Auth user, then put the project URL,
 anon key and owner UUID in `dashboard/.env.local` mode 600. Never use the
 service-role key in the dashboard. Backup credentials and encryption keys stay
@@ -250,4 +263,4 @@ Use synthetic data only:
 ## Migration to Galaxy A10
 
 See `docs/LINUX_TO_A10_MIGRATION.md`. After migration the A10 is authoritative;
-the laptop may become an optional worker with a new worker enrollment.
+the laptop may become an optional coding worker with a new worker enrollment. This is optional and can be set up later.

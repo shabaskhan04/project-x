@@ -72,7 +72,8 @@ Then run `prompts/04-security-audit.md` once per milestone.
 ## 6. Running real models on the laptop (from Stage 4)
 Ask the agent (inside the Stage 4 session) to write `scripts/fetch-models.sh` that downloads, with SHA-256 verification: Qwen2.5-0.5B-Instruct Q4_K_M GGUF, bge-small-en-v1.5 GGUF, whisper tiny.en. Models are never committed (see `.gitignore`).
 
-## 7. Telegram bot token (for Stage 6)
+## 7. Telegram bot token (required in the full setup)
+Telegram is required in the full setup. Press Enter at the setup prompt to stay offline and add it later with `xcore setup`.
 1. In Telegram, message **@BotFather**, send `/newbot`, follow the prompts, copy the token.
 2. Put it in `secrets.toml` (gitignored), never in the repo or a chat: `telegram_token = "123456:ABC..."`.
 3. In the running app you pair by sending `/pair CODE` to the bot once.
@@ -89,6 +90,7 @@ Ask the agent (inside the Stage 4 session) to write `scripts/fetch-models.sh` th
 5. Download the adapter outputs, run the eval script locally, and only then copy adapters into `models/<name>/<version>/`.
 
 ## 9. Supabase and Vercel (Stages 12 and 13)
+The dashboard, Supabase backup and sync, and encrypted relay are required in the full setup. Cloud, embeddings, voice, MCP tools and the morning brief, Google accounts, LAN access, laptop tools and the second A10 are also required. A local chat model is optional and not needed; the Linux coding worker is optional and can be set up later.
 ```bash
 npx supabase init && npx supabase start      # local Supabase in Docker for tests (needs Docker)
 npx supabase login && npx supabase link --project-ref <your-ref> && npx supabase db push   # cloud project
