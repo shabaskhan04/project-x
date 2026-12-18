@@ -581,6 +581,14 @@ mod security {
     }
 
     #[test]
+    fn voice_status_command_maps_to_route() {
+        let (method, path, body) = cli(&["voice", "status"]).unwrap();
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/v1/voice/status");
+        assert_eq!(body, json!({}));
+    }
+
+    #[test]
     fn disable_crash_dumps() {
         // Run in isolation because the hard limit is irreversible.
         if std::env::var_os("JARVIS_DUMP_TEST").is_none() {
