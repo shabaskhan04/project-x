@@ -56,19 +56,32 @@ offline and add a part later, or type `off` to clear a saved value. Setup
 writes the values to the private `env.sh` (mode 600).
 
 - **Cloud:** Groq key. Setup sets policy `always` and runs `jarvis cloud on`. If the switch does not turn on, setup reports cloud as missing.
-- **Telegram:** bot token. Pair after setup with `xcore pair`.
+- **Telegram:** bot token. After the gateway starts, setup calls the Telegram
+  `getMe` endpoint. It reports Telegram as set up only when Telegram accepts
+  the token. Pair after setup with `xcore pair`.
 - **Dashboard:** Supabase URL, anon key and owner UUID. Setup writes
   `dashboard/.env.local`, creates the dashboard token, and builds and starts a
-  local preview by default. Vercel variables and the two SQL files are printed
-  for the hosted deployment.
+  local preview by default. After writing the settings, setup checks Supabase
+  `auth/v1/settings` and calls the local gateway `/v1/status` with the
+  dashboard token. It reports the dashboard as set up only when both checks
+  pass. Vercel variables and the two SQL files are printed for the hosted
+  deployment.
 - **Supabase backup and sync and encrypted relay:** user access token, device
   UUID, recovery passphrase and mail key. Setup generates missing values and
-  saves them in `env.sh`.
+  saves them in `env.sh`. After start, setup calls Supabase
+  `rest/v1/rpc/backup_owner` with the access token. It reports backup and sync
+  as set up only when Supabase returns the owner UUID. It reports the encrypted
+  relay as set up only when the mail key is saved and this Supabase check
+  passes.
 - **Embeddings:** path to a local GGUF model (for example bge-small-en-v1.5 Q8)
   or a loopback URL. Setup starts `llama-server --embedding`, sets the
   embedding endpoint, restarts the gateway if needed, and activates the index.
 - **Voice:** Whisper model path, tool check (`whisper-cli`, `ffmpeg`,
   `espeak-ng`) and optional button input settings. Setup sets voice reply on.
+  After start, setup runs the tools with `--help` or `-version` and calls
+  `jarvis voice status`. It reports voice as set up only when the model file is
+  readable and non-empty, the tools run, any saved input device exists, and the
+  gateway reports the voice button as configured.
 - **MCP tools:** path to `mcp.json`. Setup copies it into the private data
   directory and checks that at least one enabled server has an approved tool
   and a usable transport (an `https://` URL with an `https://` probe, or an
@@ -82,7 +95,9 @@ writes the values to the private `env.sh` (mode 600).
   one account is active (not revoked) and has refresh access. Otherwise setup
   reports Google OAuth as missing.
 - **LAN HTTP:** private IPv4 address. Use only on an encrypted network; HTTP is
-  cleartext.
+  cleartext. After start, setup checks that the address is on a local network
+  interface and that the gateway answers on `http://ADDR:PORT/v1/status`. It
+  reports LAN HTTP as set up only when both checks pass.
 - **Morning brief:** setup resumes it after the gateway starts.
 - **Laptop tools:** setup checks `python3`, `git` and `npm`.
 - **Second A10 compute node:** required, but the current build has pairing only
@@ -95,6 +110,11 @@ At the end, setup lists any required services still missing and lets you
 continue in offline mode. Rules, memory, reminders and the queue keep working
 offline. A local chat model is optional and not needed. The Linux coding worker
 is optional and can be set up later.
+
+In chat, `/status`, `/tasks`, `/reminders`, `/nodes`, `/jobs` and `/doctor`
+print plain text, not raw JSON. The same `/status`, `/help`, `/tasks`,
+`/reminders`, `/nodes`, `/jobs`, `/remind` and `/schedule` commands also work in
+dashboard chat.
 
 - **Groq cloud:** API key. With a key, it sets `JARVIS_CLOUD_PROFILE=groq`,
   `JARVIS_CLOUD_POLICY=always`, probes and limits, and runs `jarvis cloud on`.

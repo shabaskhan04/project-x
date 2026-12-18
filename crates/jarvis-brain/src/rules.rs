@@ -20,6 +20,31 @@ pub(crate) enum Command<'a> {
 pub(crate) fn rule(input: &str) -> Option<Command<'_>> {
     use Command::*;
     let lower = input.to_ascii_lowercase();
+    if let Some(slash) = input.trim().strip_prefix('/') {
+        let cmd = slash.trim();
+        let lower_cmd = cmd.to_ascii_lowercase();
+        if lower_cmd.starts_with("remind ") {
+            return Some(When(false, cmd["remind ".len()..].trim()));
+        }
+        if lower_cmd.starts_with("schedule ") {
+            return Some(When(true, cmd["schedule ".len()..].trim()));
+        }
+        if lower_cmd == "emergency" || lower_cmd.starts_with("emergency ") {
+            return Some(Emergency(cmd));
+        }
+        return match lower_cmd.as_str() {
+            "start" | "help" => Some(Fixed("help")),
+            "status" => Some(Fixed("status")),
+            "tasks" => Some(List(Listing::Tasks)),
+            "reminders" => Some(List(Listing::Reminders)),
+            "schedules" => Some(List(Listing::Schedules)),
+            "nodes" => Some(List(Listing::Nodes)),
+            "jobs" => Some(List(Listing::Jobs)),
+            "cloud on" => Some(Cloud(true)),
+            "cloud off" => Some(Cloud(false)),
+            _ => None,
+        };
+    }
     let s = lower.trim_end_matches('?');
     Some(match s {
         "what do you know" | "what do you know about me" | "what-do-you-know" => {

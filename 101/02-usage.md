@@ -12,7 +12,7 @@ cd project-x
 bash scripts/setup-all.sh
 ```
 
-The setup asks for each required service and turns it on where it can: Groq cloud, Telegram, Supabase/dashboard, backup and sync with relay, embeddings (it starts the embedder and activates the index), voice, `mcp.json`, Google OAuth client, and LAN IPv4. It resumes the morning brief, checks laptop tools and starts the dashboard preview by default. After start, setup checks the cloud switch, Google accounts (active account with refresh access), each usable MCP server (`jarvis mcp list`) and the second A10 node list (`jarvis nodes`). It reports a service as set up only when the check passes. Press Enter to stay offline. At the end, setup lists required services that are still missing and lets you continue offline. Add them later with `xcore setup`. A local chat model is optional and not needed. The Linux coding worker is optional and can be set up later.
+The setup asks for each required service and turns it on where it can: Groq cloud, Telegram, Supabase/dashboard, backup and sync with relay, embeddings (it starts the embedder and activates the index), voice, `mcp.json`, Google OAuth client, and LAN IPv4. It resumes the morning brief, checks laptop tools and starts the dashboard preview by default. After start, setup checks the cloud switch, Google accounts (active account with refresh access), each usable MCP server (`jarvis mcp list`), the second A10 node list (`jarvis nodes`), Telegram `getMe`, Supabase auth settings and the dashboard gateway token, Supabase `backup_owner` for backup and relay, voice tools plus `jarvis voice status`, and the LAN interface plus gateway listener. It reports a service as set up only when the check passes. Press Enter to stay offline. At the end, setup lists required services that are still missing and lets you continue offline. Add them later with `xcore setup`. A local chat model is optional and not needed. The Linux coding worker is optional and can be set up later.
 
 ### Standalone R1 installer
 
@@ -38,6 +38,10 @@ xcore diagnose
 ```
 
 With the standalone R1 launcher, use `xcore-r1` instead of `xcore`.
+
+In chat, type `/status`, `/tasks`, `/reminders`, `/nodes`, `/jobs` or `/doctor`
+to see plain text. These commands do not print raw JSON. The same slash
+commands work in dashboard chat.
 
 ### Memory examples
 

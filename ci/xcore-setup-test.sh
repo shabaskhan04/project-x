@@ -21,15 +21,50 @@ for t in whisper-cli ffmpeg espeak-ng npm; do
 done
 ln -s "$REAL_PY" "$bin/python3"
 
-# Fake Groq key check; all other curl calls use the host curl (embedder health).
+cat >"$bin/ip" <<'SH'
+#!/usr/bin/env bash
+if [ -f "${XCORE_HOME:-/nonexistent}/lan_missing" ]; then exit 0; fi
+printf '2: eth0    inet 192.168.1.50/24 brd 192.168.1.255 scope global eth0\n'
+SH
+chmod +x "$bin/ip"
+
+# Fake service endpoint checks; other curl calls use the host curl (embedder health).
 cat >"$bin/curl" <<SH
 #!/usr/bin/env bash
-case " \$* " in
-  *"api.groq.com"*)
-    out=""; prev=""
-    for a in "\$@"; do [ "\$prev" = "-o" ] && out="\$a"; prev="\$a"; done
+out=""; prev=""; stdin_data=""; has_k=0; has_dash=0
+for a in "\$@"; do
+  [ "\$prev" = "-o" ] && out="\$a"
+  [ "\$a" = "-K" ] && has_k=1
+  [ "\$a" = "-" ] && has_dash=1
+  prev="\$a"
+done
+if [ "\$has_k" = 1 ] && [ "\$has_dash" = 1 ]; then stdin_data=\$(cat); fi
+all="\$stdin_data \$*"
+marker() { [ -f "\${XCORE_HOME:-/nonexistent}/\$1" ]; }
+case "\$all" in
+  *api.groq.com*)
     [ -n "\$out" ] && printf '{"data":[{"id":"llama-3.3-70b-versatile"}]}' > "\$out"
     printf '200'; exit 0 ;;
+  *api.telegram.org*)
+    if marker telegram_fail; then
+      [ -n "\$out" ] && printf '{"ok":false}' > "\$out"; printf '401'
+    else
+      [ -n "\$out" ] && printf '{"ok":true,"result":{"username":"testbot"}}' > "\$out"; printf '200'
+    fi
+    exit 0 ;;
+  *"/auth/v1/settings"*)
+    if marker supabase_fail; then printf '401'; else printf '200'; fi
+    exit 0 ;;
+  *"rpc/backup_owner"*)
+    if marker backup_fail; then printf '401'
+    else [ -n "\$out" ] && printf '"11111111-1111-1111-1111-111111111111"' > "\$out"; printf '200'; fi
+    exit 0 ;;
+  *192.168.1.50*)
+    if marker lan_fail; then printf '000'; else printf '401'; fi
+    exit 0 ;;
+  *"127.0.0.1:"*"/v1/status"*)
+    if marker dash_token_fail; then printf '401'; else printf '200'; fi
+    exit 0 ;;
 esac
 exec "$REAL_CURL" "\$@"
 SH
@@ -60,9 +95,17 @@ make_stub() {
 cd "$PWD" || exit 1
 cmd="${1:-}"
 case "$cmd" in
-  status) [ -f server.pid ] && kill -0 "$(cat server.pid 2>/dev/null)" 2>/dev/null ;;
+  status)
+    if [ -f server.pid ] && kill -0 "$(cat server.pid 2>/dev/null)" 2>/dev/null; then
+      printf '{"status":"ready","models":"offline","zone":"UTC"}\n'
+    else exit 1; fi ;;
   serve) echo $$ > server.pid; trap 'rm -f server.pid; exit 0' TERM INT; while true; do sleep 1; done ;;
   chat) printf '{"id":1,"reply":"168","task":1}\n' ;;
+  tasks) printf '{"items":[{"id":1,"status":"done","kind":"chat","title":"test"}]}\n' ;;
+  reminders) printf '{"items":["1 water"]}\n' ;;
+  doctor) printf '{"status":"ready","android_probes":{"root":true}}\n' ;;
+  voice)
+    if [ -f voice_fail ]; then printf '{"button":{"configured":false}}\n'; else printf '{"button":{"configured":true}}\n'; fi ;;
   cloud) [ -f cloud_fail ] && exit 1; printf '{"ok":true}\n' ;;
   brief) [ "${2:-}" = "resume" ] && touch brief.on; printf '{"paused":false}\n' ;;
   embedding)
@@ -138,6 +181,12 @@ grep -q 'Google accounts: connected.' "$SCENARIO_DATA/out.log"
 grep -q 'MCP tools: on (1 server(s) answered).' "$SCENARIO_DATA/out.log"
 grep -q 'Second A10 compute node: paired (a10-node-2).' "$SCENARIO_DATA/out.log"
 grep -q 'All required services are set up.' "$SCENARIO_DATA/out.log"
+grep -q 'Telegram: bot token verified with the Telegram API.' "$SCENARIO_DATA/out.log"
+grep -q 'Dashboard: Supabase project and gateway token verified.' "$SCENARIO_DATA/out.log"
+grep -q 'Supabase backup and sync: access token and backup schema verified with Supabase.' "$SCENARIO_DATA/out.log"
+grep -q 'Encrypted relay: mail key saved and Supabase verified.' "$SCENARIO_DATA/out.log"
+grep -q 'LAN HTTP: gateway answers on http://192.168.1.50' "$SCENARIO_DATA/out.log"
+grep -q 'Voice: Whisper model, tools and gateway voice status verified.' "$SCENARIO_DATA/out.log"
 test -f "$SCENARIO_DATA/mcp.json"
 
 # 2. Revoked Google account, MCP error, no node, cloud switch fails.
@@ -176,5 +225,42 @@ case "$status_line" in
 esac
 ! grep -q 'Google accounts: connected.' "$SCENARIO_DATA/out.log"
 ! grep -q 'MCP tools: on' "$SCENARIO_DATA/out.log"
+
+# 5. Live checks fail: Telegram, Supabase, backup, LAN and voice are reported missing.
+setup_scenario live 18286 online google_active mcp_ok node_paired telegram_fail supabase_fail backup_fail lan_fail voice_fail
+test "$SCENARIO_RC" = 0
+status_line=$(grep 'Not set up yet:' "$SCENARIO_DATA/out.log")
+for item in "telegram" "dashboard" "supabase backup and sync" "encrypted relay" "voice" "lan http"; do
+  case "$status_line" in
+    *"$item"*) ;;
+    *) echo "missing expected live-fail item: $item"; exit 1 ;;
+  esac
+done
+! grep -q 'Telegram: bot token verified' "$SCENARIO_DATA/out.log"
+! grep -q 'Dashboard: Supabase project and gateway token verified.' "$SCENARIO_DATA/out.log"
+! grep -q 'Supabase backup and sync: access token' "$SCENARIO_DATA/out.log"
+! grep -q 'LAN HTTP: gateway answers' "$SCENARIO_DATA/out.log"
+! grep -q 'Voice: Whisper model' "$SCENARIO_DATA/out.log"
+
+# 6. Chat commands print readable text, not raw JSON.
+chat_out=$(cd "$SCENARIO_REPO" && printf '/status\n/tasks\n/reminders\n/doctor\n/exit\n' | \
+  env -i HOME="$work/home-pos" XCORE_HOME="$SCENARIO_DATA" PATH="$bin:/usr/bin:/bin" \
+  LLAMA_SERVER="$bin/llama-server" TEST_EMBED_PORT=18282 JARVIS_PORT=18290 \
+  bash ./xcore.sh chat 2>&1) || true
+( cd "$SCENARIO_REPO" && env HOME="$work/home-pos" XCORE_HOME="$SCENARIO_DATA" PATH="$bin:/usr/bin:/bin" JARVIS_PORT=18290 bash ./xcore.sh stop </dev/null >/dev/null 2>&1 ) || true
+printf '%s' "$chat_out" | grep -q 'status: ready'
+printf '%s' "$chat_out" | grep -q 'models: offline'
+printf '%s' "$chat_out" | grep -q -- '- 1 water'
+printf '%s' "$chat_out" | grep -q 'id: 1, status: done'
+printf '%s' "$chat_out" | grep -q 'root: yes'
+! printf '%s' "$chat_out" | grep -q '{"status"'
+! printf '%s' "$chat_out" | grep -q '{"items"'
+
+# 7. Non-interactive chat formats the reply wrapper.
+chat_reply=$(cd "$SCENARIO_REPO" && env -i HOME="$work/home-pos" XCORE_HOME="$SCENARIO_DATA" PATH="$bin:/usr/bin:/bin" \
+  LLAMA_SERVER="$bin/llama-server" TEST_EMBED_PORT=18282 JARVIS_PORT=18290 \
+  bash ./xcore.sh chat "calculate 24 * 7" 2>&1) || true
+( cd "$SCENARIO_REPO" && env HOME="$work/home-pos" XCORE_HOME="$SCENARIO_DATA" PATH="$bin:/usr/bin:/bin" JARVIS_PORT=18290 bash ./xcore.sh stop </dev/null >/dev/null 2>&1 ) || true
+test "$chat_reply" = "168"
 
 echo "xcore setup tests passed"

@@ -65,6 +65,7 @@ pub fn cli(args: &[&str]) -> Result<Command> {
             json!({}),
         ),
         ["say", s] => post("/v1/voice/say", json!({"text":s})),
+        ["voice", "status"] => get("/v1/voice/status"),
         ["token", "new", "--scope", s] => post("/local/token", json!({"scope":s})),
         ["pair"] => post("/local/pair", json!({})),
         ["decisions"] | ["decisions", "list"] => get("/v1/decisions"),

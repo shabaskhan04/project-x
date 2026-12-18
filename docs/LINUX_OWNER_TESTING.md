@@ -82,10 +82,12 @@ type `off` to stay offline and add it later. Stored settings are written to
 `$XCORE_HOME/env.sh` mode 600. With Supabase values, setup also writes
 `dashboard/.env.local` mode 600 and creates the dashboard gateway token. After
 start, setup checks the cloud switch, `jarvis google accounts` (active account
-with refresh access), `jarvis mcp list` for each usable MCP server, and
-`jarvis nodes`; it reports a service as set up only when its check passes. At
-the end, setup lists required services that are still missing and lets you
-continue in offline mode. Run `xcore diagnose` (alias for `xcore doctor`) to
+with refresh access), `jarvis mcp list` for each usable MCP server,
+`jarvis nodes`, Telegram `getMe`, Supabase auth settings and the dashboard
+gateway token, Supabase `backup_owner` for backup and relay, voice tools plus
+`jarvis voice status`, and the LAN interface plus gateway listener; it reports
+a service as set up only when its check passes. At the end, setup lists
+required services that are still missing and lets you continue in offline mode. Run `xcore diagnose` (alias for `xcore doctor`) to
 see gateway, model, provider, Google, Telegram, dashboard and worker status.
 Services are never enabled silently. The full setup also requires the second
 A10; setup reports it paired only when `jarvis nodes` lists a node, and the
@@ -101,7 +103,8 @@ xcore chat "what is in my notes about dentist"
 
 Expected: local calculation returns a durable `done` task with result `168`.
 Memory search works without network. If cloud mode is off, no external request
-is made.
+is made. In interactive chat, `/status`, `/tasks`, `/reminders`, `/nodes`,
+`/jobs` and `/doctor` print plain text, not raw JSON.
 
 ## Personal memory testing
 

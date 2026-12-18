@@ -157,6 +157,16 @@ fn golden_conversations() {
     }
 }
 #[test]
+fn slash_commands_are_readable() {
+    let mut b = setup();
+    check(&mut b, "/status", "Ready.");
+    check(&mut b, "/help", "Try remember, search, remind, vault or calculate.");
+    check(&mut b, "/tasks", "I don't have that.");
+    check(&mut b, "/nodes", "I don't have that.");
+    check(&mut b, "/remind in 2 minutes | water", "Reminder set.");
+    check(&mut b, "/reminders", "1 water");
+}
+#[test]
 fn invalid_never_acts() {
     for bad in [
         "{",

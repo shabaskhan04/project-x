@@ -1,3 +1,53 @@
+## Live setup checks and readable chat commands · 2026-12-18
+
+`xcore.sh setup` now verifies the remaining required services with safe live
+checks instead of trusting saved settings or file checks alone:
+
+- **Telegram:** calls the Telegram `getMe` endpoint with the saved bot token
+  (token passed to curl on stdin). Reports Telegram set up only when Telegram
+  returns `ok: true`; otherwise lists `telegram` missing.
+- **Dashboard:** after writing `dashboard/.env.local` and the dashboard token,
+  calls Supabase `auth/v1/settings` with the anon key and calls the local
+gateway `/v1/status` with the dashboard token. Reports the dashboard set up
+  only when both checks pass.
+- **Supabase backup and sync and encrypted relay:** calls Supabase
+  `rest/v1/rpc/backup_owner` with the user access token and checks for an owner
+  UUID. Reports backup and sync set up only when this passes. Reports encrypted
+  relay set up only when the mail key is saved and this check passes.
+- **LAN HTTP:** checks the saved IPv4 address is on a local interface (`ip -4`
+  or `hostname -I`) and that the gateway answers on
+  `http://ADDR:PORT/v1/status`. Reports LAN HTTP set up only when both pass.
+- **Voice:** checks the Whisper model file is readable and non-empty, runs
+  `whisper-cli --help`, `ffmpeg -version` and `espeak-ng --version`, checks any
+  saved button input device exists, and calls the new `jarvis voice status` CLI
+  route (`GET /v1/voice/status`). Reports voice set up only when the gateway
+  reports the voice button configured.
+- **Chat output:** `xcore` interactive `/status`, `/tasks`, `/reminders`,
+  `/nodes`, `/jobs` and `/doctor` now print plain text through a JSON formatter
+  instead of raw JSON. `xcore chat` prints the reply text, not the JSON wrapper.
+  Top-level `xcore status`, `doctor`, `tasks`, `reminders`, `nodes`, `jobs`,
+  `google accounts` and `voice status` also print plain text.
+- **Brain slash commands:** `jarvis-brain` rules now accept `/status`, `/help`,
+  `/start`, `/tasks`, `/reminders`, `/schedules`, `/nodes`, `/jobs`, `/cloud
+  on|off`, `/remind ...`, `/schedule ...` and `/emergency ...` so dashboard chat
+  and other API chat channels return the same readable text.
+- **Tests:** `ci/xcore-setup-test.sh` stubs `ip`, `curl` and `jarvis` to cover
+  positive live verification, failed Telegram/Supabase/backup/LAN/voice checks,
+  existing Google/MCP/node/cloud negative checks, invalid `mcp.json`, empty
+  offline setup, interactive chat command formatting and `xcore chat` reply
+  formatting. Added a brain unit test for slash commands.
+- **Docs updated:** `README.md`, `SETUP.md`, `docs/STANDALONE.md`,
+  `docs/LINUX_OWNER_TESTING.md`, `docs/OWNER_PRETEST_LINUX.md`,
+  `docs/IMPLEMENTATION_MATRIX.md`, `101/02-usage.md`, `101/honesty.md` and this
+  log.
+
+Verification on host: `bash -n xcore.sh` and `bash -n ci/xcore-setup-test.sh`
+passed; `bash ci/xcore-setup-test.sh` passed all seven scenarios; `bash
+ci/setup-all-test.sh` passed. Could not run `cargo test` or build the real
+gateway here because cargo is not installed in this container. Live Telegram,
+Supabase, LAN, voice-tool and dashboard checks were verified only against the
+stubbed endpoints, not real external services.
+
 ## Enforced setup and required service steps · 2026-12-18
 
 `xcore.sh setup` now enforces the required service list and turns services on

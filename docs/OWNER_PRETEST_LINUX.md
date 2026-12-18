@@ -23,14 +23,18 @@ them on where it can: it starts `llama-server --embedding` and activates the
 index, copies `mcp.json`, resumes the morning brief, and starts the dashboard
 preview by default. After start, setup checks the cloud switch,
 `jarvis google accounts` (active account with refresh access),
-`jarvis mcp list` for each usable server, and `jarvis nodes`. It reports these
-services as set up only when the checks pass. Press Enter at a prompt to stay
-offline and add the service later with `xcore setup`. At the end, setup lists
-required services still missing and lets you continue in offline mode. The full
-setup also requires the second A10; setup reports it paired only when
-`jarvis nodes` lists a node, and the build is not wired into chat yet. A local
-chat model is optional and not needed. The Linux coding worker is optional and
-can be set up later. Type `/exit` after the chat opens. Then use the sections below to test launch,
+`jarvis mcp list` for each usable server, `jarvis nodes`, Telegram `getMe`,
+Supabase auth settings and the dashboard gateway token, Supabase
+`backup_owner` for backup and relay, voice tools plus `jarvis voice status`,
+and the LAN interface plus gateway listener. It reports these services as set
+up only when the checks pass. Press Enter at a prompt to stay offline and add
+the service later with `xcore setup`. At the end, setup lists required
+services still missing and lets you continue in offline mode. The full setup
+also requires the second A10; setup reports it paired only when `jarvis nodes`
+lists a node, and the build is not wired into chat yet. A local chat model is
+optional and not needed. The Linux coding worker is optional and can be set up
+later. In chat, `/status`, `/tasks`, `/reminders`, `/nodes`, `/jobs` and
+`/doctor` print plain text, not raw JSON. Type `/exit` after the chat opens. Then use the sections below to test launch,
 connection, memory, vault, reminders, tasks, restart, HTTP, the dashboard, the
 worker and Telegram. The manual steps below do the same work one part at a
 time.
@@ -149,8 +153,10 @@ mode `600`, starts the local embedding server and activates the index, copies
 `mcp.json`, resumes the morning brief, and starts the dashboard preview by
 default. After start, setup checks the cloud switch, `jarvis google accounts`
 (active account with refresh access), `jarvis mcp list` for each usable server,
-and `jarvis nodes`. It reports these services as set up only when the checks
-pass. Press Enter at a prompt to stay offline and add the service later with
+`jarvis nodes`, Telegram `getMe`, Supabase auth settings and the dashboard
+gateway token, Supabase `backup_owner` for backup and relay, voice tools plus
+`jarvis voice status`, and the LAN interface plus gateway listener. It reports
+these services as set up only when the checks pass. Press Enter at a prompt to stay offline and add the service later with
 `xcore setup`. At the end, setup lists required services still missing and lets
 you continue in offline mode. The full setup also requires the second A10;
 setup reports it paired only when `jarvis nodes` lists a node, and the build is

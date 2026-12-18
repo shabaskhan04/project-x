@@ -28,7 +28,7 @@ cd project-x
 bash scripts/setup-all.sh
 ```
 
-The setup asks questions for the required services and turns them on where it can. It saves cloud, Telegram, dashboard, backup, embedding, voice, Google and LAN settings. It starts the embedding server and index, turns the morning brief on, copies your MCP file and starts the dashboard preview. After start, setup checks the cloud switch, Google accounts, MCP server answers and the second A10 node list. It reports these as set up only when the checks pass. If you press Enter, X stays offline for now and still works for rules, memory and reminders. At the end, setup shows which required services are still missing and lets you continue offline. You can add them later with `xcore setup`. The full setup also needs laptop tools and a second A10. A local chat model is optional and not needed. The Linux coding worker is optional and can be set up later.
+The setup asks questions for the required services and turns them on where it can. It saves cloud, Telegram, dashboard, backup, embedding, voice, Google and LAN settings. It starts the embedding server and index, turns the morning brief on, copies your MCP file and starts the dashboard preview. After start, setup checks the cloud switch, Google accounts, MCP server answers, the second A10 node list, Telegram, the dashboard, backup and relay, voice and LAN. It reports these as set up only when the checks pass. If you press Enter, X stays offline for now and still works for rules, memory and reminders. At the end, setup shows which required services are still missing and lets you continue offline. You can add them later with `xcore setup`. The full setup also needs laptop tools and a second A10. A local chat model is optional and not needed. The Linux coding worker is optional and can be set up later.
 
 If you use the standalone installer, follow `docs/STANDALONE.md`. It downloads the R1 model, checks its fingerprint, starts the gateway and tests it.
 
@@ -41,6 +41,8 @@ xcore chat "calculate 24 * 7"
 ```
 
 You should see `168`. That means the gateway is awake and the local rules work.
+In chat, `/status`, `/tasks`, `/reminders`, `/nodes`, `/jobs` and `/doctor`
+show plain text. They do not show raw JSON.
 
 Then try a reminder:
 

@@ -300,6 +300,90 @@ sys.exit(0 if ok else 1)'
   fi
 }
 
+telegram_ok() {
+  local token=$1 tmp code ok=1
+  command -v curl >/dev/null 2>&1 || return 1
+  [[ "$token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || return 1
+  tmp=$(mktemp)
+  code=$(printf 'url = "https://api.telegram.org/bot%s/getMe"\n' "$token" |
+    curl -sS --max-time 10 -K - -o "$tmp" -w '%{http_code}' 2>/dev/null || true)
+  if [ "$code" = "200" ] && grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$tmp"; then
+    ok=0
+  fi
+  rm -f "$tmp"
+  return "$ok"
+}
+
+supabase_ok() {
+  local url=$1 key=$2 tmp code
+  command -v curl >/dev/null 2>&1 || return 1
+  [[ "$key" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+  tmp=$(mktemp)
+  code=$(printf 'header = "apikey: %s"\n' "$key" |
+    curl -sS --max-time 10 -K - -o "$tmp" -w '%{http_code}' "$url/auth/v1/settings" 2>/dev/null || true)
+  rm -f "$tmp"
+  [ "$code" = "200" ]
+}
+
+backup_owner_ok() {
+  local url=$1 key=$2 token=$3 tmp code ok=1
+  command -v curl >/dev/null 2>&1 || return 1
+  [[ "$key" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+  [[ "$token" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || return 1
+  tmp=$(mktemp)
+  code=$(printf 'header = "apikey: %s"\nheader = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\ndata = "{}"\n' "$key" "$token" |
+    curl -sS --max-time 15 -K - -X POST -o "$tmp" -w '%{http_code}' "$url/rest/v1/rpc/backup_owner" 2>/dev/null || true)
+  if [ "$code" = "200" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+      if python3 - "$tmp" <<'PY'
+import json, re, sys
+try:
+    v = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", v) else 1)
+PY
+      then
+        ok=0
+      fi
+    elif grep -Eq '"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"' "$tmp"; then
+      ok=0
+    fi
+  fi
+  rm -f "$tmp"
+  return "$ok"
+}
+
+lan_on_interface() {
+  local ip=$1
+  if command -v ip >/dev/null 2>&1; then
+    ip -4 -o addr show 2>/dev/null | grep -Fq " $ip/"
+  elif command -v hostname >/dev/null 2>&1; then
+    hostname -I 2>/dev/null | tr ' ' '\n' | grep -Fxq "$ip"
+  else
+    return 1
+  fi
+}
+
+run_quiet() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 5 "$@" >/dev/null 2>&1
+  else
+    "$@" >/dev/null 2>&1
+  fi
+}
+
+voice_tools_ok() {
+  local b
+  for b in whisper-cli ffmpeg espeak-ng; do
+    command -v "$b" >/dev/null 2>&1 || return 1
+  done
+  run_quiet whisper-cli --help || run_quiet whisper-cli -h || return 1
+  run_quiet ffmpeg -version || return 1
+  run_quiet espeak-ng --version || return 1
+  return 0
+}
+
 ask_key() {
   local key="" model="" tmp="" code=""
   local current="${JARVIS_CLOUD_KEY:-}" current_model="${JARVIS_CLOUD_MODEL:-$DEFAULT_MODEL}"
@@ -847,6 +931,109 @@ verify_mcp_after_start() {
   fi
 }
 
+verify_telegram() {
+  [ -n "${BOT_TOKEN:-}" ] || return 0
+  if telegram_ok "$BOT_TOKEN"; then
+    say "Telegram: bot token verified with the Telegram API."
+  else
+    say "Telegram: bot token could not be verified with the Telegram API (required). Check the token and network."
+    add_missing "telegram"
+  fi
+}
+
+verify_backup() {
+  [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_ANON_KEY:-}" ] || return 0
+  [ -n "${SUPA_TOKEN:-}" ] && [ -n "${DEVICE_ID:-}" ] && [ -n "${RECOVERY:-}" ] || return 0
+  local backup_ok=0
+  if backup_owner_ok "$SUPABASE_URL" "$SUPABASE_ANON_KEY" "$SUPA_TOKEN"; then
+    backup_ok=1
+    say "Supabase backup and sync: access token and backup schema verified with Supabase."
+  else
+    say "Supabase backup and sync: Supabase did not accept the access token or backup schema (required). Check the token and run the backup SQL file."
+    add_missing "supabase backup and sync"
+  fi
+  if [ -n "${MAIL_KEY:-}" ] && [ "$backup_ok" = "1" ]; then
+    say "Encrypted relay: mail key saved and Supabase verified."
+  else
+    say "Encrypted relay not verified (required). Check the mail key and Supabase backup setup."
+    add_missing "encrypted relay"
+  fi
+}
+
+verify_voice() {
+  [ -n "${VOICE_MODEL:-}" ] || return 0
+  local fail="" out=""
+  if [ ! -r "$VOICE_MODEL" ] || [ ! -s "$VOICE_MODEL" ]; then
+    fail="Whisper model file is missing or empty"
+  elif ! voice_tools_ok; then
+    fail="voice tools did not run (whisper-cli, ffmpeg, espeak-ng)"
+  elif [ -n "${VOICE_INPUT:-}" ] && [ ! -e "$VOICE_INPUT" ]; then
+    fail="button input device not found: $VOICE_INPUT"
+  else
+    out=$(cd "$DATA_DIR" && "$JARVIS" voice status 2>/dev/null) || out=""
+    if ! printf '%s' "$out" | grep -q '"configured":true'; then
+      fail="gateway voice status is not configured"
+    fi
+  fi
+  if [ -n "$fail" ]; then
+    say "Voice not verified: $fail (required)."
+    add_missing "voice"
+  else
+    say "Voice: Whisper model, tools and gateway voice status verified."
+  fi
+}
+
+verify_lan() {
+  [ -n "${LAN_ADDR:-}" ] || return 0
+  if ! lan_on_interface "$LAN_ADDR"; then
+    say "LAN HTTP: $LAN_ADDR is not on a local network interface (required)."
+    add_missing "lan http"
+    return 0
+  fi
+  local port="${JARVIS_PORT:-8765}" code=""
+  if command -v curl >/dev/null 2>&1; then
+    code=$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://$LAN_ADDR:$port/v1/status" 2>/dev/null || true)
+  fi
+  if [ -n "$code" ] && [ "$code" != "000" ]; then
+    say "LAN HTTP: gateway answers on http://$LAN_ADDR:$port (cleartext; use only on an encrypted network)."
+  else
+    say "LAN HTTP: gateway is not listening on $LAN_ADDR:$port (required)."
+    add_missing "lan http"
+  fi
+}
+
+verify_dashboard() {
+  [ -n "${SUPABASE_URL:-}" ] && [ -n "${SUPABASE_ANON_KEY:-}" ] && [ -n "${OWNER_ID:-}" ] || return 0
+  local fail="" token="" port="${JARVIS_PORT:-8765}" code=""
+  if [ ! -s "$DASH_ENV" ]; then
+    fail="dashboard settings file is missing"
+  elif [ ! -s "$DATA_DIR/dashboard-token.json" ]; then
+    fail="dashboard token file is missing"
+  elif ! supabase_ok "$SUPABASE_URL" "$SUPABASE_ANON_KEY"; then
+    fail="Supabase did not accept the project URL and anon key"
+  else
+    if command -v python3 >/dev/null 2>&1; then
+      token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("token", ""))' "$DATA_DIR/dashboard-token.json" 2>/dev/null || true)
+    fi
+    [ -n "$token" ] || token=$(sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' "$DATA_DIR/dashboard-token.json" 2>/dev/null | head -n 1)
+    if [ -z "$token" ] || ! [[ "$token" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+      fail="dashboard token is missing or invalid"
+    elif command -v curl >/dev/null 2>&1; then
+      code=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+        curl -sS --max-time 5 -K - -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/v1/status" 2>/dev/null || true)
+      [ "$code" = "200" ] || fail="gateway rejected the dashboard token"
+    else
+      fail="curl is missing, so the dashboard token could not be checked"
+    fi
+  fi
+  if [ -n "$fail" ]; then
+    say "Dashboard not verified: $fail (required)."
+    add_missing "dashboard"
+  else
+    say "Dashboard: Supabase project and gateway token verified."
+  fi
+}
+
 start_embedder() {
   load_env
   [ -n "${XCORE_EMBED_MODEL:-}" ] || return 0
@@ -965,6 +1152,10 @@ configure_after_start() {
   fi
   verify_mcp_after_start
   check_second_a10
+  verify_telegram
+  verify_backup
+  verify_voice
+  verify_lan
 }
 
 finish_setup_summary() {
@@ -1672,6 +1863,7 @@ setup() {
     rm -f "$DASH_ENV" "$DASH_PID"
     say "Dashboard settings removed."
   fi
+  verify_dashboard
   local reply
   reply=$(cd "$DATA_DIR" && "$JARVIS" chat "calculate 24 * 7" 2>&1 || true)
   if printf '%s' "$reply" | grep -q '"reply":"168"'; then
@@ -1711,9 +1903,67 @@ except Exception:
   fi
 }
 
+format_command() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json, sys
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw)
+except Exception:
+    print(raw.rstrip())
+    sys.exit(0)
+def val(v):
+    if v is None:
+        return "none"
+    if v is True:
+        return "yes"
+    if v is False:
+        return "no"
+    if isinstance(v, (dict, list)):
+        return json.dumps(v)
+    return str(v)
+def show(v, indent=0):
+    pad = "  " * indent
+    if isinstance(v, dict):
+        if not v:
+            print(pad + "none")
+            return
+        for k, x in v.items():
+            if isinstance(x, (dict, list)) and x:
+                print(f"{pad}{k}:")
+                show(x, indent + 1)
+            else:
+                print(f"{pad}{k}: {val(x)}")
+    elif isinstance(v, list):
+        for item in v:
+            if isinstance(item, dict):
+                parts = [f"{k}: {val(x)}" for k, x in item.items() if x not in (None, "", [], {})]
+                print(f"{pad}- " + ", ".join(parts))
+            else:
+                print(f"{pad}- {val(item)}")
+    else:
+        print(pad + val(v))
+if isinstance(data, dict) and isinstance(data.get("reply"), str):
+    print(data["reply"].rstrip())
+else:
+    show(data)'
+  else
+    cat
+  fi
+}
+
+show_cli() {
+  local out=""
+  if out=$(cd "$DATA_DIR" && "$JARVIS" "$@" 2>&1); then
+    printf '%s\n' "$out" | format_command
+  else
+    say "X is not responding. Check: xcore status"
+  fi
+}
+
 print_help() {
   say "Type a message to talk to X. Offline rules like \"calculate 24 * 7\" need no network."
-  say "Commands: /status /tasks /reminders /doctor /help /exit"
+  say "Commands: /status /tasks /reminders /nodes /jobs /doctor /help /exit"
 }
 
 open_chat() {
@@ -1754,16 +2004,22 @@ open_chat() {
         print_help
         ;;
       /status)
-        (cd "$DATA_DIR" && "$JARVIS" status) || say "X is not responding."
+        show_cli status
         ;;
       /tasks)
-        (cd "$DATA_DIR" && "$JARVIS" tasks) || say "X is not responding."
+        show_cli tasks
         ;;
       /reminders)
-        (cd "$DATA_DIR" && "$JARVIS" reminders list) || say "X is not responding."
+        show_cli reminders list
+        ;;
+      /nodes)
+        show_cli nodes
+        ;;
+      /jobs)
+        show_cli jobs
         ;;
       /doctor)
-        (cd "$DATA_DIR" && "$JARVIS" doctor) || say "X is not responding."
+        show_cli doctor
         ;;
       /*)
         say "Unknown command. Try /help."
@@ -1916,7 +2172,13 @@ case "${1:-}" in
     fi
     start_gateway || die "Could not start the gateway."
     load_env
-    (cd "$DATA_DIR" && "$JARVIS" chat "$@")
+    chat_out=""
+    if chat_out=$(cd "$DATA_DIR" && "$JARVIS" chat "$@" 2>&1); then
+      printf '%s\n' "$chat_out" | format_chat
+    else
+      printf '%s\n' "$chat_out" >&2
+      exit 1
+    fi
     ;;
   *)
     [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
@@ -1927,6 +2189,19 @@ case "${1:-}" in
       start_gateway || die "Could not start the gateway."
     fi
     load_env
-    (cd "$DATA_DIR" && "$JARVIS" "$@")
+    case "${1:-}" in
+      status | doctor | tasks | reminders | nodes | jobs)
+        show_cli "$@"
+        ;;
+      google)
+        if [ "${2:-}" = "accounts" ]; then show_cli "$@"; else (cd "$DATA_DIR" && "$JARVIS" "$@"); fi
+        ;;
+      voice)
+        if [ "${2:-}" = "status" ]; then show_cli "$@"; else (cd "$DATA_DIR" && "$JARVIS" "$@"); fi
+        ;;
+      *)
+        (cd "$DATA_DIR" && "$JARVIS" "$@")
+        ;;
+    esac
     ;;
 esac
