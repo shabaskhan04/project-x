@@ -1,3 +1,39 @@
+## Instant local commands in rules · 2026-12-18
+
+Added deterministic instant commands that run before any model call:
+
+- `crates/jarvis-android/src/instant.rs`: parses and runs time, volume
+  (percent, up, down), brightness (percent, raw 0–255, up, down), torch,
+  media (play, pause, next, previous), timer and open app. Each device command
+  builds a closed root shell line (`su -c`) from fixed words and validated
+  numbers only. No user text reaches the shell. Open app resolves only
+  installed packages from `cmd package list packages` and then runs `monkey`;
+  unknown or ambiguous names reply “I don't have that app.”
+- `crates/jarvis-core/src/lib.rs`: `Proc::root` runs one allowlisted root line
+  on Android with a 2 second deadline and 32 KiB output limit. It accepts only
+  commands starting with `cmd`, `settings`, `am`, `input`, `monkey` or `date`
+  and rejects any shell characters.
+- `crates/jarvis-brain`: `time` (and “what time is it”) returns the local time
+  from the clock and time zone. `rules::rule` maps the instant commands to
+  brain commands, so the brain executes them as `Command` turns before the
+  router or chat model. MCP `ask` turns cannot run device commands.
+- `jarvis-android::Control::request` now accepts only `device ...` lines.
+  Natural phrases (“turn on the flashlight”, “set volume to 40%”, “open
+  settings”) go through the brain instant rules and need no confirmation.
+  `jarvis device ...` actions keep their 30 second confirmation and undo.
+- Existing `timer 2 minutes` still creates a reminder; `set timer ...` and
+  `start timer ...` open the Android timer.
+- Tests: `jarvis-android` instant parse/reply/root-line tests and updated
+  device request test; `jarvis-brain` rule tests with a fake phone root
+  process proving no model call, MCP block and malicious text never reaches
+  the shell; `jarvis-gateway` test that `time` returns a command turn with no
+  queued job. Updated `docs/stage-10.md`.
+
+Verification on host: `cargo test -p jarvis-android -p jarvis-brain` passed
+(6 and 17 tests plus doc test) and the gateway time test passed. No real
+phone, root shell or physical volume, brightness, torch, media, timer or app
+launch was checked. Device checks are deferred to `docs/device-checklist.md`.
+
 ## Live setup checks and readable chat commands · 2026-12-18
 
 `xcore.sh setup` now verifies the remaining required services with safe live

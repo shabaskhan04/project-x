@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
+mod instant;
+pub use instant::{Brightness, Instant, OpenApp, Volume};
+
 mod table;
 use table::{Risk, TABLE};
 /// Reserved for a future separately authorized telephony implementation.
@@ -184,17 +187,7 @@ impl Control {
             return None;
         }
         let lower = input.trim().to_ascii_lowercase();
-        let volume;
-        let s = match lower.as_str() {
-            "turn on the flashlight" => "torch on",
-            "turn off the flashlight" => "torch off",
-            "open settings" => "open settings",
-            s if s.starts_with("set volume to ") => {
-                volume = format!("volume {}", &s[14..]);
-                &volume
-            }
-            s => s.strip_prefix("device ")?,
-        };
+        let s = lower.strip_prefix("device ")?;
         if let Some(Action::Entry(i)) = parse(s) {
             let (name, r, args) = TABLE[i];
             if r == Risk::Read {

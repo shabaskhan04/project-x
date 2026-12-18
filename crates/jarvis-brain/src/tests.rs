@@ -1,6 +1,7 @@
 use super::*;
 use jarvis_core::Fake;
 use jarvis_storage::retrieval::FakeEmbedder;
+use std::cell::RefCell;
 fn setup() -> Brain<Mock, Fake, FakeEmbedder> {
     Brain::new(
         Store::open(":memory:").unwrap(),
@@ -84,11 +85,11 @@ fn complexity_routing() {
     ));
     assert_eq!(b.model.calls.last(), Some(&Task::Chat));
 }
-fn ask(b: &mut TestBrain, s: &str) -> Reply {
+fn ask<M: Model, C: Clock + Proc>(b: &mut Brain<M, C, FakeEmbedder>, s: &str) -> Reply {
     b.handle(s, Context::default()).unwrap()
 }
 #[track_caller]
-fn check(b: &mut TestBrain, s: &str, expected: &str) {
+fn check<M: Model, C: Clock + Proc>(b: &mut Brain<M, C, FakeEmbedder>, s: &str, expected: &str) {
     assert!(matches!(ask(b,s),Reply::Text(t) if t==expected));
 }
 #[test]
@@ -160,7 +161,11 @@ fn golden_conversations() {
 fn slash_commands_are_readable() {
     let mut b = setup();
     check(&mut b, "/status", "Ready.");
-    check(&mut b, "/help", "Try remember, search, remind, vault or calculate.");
+    check(
+        &mut b,
+        "/help",
+        "Try remember, search, remind, vault or calculate.",
+    );
     check(&mut b, "/tasks", "I don't have that.");
     check(&mut b, "/nodes", "I don't have that.");
     check(&mut b, "/remind in 2 minutes | water", "Reminder set.");
@@ -439,6 +444,100 @@ fn conversational_decision_memory_sequence() {
         Reply::Text(t) => assert!(t.contains("2025-01-06"), "{t}"),
         _ => panic!("expected text"),
     }
+}
+
+struct Phone {
+    root: RefCell<Vec<String>>,
+    now: i64,
+}
+impl Clock for Phone {
+    fn sleep_ms(&self, _ms: u64) {}
+    fn unix_seconds(&self) -> Option<i64> {
+        Some(self.now)
+    }
+    fn elapsed_ms(&self) -> u128 {
+        0
+    }
+}
+impl Proc for Phone {
+    fn pid(&self) -> u32 {
+        1
+    }
+    fn root(&self, command: &str) -> std::result::Result<String, jarvis_core::Error> {
+        self.root.borrow_mut().push(command.to_string());
+        Ok(match command {
+            "settings get system screen_brightness" => "127\n",
+            "cmd media_session volume --stream 3 --get" => "[v] volume is 5 in range [0..15]\n",
+            "cmd package list packages" => {
+                "package:com.whatsapp\npackage:com.android.settings\npackage:com.android.chrome"
+            }
+            _ => "",
+        }
+        .into())
+    }
+}
+
+#[test]
+fn instant_local_commands_run_by_rules_before_model() {
+    let mut b: Brain<Mock, Phone, FakeEmbedder> = Brain::new(
+        Store::open(":memory:").unwrap(),
+        Mock::default(),
+        Phone {
+            root: RefCell::new(Vec::new()),
+            now: 1736172300,
+        },
+        FakeEmbedder,
+        "UTC",
+    );
+    check(&mut b, "time", "It is 14:05.");
+    check(&mut b, "what time is it?", "It is 14:05.");
+    assert!(b.clock.root.borrow().is_empty());
+    check(&mut b, "volume 40%", "Volume set to 40%.");
+    assert_eq!(
+        *b.clock.root.borrow(),
+        [
+            "cmd media_session volume --stream 3 --get",
+            "cmd media_session volume --stream 3 --set 6"
+        ]
+    );
+    check(&mut b, "brightness 50%", "Brightness set to 50%.");
+    check(&mut b, "turn on the flashlight", "Flashlight on.");
+    check(&mut b, "media next", "Next track.");
+    check(
+        &mut b,
+        "set timer for 5 minutes",
+        "Timer set for 5 minutes.",
+    );
+    check(&mut b, "open whatsapp", "Opening whatsapp.");
+    assert_eq!(
+        b.clock.root.borrow().last().unwrap(),
+        "monkey -p com.whatsapp -c android.intent.category.LAUNCHER 1"
+    );
+    check(&mut b, "open missingapp", "I don't have that app.");
+    // None of the instant commands reached the model.
+    assert!(b.model.calls.is_empty());
+    // The existing timer phrasing still creates a reminder.
+    check(&mut b, "timer 2 minutes", "Reminder set.");
+
+    let mut b: Brain<Mock, Phone, FakeEmbedder> = Brain::new(
+        Store::open(":memory:").unwrap(),
+        Mock::default(),
+        Phone {
+            root: RefCell::new(Vec::new()),
+            now: 1736172300,
+        },
+        FakeEmbedder,
+        "UTC",
+    );
+    let mut ctx = Context::default();
+    ctx.config.channel = Channel::Mcp;
+    assert!(matches!(
+        b.handle("torch on", ctx).unwrap(),
+        Reply::Text(t) if t == "Unavailable."
+    ));
+    assert!(b.clock.root.borrow().is_empty());
+    let _ = b.handle("volume 40%; reboot", Context::default()).unwrap();
+    assert!(b.clock.root.borrow().is_empty());
 }
 
 #[test]

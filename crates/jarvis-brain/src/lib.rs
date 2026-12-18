@@ -4,7 +4,7 @@ mod tests;
 pub use router::grammar;
 mod model;
 mod rules;
-use jarvis_core::{Clock, Secret};
+use jarvis_core::{Clock, Proc, Secret};
 use jarvis_storage::{
     retrieval::{Answer, Channel, Config, Embedder},
     time, Error, Listing, Message, Result, Store,
@@ -64,7 +64,7 @@ pub struct Brain<M, C, E> {
     last_meta: Option<String>,
     pub tape: Tape,
 }
-impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
+impl<M: Model, C: Clock + Proc, E: Embedder> Brain<M, C, E> {
     pub fn new(db: Store, model: M, clock: C, embed: E, zone: &str) -> Self {
         Self {
             db,
@@ -757,6 +757,22 @@ impl<M: Model, C: Clock, E: Embedder> Brain<M, C, E> {
             }
             Calculate(expr) => {
                 Reply::Text(rules::calculate(expr).ok_or(Error::Invalid)?.to_string())
+            }
+            Time => {
+                let z = jiff::tz::TimeZone::get(&self.zone).unwrap_or(jiff::tz::TimeZone::UTC);
+                match jiff::Timestamp::from_second(c.now) {
+                    Ok(timestamp) => {
+                        let time = timestamp.to_zoned(z).datetime();
+                        Reply::Text(format!("It is {:02}:{:02}.", time.hour(), time.minute()))
+                    }
+                    Err(_) => fixed("unavailable"),
+                }
+            }
+            Instant(cmd) => {
+                if matches!(c.channel, Channel::Mcp) {
+                    return Ok(fixed("unavailable"));
+                }
+                Reply::Text(cmd.run(&self.clock))
             }
             Cancel(rec, id) => {
                 let id = id

@@ -149,3 +149,14 @@ on a real A10 with the owner's own data and synthetic secrets.
 - [ ] With local embedding enabled (bge-small-en-v1.5 Q8), confirm the first start auto-activates an index, a new memory chunk is indexed by the background loop, and lexical fallback still answers when the embedder is stopped.
 - [ ] Measure gateway RSS (estimate 25-50 MB), embedder RSS (60-90 MB), Whisper transient (120-160 MB) and espeak transient (10-20 MB). Confirm R1 registration uses required_mb 700 and the governor refuses when memory is short.
 - [ ] Confirm the dashboard Conversations, Memory chunks, Queue, Voice and Workers/Nodes views show real gateway data or an empty state, and that only owner requests pass the direct allowlist.
+
+## Instant local commands (2026-12-18)
+
+Host tests cover parsing, fixed root lines and brain rule routing with fakes.
+Do not tick these until they run on the real rooted A10.
+
+- [ ] With Magisk root granted, send `time`, `volume 40%`, `volume up`, `volume down`, `brightness 50%`, `brightness up`, `torch on`, `torch off`, `media pause`, `media play`, `media next`, `media previous`, `set timer for 2 minutes` and `open settings` through local chat. Confirm each reply appears in under a second and the phone state changes. Measure the time from send to reply.
+- [ ] Run `open whatsapp` and one app name that is not installed, and one name that matches more than one package. Confirm the installed app opens, the missing app replies "I don't have that app.", and no package runs for a rejected name.
+- [ ] Confirm root is not prompted repeatedly, `su -c` works for `cmd`, `settings`, `am`, `input`, `monkey`, and a missing `su` returns "Unavailable on this device." without crashing the gateway.
+- [ ] Confirm Telegram owner text also runs instant rules, while MCP `ask` cannot run them, and fetched or tool text never triggers them.
+- [ ] Confirm `jarvis device volume 40%` still asks for confirmation within 30 seconds and undo still works.

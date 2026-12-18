@@ -51,6 +51,10 @@ pub trait Proc {
     fn android(&self, _args: &[&str]) -> Result<String, Error> {
         Err(Error::Unavailable)
     }
+    /// Run one closed root shell line built from fixed words and numbers.
+    fn root(&self, _command: &str) -> Result<String, Error> {
+        Err(Error::Unavailable)
+    }
     fn timezone(&self) -> Option<String> {
         None
     }
@@ -197,6 +201,88 @@ impl Proc for System {
                     .map_err(|_| Error::Unavailable)?;
                 f.write_all(&bytes).map_err(|_| Error::Unavailable)?;
                 return Ok(String::new());
+            }
+            String::from_utf8(bytes).map_err(|_| Error::Unavailable)
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result
+    }
+    fn root(&self, command: &str) -> Result<String, Error> {
+        use std::os::fd::AsRawFd;
+        use std::process::{Command, Stdio};
+        if !cfg!(target_os = "android") || command.is_empty() || command.len() > 256 {
+            return Err(Error::Unavailable);
+        }
+        let mut tokens = command.split(' ');
+        if !matches!(
+            tokens.next(),
+            Some("cmd" | "settings" | "am" | "input" | "monkey" | "date")
+        ) || !tokens.all(|token| {
+            !token.is_empty()
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._:-=/%+,".contains(&b))
+        }) {
+            return Err(Error::Unavailable);
+        }
+        let mut child = Command::new("su")
+            .args(["-c", command])
+            .env_clear()
+            .env(
+                "PATH",
+                "/system/bin:/system/xbin:/sbin:/vendor/bin:/product/bin",
+            )
+            .env("ANDROID_ROOT", "/system")
+            .env("ANDROID_DATA", "/data")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| Error::Unavailable)?;
+        let start = self.elapsed_ms();
+        let result = (|| {
+            let mut stdout = child.stdout.take().ok_or(Error::Unavailable)?;
+            let mut stderr = child.stderr.take().ok_or(Error::Unavailable)?;
+            for fd in [stdout.as_raw_fd(), stderr.as_raw_fd()] {
+                // SAFETY: these are live, exclusively owned pipe read ends.
+                if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+                    return Err(Error::Unavailable);
+                }
+            }
+            let mut bytes = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                if self.elapsed_ms() - start >= 2000 {
+                    return Err(Error::Unavailable);
+                }
+                match stderr.read(&mut buf) {
+                    Ok(0) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                    _ => return Err(Error::Unavailable),
+                }
+                match stdout.read(&mut buf) {
+                    Ok(0) => {
+                        if let Some(status) = child.try_wait().map_err(|_| Error::Unavailable)? {
+                            if !status.success() || !matches!(stderr.read(&mut buf), Ok(0)) {
+                                return Err(Error::Unavailable);
+                            }
+                            break;
+                        }
+                    }
+                    Ok(n) => {
+                        if bytes.len() + n > 32768 {
+                            return Err(Error::TooLarge);
+                        }
+                        bytes.extend_from_slice(&buf[..n]);
+                        continue;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => (),
+                    _ => return Err(Error::Unavailable),
+                }
+                self.sleep_ms(5);
             }
             String::from_utf8(bytes).map_err(|_| Error::Unavailable)
         })();

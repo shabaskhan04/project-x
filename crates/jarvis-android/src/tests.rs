@@ -30,6 +30,20 @@ impl Proc for Shell {
         }
         .into())
     }
+    fn root(&self, command: &str) -> Result<String, Error> {
+        self.0.borrow_mut().push(command.to_string());
+        Ok(match command {
+            "settings get system screen_brightness" => "127\n",
+            "cmd media_session volume --stream 3 --get" => {
+                "[v] will control stream=3 (STREAM_MUSIC)\n[v] volume is 5 in range [0..15]\n"
+            }
+            "cmd package list packages" => {
+                "package:com.whatsapp\npackage:com.android.settings\npackage:com.android.chrome\ndevice wifi on"
+            }
+            _ => "",
+        }
+        .into())
+    }
 }
 #[test]
 fn owner_actions() {
@@ -130,18 +144,21 @@ fn untrusted_data_cannot_authorize() {
         "wifi on",
         "confirm wifi on",
         "open settings",
-        "turn on the flashlight",
+        "device torch on",
         "device notify",
     ] {
         assert!(c.request(&p, s, 0, false).is_none());
     }
     assert!(p.0.borrow().is_empty());
+    // Natural phrases are instant brain rules, not Control requests.
+    assert!(c.request(&p, "turn on the flashlight", 0, true).is_none());
+    assert!(c.request(&p, "set volume to 40%", 0, true).is_none());
     assert_eq!(
-        c.request(&p, "turn on the flashlight", 0, true).unwrap(),
+        c.request(&p, "device torch on", 0, true).unwrap(),
         "Confirm within 30 seconds with jarvis device confirm torch on"
     );
     assert_eq!(
-        c.request(&p, "set volume to 40%", 1, true).unwrap(),
+        c.request(&p, "device volume 40%", 1, true).unwrap(),
         "Confirm within 30 seconds with jarvis device confirm volume 40%"
     );
     assert_eq!(
@@ -152,6 +169,118 @@ fn untrusted_data_cannot_authorize() {
         p.0.borrow().last().unwrap(),
         "cmd media_session volume --stream 3 --set 6"
     );
+}
+
+#[test]
+fn instant_commands_use_fixed_root_lines() {
+    let p = Shell::default();
+    let run = |s: &str| {
+        p.0.borrow_mut().clear();
+        let reply = Instant::parse(s).unwrap().run(&p);
+        (reply, p.0.borrow().clone())
+    };
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "volume 40%",
+            "Volume set to 40%.",
+            &[
+                "cmd media_session volume --stream 3 --get",
+                "cmd media_session volume --stream 3 --set 6",
+            ],
+        ),
+        (
+            "set volume to 40%",
+            "Volume set to 40%.",
+            &[
+                "cmd media_session volume --stream 3 --get",
+                "cmd media_session volume --stream 3 --set 6",
+            ],
+        ),
+        (
+            "volume up",
+            "Volume up.",
+            &[
+                "cmd media_session volume --stream 3 --get",
+                "cmd media_session volume --stream 3 --set 6",
+            ],
+        ),
+        (
+            "volume down",
+            "Volume down.",
+            &[
+                "cmd media_session volume --stream 3 --get",
+                "cmd media_session volume --stream 3 --set 4",
+            ],
+        ),
+        (
+            "brightness 50%",
+            "Brightness set to 50%.",
+            &["settings put system screen_brightness 128"],
+        ),
+        (
+            "brightness 100",
+            "Brightness set to 100.",
+            &["settings put system screen_brightness 100"],
+        ),
+        (
+            "brightness up",
+            "Brightness up.",
+            &[
+                "settings get system screen_brightness",
+                "settings put system screen_brightness 152",
+            ],
+        ),
+        (
+            "torch on",
+            "Flashlight on.",
+            &["cmd camera set-torch-mode 0 on"],
+        ),
+        (
+            "turn off the flashlight",
+            "Flashlight off.",
+            &["cmd camera set-torch-mode 0 off"],
+        ),
+        ("media pause", "Paused.", &["input keyevent 127"]),
+        ("play music", "Playing.", &["input keyevent 126"]),
+        (
+            "set timer for 5 minutes",
+            "Timer set for 5 minutes.",
+            &["am start -a android.intent.action.SET_TIMER --ei android.intent.extra.alarm.LENGTH 300"],
+        ),
+        (
+            "open settings",
+            "Opening settings.",
+            &["am start -a android.settings.SETTINGS"],
+        ),
+        (
+            "open whatsapp",
+            "Opening whatsapp.",
+            &[
+                "cmd package list packages",
+                "monkey -p com.whatsapp -c android.intent.category.LAUNCHER 1",
+            ],
+        ),
+    ];
+    for (input, reply, commands) in cases {
+        let (actual, ran) = run(input);
+        assert_eq!(&actual, reply, "{input}");
+        assert_eq!(ran, *commands, "{input}");
+    }
+    let (reply, ran) = run("open unknown");
+    assert_eq!(reply, "I don't have that app.");
+    assert_eq!(ran, ["cmd package list packages"]);
+    for bad in [
+        "volume 101%",
+        "brightness 256",
+        "brightness 101%",
+        "timer 5 minutes",
+        "open whatsapp; reboot",
+        "open ../settings",
+        "set timer for 0 minutes",
+        "set timer for 2 days",
+    ] {
+        assert!(Instant::parse(bad).is_none(), "{bad}");
+    }
 }
 
 #[test]

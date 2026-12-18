@@ -31,10 +31,23 @@ after a side effect. Check the device before retrying. A successful exit does
 not guarantee a physical change. Unsupported torch syntax fails closed.
 Screenshots are limited to 8 MiB, command output to 32 KiB.
 
-Local chat also accepts “turn on the flashlight”, “turn off the flashlight”,
-“set volume to 40%” and “open settings”. The brain can suggest a command
-for a validated matching “please ACTION” router request. The offline gateway
-has no live router model. Only direct local input reaches execution.
+Instant local commands are deterministic brain rules. They run before any
+model call and use fixed root shell lines (`su -c`) built from constant words
+and validated numbers only. No user text reaches the shell. Supported inputs:
+`time` (and “what time is it”), `volume N%` / `volume up` / `volume down`,
+`brightness N%` / `brightness N` (0–255) / brightness up/down, `torch on|off`
+and “turn on/off the flashlight”, `media play|pause|next|previous` (also
+`play`, `pause`, `play music`, `pause music`, `next song`, `previous song`),
+`set timer for N seconds|minutes|hours` (also `start timer ...`), and
+`open NAME` (settings, wifi or an installed app resolved from
+`cmd package list packages`, then launched with `monkey`). Unknown apps fail
+with “I don't have that app.” MCP `ask` turns cannot run device commands.
+
+Natural phrases such as “turn on the flashlight”, “set volume to 40%” and
+“open settings” now run through these rules without a confirmation step.
+`jarvis device ...` actions are unchanged and still require confirmation for
+changes. The brain can suggest a command for a validated matching “please
+ACTION” router request. The offline gateway has no live router model.
 The scheduler Delivery adapter posts generic reminders under stable tags
 without forwarding reminder bodies. It requires a running scheduler with
 that sink selected. No calls or SMS.

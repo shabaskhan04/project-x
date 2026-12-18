@@ -78,6 +78,18 @@ async fn contract() {
     assert_eq!(gate.authorize(t, "status", 119).err(), Some(LIMIT));
     assert!(gate.authorize(t, "status", 120).is_ok());
 }
+#[test]
+fn instant_time_command_skips_model_and_queue() {
+    let g = setup();
+    let mut gate = g.lock().unwrap();
+    let (_, turn) = gate
+        .task_turn_confirmed("time", Channel::Api, "api", "chat", 1736172300, false, None)
+        .unwrap();
+    assert_eq!(turn.route, "command");
+    assert!(turn.reply.starts_with("It is ") && turn.reply.ends_with('.'));
+    assert!(turn.job_id.is_none());
+}
+
 #[tokio::test]
 async fn telemetry_reports_device_and_api_usage() {
     let g = setup();

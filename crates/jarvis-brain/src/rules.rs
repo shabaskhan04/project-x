@@ -15,6 +15,8 @@ pub(crate) enum Command<'a> {
     Alarm(&'a str),
     Cloud(bool),
     Calculate(&'a str),
+    Time,
+    Instant(jarvis_android::Instant),
     Fixed(&'static str),
 }
 pub(crate) fn rule(input: &str) -> Option<Command<'_>> {
@@ -46,6 +48,15 @@ pub(crate) fn rule(input: &str) -> Option<Command<'_>> {
         };
     }
     let s = lower.trim_end_matches('?');
+    if matches!(
+        s,
+        "time" | "what time is it" | "what's the time" | "what is the time" | "current time"
+    ) {
+        return Some(Time);
+    }
+    if let Some(cmd) = jarvis_android::Instant::parse(s) {
+        return Some(Instant(cmd));
+    }
     Some(match s {
         "what do you know" | "what do you know about me" | "what-do-you-know" => {
             List(Listing::Facts)
