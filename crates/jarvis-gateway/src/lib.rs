@@ -8,6 +8,7 @@ mod cortex;
 mod google;
 mod intents;
 mod mcp;
+mod notify;
 mod peer;
 mod providers;
 mod secrets;
@@ -212,6 +213,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/cortex/proactive", "admin"),
     ("GET", "/v1/cortex/peer", "status"),
     ("POST", "/v1/cortex/peer", "admin"),
+    ("GET", "/v1/notifications", "status"),
+    ("POST", "/v1/notifications/ack", "chat"),
     ("GET", "/v1/embedding", "admin"),
     ("PUT", "/v1/embedding", "admin"),
     ("GET", "/v1/models", "admin"),
@@ -3051,6 +3054,8 @@ impl Gateway {
             ("POST", "/v1/cortex/proactive") => self.cortex_api("POST", path, &v, ts),
             ("GET", "/v1/cortex/peer") => Ok(peer::settings_json(&self.state, ts)),
             ("POST", "/v1/cortex/peer") => peer::set_settings(&self.state, &v, ts),
+            ("GET", "/v1/notifications") => notify::list(&self.state, &v),
+            ("POST", "/v1/notifications/ack") => notify::ack(&self.state, &v, ts),
             ("POST", "/v1/route") => {
                 let role = field(&v, "role")?;
                 let online = v["online"].as_bool().unwrap_or(true);

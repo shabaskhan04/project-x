@@ -37,6 +37,22 @@ create table if not exists brief_control(
 insert or ignore into brief_control(id,paused) values(1,1);
 create table if not exists brief_seen(key text primary key, seen_at integer not null);
 
+-- Durable proactive/workflow notification inbox. Suggestions accepted by the
+-- Cortex policy are recorded once per dedupe key, queued to Telegram when the
+-- owner is paired, and read or acknowledged by the Android client/dashboard.
+create table if not exists notifications(
+  id integer primary key autoincrement,
+  dedupe_key text not null unique,
+  category text not null,
+  text text not null,
+  evidence text not null default '[]',
+  inferred integer not null default 0,
+  created_at integer not null,
+  telegram integer not null default 0,
+  acknowledged_at integer
+);
+create index if not exists notifications_pending on notifications(acknowledged_at, created_at);
+
 -- Automatic encrypted backup health. No credential or snapshot content is
 -- stored here; only the last attempt, success and a safe error label.
 create table if not exists sync_status(

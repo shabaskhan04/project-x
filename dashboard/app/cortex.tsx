@@ -24,6 +24,7 @@ function useLive(token: string, path: string, tick: number, interval = 10000) {
   const [data, setData] = useState<Json>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [rev, setRev] = useState(0);
   useEffect(() => {
     let stopped = false;
     async function load() {
@@ -45,8 +46,8 @@ function useLive(token: string, path: string, tick: number, interval = 10000) {
       stopped = true;
       clearInterval(timer);
     };
-  }, [token, path, tick, interval]);
-  return { data, error, loading };
+  }, [token, path, tick, interval, rev]);
+  return { data, error, loading, reload: () => setRev((n) => n + 1) };
 }
 
 function State({ error, loading, empty }: { error: string; loading: boolean; empty?: boolean }) {
@@ -813,6 +814,8 @@ function Workflows({ token }: { token: string }) {
 function Proactive({ token }: { token: string }) {
   const [tick, setTick] = useState(0);
   const live = useLive(token, "/v1/cortex/proactive", tick, 20000);
+  const inbox = useLive(token, "/v1/notifications", tick, 15000);
+  const [ackNote, setAckNote] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState<Json | null>(null);
@@ -934,6 +937,63 @@ function Proactive({ token }: { token: string }) {
               <summary className="cursor-pointer">{h.text ?? JSON.stringify(h)}</summary>
               <JsonBlock value={h} />
             </details>
+          ))}
+        </CardContent>
+      </Card>
+      <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
+        <CardHeader className="px-5">
+          <CardTitle className="text-base font-medium">Notification inbox</CardTitle>
+          <CardDescription>
+            Delivered suggestions and workflow notices recorded on this device. The Android client reads the same inbox; acknowledging clears it here and there.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2 px-5 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                try {
+                  const r = await direct(token, "/v1/notifications/ack", "POST", { all: true });
+                  setAckNote(`Acknowledged ${r.acknowledged ?? 0} notification(s).`);
+                  inbox.reload();
+                } catch (e) {
+                  setAckNote("Acknowledge failed: " + String(e));
+                }
+              }}
+            >
+              Acknowledge all
+            </Button>
+            <Button size="sm" variant="outline" onClick={inbox.reload}>Refresh</Button>
+            {ackNote && <span className="text-xs text-muted-foreground">{ackNote}</span>}
+          </div>
+          <State error={inbox.error} loading={inbox.loading && !inbox.data} empty={!(inbox.data?.notifications ?? []).length} />
+          {(inbox.data?.notifications ?? []).map((n: Json) => (
+            <div key={String(n.id)} className={`rounded-xl border p-3 ${n.acknowledged_at ? "border-border/50 bg-background/30 opacity-70" : "border-primary/25 bg-primary/10"}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <Badge variant="outline" className="mr-2">{String(n.category ?? "general")}</Badge>
+                  {String(n.text ?? "")}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {n.telegram ? "Telegram queued" : "Inbox only"} · {new Date(Number(n.created_at ?? 0) * 1000).toLocaleString()}
+                  </span>
+                  {!n.acknowledged_at && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        await direct(token, "/v1/notifications/ack", "POST", { id: n.id });
+                        inbox.reload();
+                      }}
+                    >
+                      Acknowledge
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
           ))}
         </CardContent>
       </Card>

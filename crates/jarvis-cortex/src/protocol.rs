@@ -884,9 +884,9 @@ impl CortexRuntime {
                             code: "unavailable",
                             message: m,
                         })?;
-                        for s in &suggestions {
-                            let _ = host.notify(&s.text);
-                        }
+                        // Delivery happens in the gateway inbox (see `notify.rs`)
+                        // from the returned suggestions; the host sink is only
+                        // for workflow `notify` steps.
                     }
                 }
                 Ok(json!({

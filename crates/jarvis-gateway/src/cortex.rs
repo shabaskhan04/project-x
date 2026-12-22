@@ -371,8 +371,37 @@ impl CortexBridge {
                     // they are event-driven peer calls, not local polling.
                     if now_ms().saturating_sub(last_tick) >= tick_secs * 1000 {
                         last_tick = now_ms();
-                        if bridge.call("workflow.tick", json!({})).is_ok() {
-                            let _ = bridge.call("proactive.configure", json!({"tick": true}));
+                        let ts = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        let tick = bridge.call("workflow.tick", json!({}));
+                        // Cortex applies opt-in categories, quiet hours, snooze,
+                        // per-day caps and duplicate windows. Accepted
+                        // suggestions are recorded once here, queued to
+                        // Telegram when an owner is paired, and exposed to the
+                        // Android client and dashboard inbox.
+                        if let Ok(resp) = bridge.call("proactive.configure", json!({"tick": true}))
+                        {
+                            crate::notify::ingest(&store, &state, &resp["suggestions"], ts);
+                        }
+                        if let Ok(t) = tick {
+                            if let Some(notes) = t["notifications"].as_array() {
+                                let items: Vec<Value> = notes
+                                    .iter()
+                                    .filter_map(|n| {
+                                        n.as_str().map(|s| {
+                                            json!({
+                                                "category": "workflow",
+                                                "text": s,
+                                                "evidence": ["workflow_run"],
+                                                "inferred": false
+                                            })
+                                        })
+                                    })
+                                    .collect();
+                                crate::notify::ingest(&store, &state, &json!(items), ts);
+                            }
                         }
                     }
                 }

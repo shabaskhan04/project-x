@@ -399,7 +399,26 @@ fn cmd_extension(args: &[String]) -> Result<(), String> {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         host.now = now();
-        Ok(rt.dispatch(Some(&store), body, &mut host))
+        let mut out = rt.dispatch(Some(&store), body, &mut host);
+        // Workflow `notify` steps record into the host sink. Attach them to the
+        // tick response (bounded) so the gateway can deliver them durably
+        // through its notification inbox and Telegram outbox.
+        if op == "workflow.tick" && !host.notifications.is_empty() {
+            let notes: Vec<String> = std::mem::take(&mut host.notifications)
+                .into_iter()
+                .take(16)
+                .map(|s| s.chars().take(500).collect())
+                .collect();
+            if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&out) {
+                if v["ok"] == serde_json::Value::Bool(true) {
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("notifications".into(), serde_json::json!(notes));
+                    }
+                    out = serde_json::to_vec(&v).unwrap_or(out);
+                }
+            }
+        }
+        Ok(out)
     };
     daemon_cortex(addr, &mut handler).map_err(|e| e.to_string())
 }
