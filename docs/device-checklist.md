@@ -160,3 +160,16 @@ Do not tick these until they run on the real rooted A10.
 - [ ] Confirm root is not prompted repeatedly, `su -c` works for `cmd`, `settings`, `am`, `input`, `monkey`, and a missing `su` returns "Unavailable on this device." without crashing the gateway.
 - [ ] Confirm Telegram owner text also runs instant rules, while MCP `ask` cannot run them, and fetched or tool text never triggers them.
 - [ ] Confirm `jarvis device volume 40%` still asks for confirmation within 30 seconds and undo still works.
+
+## X Cortex — Device B and dual-device (2026-12-22)
+
+Not done in this session; do not tick until the gateway and dashboard wiring
+land and the binaries are built for Android. Full list in
+`docs/cortex/HARDWARE_CHECKLIST.md`.
+
+- [ ] Build `cortexd` for aarch64 (and armv7 if needed) with bundled SQLite; install with `scripts/cortex-android-install.sh`; confirm mode 700 directory and mode 600 identity files.
+- [ ] Pair Device A and Device B with the existing Stage 11 mTLS routine; `cortexd nodes test` passes over Wi-Fi and over private Tailscale; fails closed with networking off; a revoked peer is rejected.
+- [ ] Save, correct and delete facts on Device A; confirm sync, history, tombstones and graph cleanup on Device B, and that a corrected fact on A overrides a stale graph value after reconnect.
+- [ ] Stop Device B; confirm Device A chat, local memory, reminders and rules still work. Start Device B; confirm incremental sync resumes without duplicates.
+- [ ] Confirm a `JARVIS_CANARY_SECRET_7f3a91` vault value never appears in `graph.db`, `cortex.db`, logs, peer frames or packets.
+- [ ] Run `cortex-bench --records 1000 --records 10000 --records 50000 --records 100000` on the phone; record idle/peak RSS, latency, 24 h survival, battery %/h and battery temperature.

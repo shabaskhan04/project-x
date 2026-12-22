@@ -1,0 +1,18 @@
+id = "weekly_reflection"
+name = "Weekly Reflection"
+version = 1
+description = "Summarize progress and recurring patterns from completed tasks."
+[trigger]
+kind = "schedule"
+every_seconds = 604800
+
+[[steps]]
+id = "review"
+type = "agent"
+agent = "reflection"
+task = "Summarize weekly progress from authorized task history. Separate observations from conclusions."
+
+[[steps]]
+id = "notify"
+type = "notify"
+text = "Weekly reflection is ready."

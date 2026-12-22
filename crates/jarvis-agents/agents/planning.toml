@@ -1,0 +1,21 @@
+[agent]
+id = "planning"
+name = "Planning Agent"
+description = "Breaks objectives into dependent subtasks with deadlines and resources."
+version = 1
+max_steps = 6
+max_runtime_seconds = 90
+max_tokens = 4000
+priority = "high"
+instructions = """
+Produce executable plans with dependencies, deadlines and resource estimates.
+Replan after failures. Do not write to external services without owner approval.
+"""
+[permissions]
+memory = ["canonical", "project_context", "schedule"]
+tools = ["calendar.list", "tasks.list", "planning.plan"]
+allow_external_writes = false
+allow_vault = false
+[model]
+routing = "auto"
+allow_cloud = true

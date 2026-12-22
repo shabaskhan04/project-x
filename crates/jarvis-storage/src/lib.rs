@@ -46,12 +46,14 @@ pub struct FactProvenance {
 
 mod archive;
 mod bundle;
+mod cortex;
 mod decisions;
 mod indexing;
 mod tasks;
 mod turns;
 mod workers;
 pub use archive::MAX_ARCHIVE;
+pub use cortex::CanonicalRecord;
 pub use decisions::Decision;
 pub use indexing::IndexRow;
 pub use tasks::{Task, STATES as TASK_STATES};
@@ -206,6 +208,17 @@ fn add_task_enhancements(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     } else {
         tx.execute_batch(include_str!("015.sql"))?;
     }
+    let cortex_ready: bool = tx.query_row(
+        "select exists(select 1 from sqlite_master where type='table' and name='cortex_changes')",
+        [],
+        |r| r.get(0),
+    )?;
+    if cortex_ready {
+        tx.execute_batch("pragma user_version=16")?;
+    } else {
+        tx.execute_batch(include_str!("016.sql"))?;
+        tx.execute_batch("pragma user_version=16")?;
+    }
     Ok(())
 }
 
@@ -226,7 +239,12 @@ fn add_task_payload(tx: &rusqlite::Transaction<'_>) -> Result<()> {
 fn migrate(c: &mut Connection) -> Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
     match tx.query_row("pragma user_version", [], |r| r.get::<_, i64>(0))? {
-        15 => return Ok(()),
+        16 => return Ok(()),
+        15 => {
+            add_task_enhancements(&tx)?;
+            tx.commit()?;
+            return Ok(());
+        }
         14 => {
             add_task_enhancements(&tx)?;
             tx.commit()?;

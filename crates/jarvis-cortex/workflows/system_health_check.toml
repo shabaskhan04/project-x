@@ -1,0 +1,18 @@
+id = "system_health_check"
+name = "System Health Check"
+version = 1
+description = "Deterministic health probes for battery, memory, storage and services."
+[trigger]
+kind = "schedule"
+every_seconds = 3600
+
+[[steps]]
+id = "health"
+type = "agent"
+agent = "monitoring"
+task = "Check device health: battery, temperature, memory, storage and failed jobs."
+
+[[steps]]
+id = "notify"
+type = "notify"
+text = "System health check completed."

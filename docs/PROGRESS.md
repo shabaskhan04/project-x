@@ -1486,3 +1486,17 @@ package because two binaries are named jarvis.
 Verified CI on 8fa21ac: ci run 49525779751 passed and Stage 00 run
 49525779557 passed (NDK setup, locomo package name, Android builds, probe
 emulation).
+
+## Cortex evolution (2026-12-22)
+
+Added crates `jarvis-graph`, `jarvis-agents`, `jarvis-cortex` and a canonical
+change feed (storage migration 016, `user_version` 16) plus typed Cortex
+operations on the existing Stage 11 mTLS transport.
+
+Host checks: `cargo test --workspace --no-fail-fast` 211 passed, 0 failed
+(graph 7, agents 7, cortex 19, storage 47); `cargo fmt --check` and
+`cargo clippy --workspace --all-targets -- -D warnings` pass. Host benchmark
+(debug, synthetic): 1k/5k records, see `docs/cortex/TEST_RESULTS.md`.
+Not done: gateway chat routes, dashboard views, real model host adapter,
+Android builds, phone tests. Details and state:
+`docs/cortex/IMPLEMENTATION_STATE.md`, `docs/cortex/FINAL_REPORT.md`.

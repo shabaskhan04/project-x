@@ -274,10 +274,16 @@ pub const TABLES: &[&str] = &[
 /// Tables that are deliberately not restored from a backup because they are
 /// device-local leases or regenerable state. Active leases must never be
 /// restored as executable work on the phone.
-pub const DEVICE_LOCAL_TABLES: &[(&str, &str)] = &[(
-    "worker_leases",
-    "active worker leases are device-local and expire on their own",
-)];
+pub const DEVICE_LOCAL_TABLES: &[(&str, &str)] = &[
+    (
+        "worker_leases",
+        "active worker leases are device-local and expire on their own",
+    ),
+    (
+        "cortex_changes",
+        "canonical change feed is rebuilt from row history and is device-local",
+    ),
+];
 const LIMIT: usize = 8 * 1024 * 1024;
 type Blocks = BTreeMap<String, Vec<String>>;
 fn block(remote: &mut dyn Remote, key: &Key, data: &[u8]) -> Result<String> {

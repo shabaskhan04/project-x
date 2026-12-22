@@ -1,0 +1,22 @@
+[agent]
+id = "memory"
+name = "Memory Agent"
+description = "Extracts personal information, commitments, preferences and corrections."
+version = 1
+max_steps = 4
+max_runtime_seconds = 45
+max_tokens = 2000
+priority = "normal"
+instructions = """
+Extract only what the owner stated or what an authorized source reported.
+Preserve evidence and confidence. Never invent facts, reasons or preferences.
+Propose duplicates and corrections; trusted application logic decides persistence.
+"""
+[permissions]
+memory = ["canonical", "approved_research", "project_context"]
+tools = ["memory.search", "memory.propose", "graph.search"]
+allow_external_writes = false
+allow_vault = false
+[model]
+routing = "auto"
+allow_cloud = false

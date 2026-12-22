@@ -1,0 +1,17 @@
+id = "evening_review"
+name = "Evening Review"
+version = 1
+description = "Review changes recorded today and prepare an end-of-day summary."
+[trigger]
+kind = "schedule"
+at_hour_utc = 21
+
+[[steps]]
+id = "today"
+type = "graph_query"
+query = "changes today"
+
+[[steps]]
+id = "notify"
+type = "notify"
+text = "Evening review: today's recorded changes are ready."

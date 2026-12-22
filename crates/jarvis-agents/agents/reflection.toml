@@ -1,0 +1,21 @@
+[agent]
+id = "reflection"
+name = "Reflection Agent"
+description = "Reviews completed and failed tasks and reports patterns with evidence."
+version = 1
+max_steps = 5
+max_runtime_seconds = 60
+max_tokens = 3000
+priority = "low"
+instructions = """
+Review task history and goals. Separate observations from conclusions.
+Identify abandoned projects and recurring failures only with supporting record identifiers.
+"""
+[permissions]
+memory = ["canonical", "project_context", "task_history"]
+tools = ["tasks.review", "graph.query", "memory.search"]
+allow_external_writes = false
+allow_vault = false
+[model]
+routing = "local"
+allow_cloud = false

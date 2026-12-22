@@ -107,3 +107,11 @@ How should richer dashboard commands and views work with the status/snapshot-onl
 - **Failed cloud attempt:** an attempted provider failure is reported and not queued again, so a paid request is not duplicated.
 - **Compute cluster:** `jarvisd cluster` remains separate and is not wired into chat offload. Dashboard Workers/Nodes shows visibility only.
 - **Standalone setup:** the R1 installer remains R1-focused and now registers `required_mb=700`. Optional embedding/voice prompts were not added to that installer; docs describe the defaults and prerequisites.
+
+## Cortex (2026-12-22)
+
+- **Reserve sizing:** the request names 350 MiB for Cortex while the existing model governor uses 150 MiB. Keep the old default for existing model admission and use 350 MiB for Cortex budgets; both are configurable and must be tuned from A10 measurements.
+- **Gateway integration:** the request expects chat to use Cortex, but automatic offload changes existing chat behavior. Left unwired in this session; the intended next step is an optional peer client with local fallback. Record the owner's preferred default (opt-in or automatic) before enabling it.
+- **Cloud-authorized context:** canonical facts/records stay local-only for cloud unless the caller passes explicit `cloud_authorized`; graph records pass only if their privacy class is `public`/`internal`.
+- **Proactive schedule timezone:** workflow daily schedules run in UTC until a device time zone policy is chosen.
+- **Deletion scope:** deleting a canonical fact removes derived graph edges and decisions tied to its source id; canonical history outside the feed is unchanged.
