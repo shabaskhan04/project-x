@@ -165,6 +165,16 @@ impl Peer {
         }
     }
     fn exchange(&self, op: Op, data: &[u8]) -> Result<Vec<u8>> {
+        let timeout = if matches!(op, Op::Run(_)) {
+            75
+        } else if matches!(op, Op::Cortex(_)) {
+            100
+        } else {
+            3
+        };
+        self.exchange_for(op, data, Duration::from_secs(timeout))
+    }
+    fn exchange_for(&self, op: Op, data: &[u8], timeout: Duration) -> Result<Vec<u8>> {
         let pair = matches!(op, Op::Pair);
         let id = Identity::load(&self.fs, pair, self.dir.as_deref())?;
         let cfg = ClientConfig::builder_with_provider(provider())
@@ -178,14 +188,10 @@ impl Peer {
             "jarvis.local".try_into().map_err(invalid)?,
         )
         .map_err(invalid)?;
+        // Every exchange is bounded. The caller selects a deadline inside the
+        // same 1–100 s safety window as the default operation deadlines.
         let end = Instant::now()
-            + Duration::from_secs(if matches!(op, Op::Run(_)) {
-                75
-            } else if matches!(op, Op::Cortex(_)) {
-                100
-            } else {
-                3
-            });
+            + timeout.clamp(Duration::from_secs(1), Duration::from_secs(100));
         let socket = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1))?.into();
         let mut tls = StreamOwned::new(conn, Deadline { socket, end });
         tls.conn.complete_io(&mut tls.sock)?;
@@ -209,10 +215,16 @@ impl Peer {
     }
     /// Call one typed logical Cortex operation on the paired peer.
     pub fn cortex(&self, op: &str, data: &[u8]) -> Result<Vec<u8>> {
+        self.cortex_with_timeout(op, data, Duration::from_secs(100))
+    }
+    /// Call one Cortex operation with an explicit bounded deadline. Request
+    /// path callers use short deadlines; sync and agent runs use a bounded
+    /// larger budget.
+    pub fn cortex_with_timeout(&self, op: &str, data: &[u8], timeout: Duration) -> Result<Vec<u8>> {
         if !valid_cortex_op(op) || data.len() > MAX {
             return Err(invalid(()));
         }
-        self.exchange(Op::Cortex(op.to_string()), data)
+        self.exchange_for(Op::Cortex(op.to_string()), data, timeout)
     }
     /// Pair with a pending invite, as used by `cortexd nodes pair`.
     pub fn pair_code(&self) -> Result<()> {

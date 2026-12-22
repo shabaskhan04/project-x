@@ -40,7 +40,79 @@ use std::{
     time::Duration,
 };
 pub use telegram::poll;
-pub type Shared = Arc<Mutex<Gateway>>;
+/// Handle to the gateway. `lock()` keeps the original single-gateway API for
+/// tests and in-memory databases. File-backed deployments use `detached()`:
+/// one short-lived session with its own SQLite connections and the shared
+/// runtime, Cortex bridge and circuit breaker. No gateway mutex is held while
+/// a session waits on SQLite, inference, a tool or a remote peer.
+#[derive(Clone)]
+pub struct Shared {
+    inner: Arc<Mutex<Gateway>>,
+    db_path: Arc<str>,
+    state_path: Arc<str>,
+    delay: i64,
+    runtime: providers::Runtime,
+    cortex: Arc<cortex::CortexBridge>,
+}
+impl Shared {
+    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Gateway>> {
+        self.inner.lock()
+    }
+    pub fn file_backed(&self) -> bool {
+        self.db_path.as_ref() != ":memory:" && self.state_path.as_ref() != ":memory:"
+    }
+    /// Open an independent session for one request or loop pass.
+    pub fn detached(&self) -> Result<Gateway> {
+        if !self.file_backed() {
+            return Err(DOWN);
+        }
+        Gateway::attach(
+            &self.db_path,
+            &self.state_path,
+            self.delay,
+            self.runtime.clone(),
+            self.cortex.clone(),
+            false,
+        )
+    }
+    pub fn paths(&self) -> (String, String, i64) {
+        (
+            self.db_path.to_string(),
+            self.state_path.to_string(),
+            self.delay,
+        )
+    }
+    /// Session for background loops and channel handlers. File-backed stores
+    /// get an independent session; in-memory test stores use the shared lock.
+    pub fn session(&self) -> Result<Session<'_>> {
+        match self.detached() {
+            Ok(gateway) => Ok(Session::Owned(gateway)),
+            Err(_) => Ok(Session::Locked(self.lock().map_err(|_| DOWN)?)),
+        }
+    }
+}
+/// A gateway session borrowed for one channel operation.
+pub enum Session<'a> {
+    Owned(Gateway),
+    Locked(std::sync::MutexGuard<'a, Gateway>),
+}
+impl std::ops::Deref for Session<'_> {
+    type Target = Gateway;
+    fn deref(&self) -> &Gateway {
+        match self {
+            Session::Owned(g) => g,
+            Session::Locked(g) => g,
+        }
+    }
+}
+impl std::ops::DerefMut for Session<'_> {
+    fn deref_mut(&mut self) -> &mut Gateway {
+        match self {
+            Session::Owned(g) => g,
+            Session::Locked(g) => g,
+        }
+    }
+}
 type Result<T> = std::result::Result<T, Code>;
 const BAD: Code = Code::BAD_REQUEST;
 const DENY: Code = Code::FORBIDDEN;
@@ -1082,23 +1154,37 @@ pub struct Gateway {
     db_path: String,
 }
 impl Gateway {
-    pub fn open(path: &str, state: &str, delay: i64) -> Result<Shared> {
+    /// Build one gateway session. `fresh` marks the primary process start: the
+    /// runtime reloads from state, old tasks are pruned and the first
+    /// embedding index is created when enabled. Detached request and loop
+    /// sessions reuse the shared runtime and only open their own SQLite
+    /// connections.
+    fn attach(
+        path: &str,
+        state: &str,
+        delay: i64,
+        runtime: providers::Runtime,
+        cortex_bridge: Arc<cortex::CortexBridge>,
+        fresh: bool,
+    ) -> Result<Gateway> {
         if !(1..=60).contains(&delay) || (path == state && path != ":memory:") {
             return Err(BAD);
         }
-        let state_path = state.to_string();
         let mut db = store(Store::open(path))?;
-        // Keep the task table bounded on a 2 GB phone. Finished work older than
-        // the keep window, or beyond the row cap, is removed at startup.
-        let keep = std::env::var("JARVIS_TASK_KEEP_DAYS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(30);
-        let max = std::env::var("JARVIS_TASK_MAX")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(500);
-        let _ = db.task_prune(system().unix_seconds().unwrap_or(0), keep, max);
+        if fresh {
+            // Keep the task table bounded on a 2 GB phone. Finished work older
+            // than the keep window, or beyond the row cap, is removed at
+            // startup.
+            let keep = std::env::var("JARVIS_TASK_KEEP_DAYS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30);
+            let max = std::env::var("JARVIS_TASK_MAX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(500);
+            let _ = db.task_prune(system().unix_seconds().unwrap_or(0), keep, max);
+        }
         if state != ":memory:" {
             system().private_file(state)?;
         }
@@ -1106,34 +1192,36 @@ impl Gateway {
         sql(state.execute_batch(include_str!("state.sql")))?;
         brief::migrate(&state)?;
         secrets::migrate(&state)?;
-        let runtime = providers::Runtime::default();
-        runtime.reload(&state)?;
-        // First start with an enabled embedding backend: create and activate
-        // the matching versioned index so background indexing begins without
-        // a manual dashboard step. Existing indexes are left untouched.
-        let start_ts = system().unix_seconds().unwrap_or(0);
-        if let Ok(cfg) = providers::embedding_config(&state) {
-            if cfg["enabled"] == true && db.active_index().ok().flatten().is_none() {
-                if let (Some(provider), Some(model)) =
-                    (cfg["provider"].as_str(), cfg["model"].as_str())
-                {
-                    if !provider.is_empty()
-                        && provider != "disabled"
-                        && !model.is_empty()
-                        && db.indexes().is_ok_and(|list| {
-                            !list
-                                .iter()
-                                .any(|i| i.provider == provider && i.model == model)
-                        })
+        if fresh {
+            runtime.reload(&state)?;
+            // First start with an enabled embedding backend: create and
+            // activate the matching versioned index so background indexing
+            // begins without a manual dashboard step. Existing indexes are
+            // left untouched.
+            let start_ts = system().unix_seconds().unwrap_or(0);
+            if let Ok(cfg) = providers::embedding_config(&state) {
+                if cfg["enabled"] == true && db.active_index().ok().flatten().is_none() {
+                    if let (Some(provider), Some(model)) =
+                        (cfg["provider"].as_str(), cfg["model"].as_str())
                     {
-                        if let Ok(id) = db.index_create(
-                            provider,
-                            model,
-                            "1",
-                            cfg["dimensions"].as_i64().unwrap_or(0),
-                            start_ts,
-                        ) {
-                            let _ = db.index_activate(id, start_ts);
+                        if !provider.is_empty()
+                            && provider != "disabled"
+                            && !model.is_empty()
+                            && db.indexes().is_ok_and(|list| {
+                                !list
+                                    .iter()
+                                    .any(|i| i.provider == provider && i.model == model)
+                            })
+                        {
+                            if let Ok(id) = db.index_create(
+                                provider,
+                                model,
+                                "1",
+                                cfg["dimensions"].as_i64().unwrap_or(0),
+                                start_ts,
+                            ) {
+                                let _ = db.index_activate(id, start_ts);
+                            }
                         }
                     }
                 }
@@ -1155,8 +1243,7 @@ impl Gateway {
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|n| (1..=64).contains(n));
         brain.set_route_complexity(complexity);
-        let bridge = Arc::new(cortex::CortexBridge::from_env());
-        let mut gate = Self {
+        Ok(Self {
             db,
             state,
             brain,
@@ -1165,16 +1252,34 @@ impl Gateway {
             platform: system(),
             delay,
             executing: std::collections::HashSet::new(),
-            cortex: bridge.clone(),
+            cortex: cortex_bridge,
             db_path: path.to_string(),
-        };
+        })
+    }
+    pub fn open(path: &str, state: &str, delay: i64) -> Result<Shared> {
+        if !(1..=60).contains(&delay) || (path == state && path != ":memory:") {
+            return Err(BAD);
+        }
+        let runtime = providers::Runtime::default();
+        let bridge = Arc::new(cortex::CortexBridge::from_env());
+        let mut gate = Self::attach(path, state, delay, runtime.clone(), bridge.clone(), true)?;
         // A restart can interrupt a task between "running" and its result.
         // Recover those rows, then run ready chat tasks in a bounded batch.
         let ts = system().unix_seconds().unwrap_or(0);
+        // No runner is alive yet in a fresh process; clear old execution markers
+        // before orphaned running rows are recovered to unknown.
+        let _ = gate.state.execute_batch("delete from task_exec");
         let _ = gate.db.task_recover(ts);
         let _ = gate.resume_tasks(ts);
-        let shared = Arc::new(Mutex::new(gate));
-        bridge.spawn_sync(path.to_string(), state_path.to_string());
+        let shared = Shared {
+            inner: Arc::new(Mutex::new(gate)),
+            db_path: Arc::from(path),
+            state_path: Arc::from(state),
+            delay,
+            runtime,
+            cortex: bridge.clone(),
+        };
+        bridge.spawn_sync(path.to_string(), state.to_string());
         Ok(shared)
     }
     fn issue(&self, scopes: &str) -> Result<Secret<String>> {
@@ -1785,14 +1890,38 @@ impl Gateway {
     /// Stop a task through the owner API. A running row that the runner has
     /// not picked up yet is cancelled at once, so pause and resume still work.
     /// A task that is executing gets a cooperative cancel checkpoint.
+    fn task_executing(&self, id: i64) -> bool {
+        self.executing.contains(&id)
+            || self
+                .state
+                .query_row("select 1 from task_exec where id=?", [id], |_| Ok(()))
+                .optional()
+                .ok()
+                .flatten()
+                .is_some()
+    }
+    fn mark_executing(&self, id: i64, on: bool, ts: i64) {
+        if on {
+            let _ = self
+                .state
+                .execute("insert or replace into task_exec(id,started) values(?,?)", params![id, ts]);
+        } else {
+            let _ = self.state.execute("delete from task_exec where id=?", [id]);
+        }
+    }
     fn request_cancel(&mut self, id: i64, ts: i64) -> Result<bool> {
         let Some(task) = store(self.db.task(id))? else {
             return Ok(false);
         };
-        if task.status == "running" && !self.executing.contains(&id) {
-            return store(self.db.task_cancel(id, ts));
+        // A `running` row that a live runner owns (this session or another
+        // one) gets a cooperative cancel request, never an immediate
+        // transition that could race an external write already in flight. A
+        // running row with no live runner (for example just approved) is
+        // cancelled at once.
+        if task.status == "running" && self.task_executing(id) {
+            return store(self.db.task_request_cancel(id, ts));
         }
-        store(self.db.task_request_cancel(id, ts))
+        store(self.db.task_cancel(id, ts))
     }
     fn run_task(&mut self, id: i64, ts: i64) -> Result<()> {
         let task = store(self.db.task(id))?.ok_or(MISS)?;
@@ -2027,6 +2156,11 @@ impl Gateway {
                 processed += 1;
                 continue;
             }
+            // Mark the task as actively owned for the duration of the run so a
+            // concurrent cancel from another session is cooperative, not an
+            // immediate transition racing an external call.
+            self.mark_executing(task.id, true, ts);
+            let outcome = (|| -> Result<()> {
             match task.kind.as_str() {
                 "chat" => {
                     self.run_task(task.id, ts)?;
@@ -2050,6 +2184,10 @@ impl Gateway {
                 }
                 _ => (),
             }
+            Ok(())
+            })();
+            self.mark_executing(task.id, false, ts);
+            outcome?;
         }
         Ok(processed)
     }
@@ -2239,6 +2377,13 @@ async fn handle(State((g, local)): State<(Shared, bool)>, req: Request) -> Respo
             && parts.uri.path() == "/v1/chat";
         let value = tokio::task::spawn_blocking(move || {
             let _slot = slot;
+            // File-backed deployments run each request in its own session
+            // with separate SQLite connections, so no gateway lock is held
+            // during remote calls, inference, tools, retries or sync. Only
+            // in-memory test databases fall back to the single shared mutex.
+            if let Ok(mut session) = g.detached() {
+                return session.dispatch(&parts, &data, local);
+            }
             let mut guard = g.lock().map_err(|_| DOWN)?;
             guard.dispatch(&parts, &data, local)
         })
@@ -2267,6 +2412,12 @@ async fn handle(State((g, local)): State<(Shared, bool)>, req: Request) -> Respo
     if vault {
         let status = response.status().as_u16();
         let audit = tokio::task::spawn_blocking(move || {
+            if let Ok(session) = g_audit.detached() {
+                return sql(session.state.execute(
+                    "insert into audit(ts,code) values(?,?)",
+                    params![now()?, status],
+                ));
+            }
             let guard = g_audit.lock().map_err(|_| DOWN)?;
             sql(guard.state.execute(
                 "insert into audit(ts,code) values(?,?)",

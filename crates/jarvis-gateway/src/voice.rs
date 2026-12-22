@@ -128,7 +128,7 @@ pub(super) fn start(g: Shared) {
             if engine
                 .pipeline(&pcm, |e, t| {
                     let answer = {
-                        let mut gate = g.lock().map_err(|_| Unavailable)?;
+                        let mut gate = g.session().map_err(|_| Unavailable)?;
                         session
                             .answer(&mut gate, t, true, clock.elapsed_ms(), "button", None)
                             .map_err(|_| Unavailable)?
@@ -161,7 +161,7 @@ pub(super) fn remote(
 ) -> audio::Result<(String, Option<Vec<u8>>)> {
     use audio::Tts;
     Local::new(model).pipeline(pcm, |e, t| {
-        let mut gate = g.lock().map_err(|_| Unavailable)?;
+        let mut gate = g.session().map_err(|_| Unavailable)?;
         let Answer::Text(s) = Session::default()
             .answer(&mut gate, t, false, 0, "telegram", reply_to.as_deref())
             .map_err(|_| Unavailable)?

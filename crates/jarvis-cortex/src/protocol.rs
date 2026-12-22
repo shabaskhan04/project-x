@@ -1179,6 +1179,25 @@ pub fn call_peer(
     cfg: &ClientConfig,
     seed: u64,
 ) -> Result<Value, String> {
+    call_peer_timeout(
+        peer,
+        op,
+        payload,
+        cfg,
+        seed,
+        std::time::Duration::from_secs(100),
+    )
+}
+
+/// Same call with an explicit bounded deadline for request-path callers.
+pub fn call_peer_timeout(
+    peer: &Peer,
+    op: &str,
+    payload: Value,
+    cfg: &ClientConfig,
+    seed: u64,
+    timeout: std::time::Duration,
+) -> Result<Value, String> {
     if !CORTEX_OPS.contains(&op) {
         return Err("operation not allowed".into());
     }
@@ -1196,7 +1215,7 @@ pub fn call_peer(
     let attempts = cfg.max_attempts.max(1);
     let mut last_error = String::from("transport failed");
     for attempt in 0..attempts {
-        match peer.cortex(op, &bytes) {
+        match peer.cortex_with_timeout(op, &bytes, timeout) {
             Ok(reply) => {
                 let response: Value =
                     serde_json::from_slice(&reply).map_err(|_| "invalid response".to_string())?;

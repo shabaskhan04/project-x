@@ -10,7 +10,7 @@ use jarvis_agents::{
     AgentSet, DenyAll, FnTool, MemoryLedger, Model as AgentModel, ModelReply, ModelRequest,
     Runtime as AgentRuntime, Task as AgentTask, ToolRegistry,
 };
-use jarvis_cortex::protocol::{call_peer, ClientConfig};
+use jarvis_cortex::protocol::{call_peer_timeout, ClientConfig};
 use jarvis_services::cluster::Peer;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -138,7 +138,16 @@ impl CortexBridge {
             max_backoff_ms: 1500,
         };
         let started = now_ms();
-        match call_peer(&peer, op, payload, &cfg, seed) {
+        // Request-path operations fail fast; long-running agent, workflow and
+        // sync operations get a larger but still bounded deadline.
+        let timeout = match op {
+            "agent.execute" | "workflow.execute" | "workflow.tick" | "proactive.configure"
+            | "graph.sync" | "workflow.save" | "workflow.runs" => Duration::from_secs(20),
+            "agent.cancel" | "agent.status" | "graph.query" | "graph.expand"
+            | "cluster.capabilities" => Duration::from_secs(6),
+            _ => Duration::from_secs(4),
+        };
+        match call_peer_timeout(&peer, op, payload, &cfg, seed, timeout) {
             Ok(v) => {
                 self.record_ok(op, started);
                 Ok(v)
@@ -906,7 +915,7 @@ impl CortexHandle {
             max_attempts: 1,
             max_backoff_ms: 500,
         };
-        call_peer(&peer, op, payload, &cfg, seed)
+        call_peer_timeout(&peer, op, payload, &cfg, seed, Duration::from_secs(10))
     }
 }
 

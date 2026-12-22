@@ -1,4 +1,7 @@
 pragma secure_delete=on;
+-- Tasks that a live runner in this or another session is executing right now.
+-- Cleared at process start, where orphaned running rows become unknown.
+create table if not exists task_exec(id integer primary key, started integer not null);
 create table if not exists tokens(hash blob primary key, scopes text not null,window integer default -1,hits integer default 0);
 create table if not exists audit(id integer primary key,ts integer,code integer);
 create trigger if not exists trim_audit after insert on audit begin delete from audit where id<=new.id-4096; end;

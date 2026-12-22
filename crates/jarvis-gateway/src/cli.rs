@@ -464,8 +464,10 @@ async fn serve() -> Result<()> {
             let Some(ts) = system().unix_seconds() else {
                 continue;
             };
-            let Ok(mut guard) = loop_gate.lock() else {
-                break;
+            // The loop runs in its own session so a long task, retry delay or
+            // external call never holds the shared gateway lock.
+            let Ok(mut guard) = loop_gate.detached() else {
+                continue;
             };
             if guard.resume_tasks(ts).is_err() {
                 eprintln!("Task loop unavailable")
@@ -483,8 +485,8 @@ async fn serve() -> Result<()> {
             let Some(ts) = system().unix_seconds() else {
                 continue;
             };
-            let Ok(mut guard) = index_gate.lock() else {
-                break;
+            let Ok(mut guard) = index_gate.detached() else {
+                continue;
             };
             if guard.index_tick(ts).is_err() {
                 eprintln!("Indexing loop unavailable")
@@ -496,8 +498,8 @@ async fn serve() -> Result<()> {
         .name("reminders".into())
         .spawn(move || loop {
             system().sleep_ms(1000);
-            let Ok(mut guard) = reminder_gate.lock() else {
-                break;
+            let Ok(mut guard) = reminder_gate.detached() else {
+                continue;
             };
             let sys = system();
             let mut sink = jarvis_android::Notifications(&sys);

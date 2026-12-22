@@ -311,7 +311,9 @@ impl BotApi for Telegram {
 pub(super) fn step(g: &Shared, api: &mut impl BotApi, clock: &impl Clock) -> Result<i64> {
     let ts = clock.unix_seconds().ok_or(DOWN)?;
     let (offset, wait, next) = {
-        let gate = g.lock().map_err(|_| DOWN)?;
+        // Each block takes a detached session when the store is file-backed, so
+        // no shared gateway lock is held across Telegram network calls.
+        let gate = g.session()?;
         if let Some(token) = api.token() {
             if store(gate.db.contains_secret(token))? {
                 return Err(DENY);
@@ -365,7 +367,7 @@ pub(super) fn step(g: &Shared, api: &mut impl BotApi, clock: &impl Clock) -> Res
     if let Some((id, method, body, temp, tries)) = next {
         let result = api.call(method, &body);
         let ts = clock.unix_seconds().ok_or(DOWN)?;
-        let gate = g.lock().map_err(|_| DOWN)?;
+        let gate = g.session()?;
         match result {
             Ok(v) if temp => {
                 let mid = v["message_id"].as_i64().ok_or(DOWN)?;
@@ -397,7 +399,7 @@ pub(super) fn step(g: &Shared, api: &mut impl BotApi, clock: &impl Clock) -> Res
         };
         let ts = clock.unix_seconds().ok_or(DOWN)?;
         for u in result.as_array().ok_or(DOWN)?.iter().take(8) {
-            let mut gate = g.lock().map_err(|_| DOWN)?;
+            let mut gate = g.session()?;
             let Some(chat) = gate.claim(u)? else { continue };
             let m = &u["message"];
             let v = &m["voice"];
@@ -420,7 +422,7 @@ pub(super) fn step(g: &Shared, api: &mut impl BotApi, clock: &impl Clock) -> Res
             drop(gate);
             let (text, note) = voice_note(g, api, id, chat)
                 .unwrap_or_else(|| ("Voice unavailable. Please send text.".into(), None));
-            let gate = g.lock().map_err(|_| DOWN)?;
+            let gate = g.session()?;
             if store(gate.db.contains_secret(&text))? || jarvis_storage::looks_secret(&text) {
                 continue;
             }

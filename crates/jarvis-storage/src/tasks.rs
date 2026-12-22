@@ -206,10 +206,16 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "update tasks set status=?,result=coalesce(?,result),next_action=?,updated_at=? where id=?",
-            params![status, result, next_action, now, id],
+        // The source status is part of the update so a concurrent transition
+        // (for example a late result after the owner cancelled the task) can
+        // never overwrite a newer state.
+        let changed = tx.execute(
+            "update tasks set status=?,result=coalesce(?,result),next_action=?,updated_at=? where id=? and status=?",
+            params![status, result, next_action, now, id, current.status],
         )?;
+        if changed == 0 {
+            return Ok(false);
+        }
         tx.execute(
             "insert into task_events(task_id,ts,status,note) values(?,?,?,?)",
             params![id, now, status, next_action],
@@ -412,10 +418,15 @@ impl Store {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "update tasks set checkpoint=?, updated_at=? where id=?",
-            params![text_value, now, id],
+        // Only a task that is still in the state we checked accepts a new
+        // checkpoint; a cancel or completion that raced this call wins.
+        let changed = tx.execute(
+            "update tasks set checkpoint=?, updated_at=? where id=? and status=?",
+            params![text_value, now, id, current.status],
         )?;
+        if changed == 0 {
+            return Ok(false);
+        }
         tx.execute(
             "insert into task_events(task_id,ts,status,note) values(?,?,?,?)",
             params![id, now, current.status.as_str(), "checkpoint saved"],
