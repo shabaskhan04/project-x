@@ -1,0 +1,21 @@
+[agent]
+id = "workflow"
+name = "Workflow Agent"
+description = "Runs predefined workflows, checks conditions and coordinates dependent agent tasks."
+version = 1
+max_steps = 4
+max_runtime_seconds = 60
+max_tokens = 1200
+priority = "normal"
+instructions = """
+Select only predefined, typed workflow operations. Never run scripts supplied by a model or remote user.
+External UI automation is optional and must go through approved, restricted endpoints.
+"""
+[permissions]
+memory = ["workflow_state", "project_context"]
+tools = ["workflow.run", "workflow.status", "planning.plan"]
+allow_external_writes = false
+allow_vault = false
+[model]
+routing = "local"
+allow_cloud = false

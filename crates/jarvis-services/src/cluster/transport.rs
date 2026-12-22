@@ -105,6 +105,30 @@ enum Op {
     Pair,
     Heartbeat,
     Run(Role),
+    /// Typed logical Cortex operation. Only names from `CORTEX_OPS` are valid.
+    Cortex(String),
+}
+
+/// Logical operations that Cortex may expose over the authenticated peer
+/// channel. Names are fixed; remote callers cannot invent operations.
+pub type CortexHandler<'a> = dyn FnMut(&str, &[u8]) -> Result<Vec<u8>> + 'a;
+
+pub const CORTEX_OPS: &[&str] = &[
+    "cluster.health",
+    "cluster.capabilities",
+    "agent.execute",
+    "agent.cancel",
+    "agent.status",
+    "graph.query",
+    "graph.expand",
+    "graph.sync",
+    "memory.extract",
+    "memory.enrich",
+    "embedding.generate",
+    "workflow.execute",
+];
+fn valid_cortex_op(name: &str) -> bool {
+    CORTEX_OPS.contains(&name)
 }
 pub struct Peer {
     addr: SocketAddr,
@@ -131,8 +155,14 @@ impl Peer {
             "jarvis.local".try_into().map_err(invalid)?,
         )
         .map_err(invalid)?;
-        let end =
-            Instant::now() + Duration::from_secs(if matches!(op, Op::Run(_)) { 75 } else { 3 });
+        let end = Instant::now()
+            + Duration::from_secs(if matches!(op, Op::Run(_)) {
+                75
+            } else if matches!(op, Op::Cortex(_)) {
+                100
+            } else {
+                3
+            });
         let socket = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1))?.into();
         let mut tls = StreamOwned::new(conn, Deadline { socket, end });
         tls.conn.complete_io(&mut tls.sock)?;
@@ -153,6 +183,17 @@ impl Peer {
     }
     pub(super) fn request(&self, r: Role, data: &[u8]) -> Result<Vec<u8>> {
         self.exchange(Op::Run(r), data)
+    }
+    /// Call one typed logical Cortex operation on the paired peer.
+    pub fn cortex(&self, op: &str, data: &[u8]) -> Result<Vec<u8>> {
+        if !valid_cortex_op(op) || data.len() > MAX {
+            return Err(invalid(()));
+        }
+        self.exchange(Op::Cortex(op.to_string()), data)
+    }
+    /// Pair with a pending invite, as used by `cortexd nodes pair`.
+    pub fn pair_code(&self) -> Result<()> {
+        self.pair()
     }
 }
 trait Listener: Net {
@@ -223,6 +264,7 @@ fn handle(
         }
         _ if invite.is_some() => return Err(invalid(())),
         Op::Heartbeat => serde_json::to_vec(&Health::sample(m))?,
+        Op::Cortex(_) => return Err(invalid(())),
         Op::Run(r) => {
             if !Health::sample(m).admits(r) {
                 return Err(invalid(()));
@@ -244,6 +286,92 @@ fn handle(
     tls.sock.end = Instant::now() + Duration::from_secs(3);
     frame(&mut tls, &reply)
 }
+/// Serve the Cortex operation channel on the paired identity. Existing
+/// service roles and pairing/heartbeat frames are unchanged; Cortex operations
+/// are handled by the supplied application handler after mutual TLS and peer
+/// pin verification. Requests are bounded by the 1 MiB frame limit and the
+/// handler's own protocol validation.
+pub fn daemon_cortex(addr: SocketAddr, handler: &mut CortexHandler) -> Result<()> {
+    let fs = System::new(Default::default());
+    let mut m = ServiceManager::new(System::new(Default::default()), "").map_err(invalid)?;
+    let listener = TcpListener::bind(addr)?;
+    listener.set_nonblocking(true)?;
+    let mut invite = if fs.read("peer.der").is_err() {
+        let (code, age) = fs.take_code()?;
+        let mut invite = Invite::new(code.expose().clone(), fs.elapsed_ms())?;
+        invite.until -= age;
+        Some(invite)
+    } else {
+        None
+    };
+    loop {
+        m.tick();
+        match listener.accept() {
+            Ok((socket, _)) => {
+                let _ = handle_cortex(&fs, &mut m, socket, &mut invite, handler);
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => fs.sleep_ms(20),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn handle_cortex(
+    fs: &System,
+    m: &mut ServiceManager<System>,
+    socket: TcpStream,
+    invite: &mut Option<Invite>,
+    handler: &mut CortexHandler,
+) -> Result<()> {
+    let id = Identity::load(fs, invite.is_some())?;
+    let auth = WebPkiClientVerifier::builder_with_provider(Arc::new(id.roots), provider())
+        .build()
+        .map_err(invalid)?;
+    let cfg = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(invalid)?
+        .with_client_cert_verifier(auth)
+        .with_single_cert(id.own, id.key)
+        .map_err(invalid)?;
+    let mut tls = StreamOwned::new(
+        rustls::ServerConnection::new(Arc::new(cfg)).map_err(invalid)?,
+        Deadline {
+            socket: socket.into(),
+            end: Instant::now() + Duration::from_secs(4),
+        },
+    );
+    tls.conn.complete_io(&mut tls.sock)?;
+    Identity::check(&id.pin, tls.conn.peer_certificates())?;
+    let op: Op = serde_json::from_slice(&receive(&mut tls)?)?;
+    let body = receive(&mut tls)?;
+    let reply = match op {
+        Op::Pair => {
+            if !invite
+                .as_mut()
+                .is_some_and(|v| v.accept(&body, fs.elapsed_ms()))
+            {
+                return Err(invalid(()));
+            }
+            fs.activate()?;
+            *invite = None;
+            b"ok".to_vec()
+        }
+        _ if invite.is_some() => return Err(invalid(())),
+        Op::Heartbeat => serde_json::to_vec(&Health::sample(m))?,
+        Op::Cortex(name) => {
+            if !valid_cortex_op(&name) {
+                return Err(invalid(()));
+            }
+            // The handler owns its own time budget; keep a hard socket bound.
+            tls.sock.end = Instant::now() + Duration::from_secs(95);
+            handler(&name, &body)?
+        }
+        Op::Run(_) => return Err(invalid(())),
+    };
+    tls.sock.end = Instant::now() + Duration::from_secs(3);
+    frame(&mut tls, &reply)
+}
+
 #[derive(Deserialize)]
 struct Job {
     role: Role,

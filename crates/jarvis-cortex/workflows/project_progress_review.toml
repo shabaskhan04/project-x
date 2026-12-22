@@ -1,0 +1,22 @@
+id = "project_progress_review"
+name = "Project Progress Review"
+version = 1
+description = "Review active projects and recent activity."
+[trigger]
+kind = "manual"
+
+[[steps]]
+id = "projects"
+type = "graph_query"
+query = "active projects"
+
+[[steps]]
+id = "review"
+type = "agent"
+agent = "reflection"
+task = "Review progress of active projects using only authorized records. Cite evidence."
+
+[[steps]]
+id = "notify"
+type = "notify"
+text = "Project progress review is ready."

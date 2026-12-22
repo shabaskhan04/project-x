@@ -1,0 +1,23 @@
+id = "memory_consolidation"
+name = "Memory Consolidation"
+version = 1
+description = "Find duplicate memories and possible corrections without writing facts."
+[trigger]
+kind = "schedule"
+every_seconds = 86400
+
+[[steps]]
+id = "recent"
+type = "memory_query"
+query = "recent memories"
+
+[[steps]]
+id = "proposals"
+type = "agent"
+agent = "memory"
+task = "Suggest duplicate memories and corrections. Propose only; do not persist facts."
+
+[[steps]]
+id = "notify"
+type = "notify"
+text = "Memory consolidation proposals are ready for review."

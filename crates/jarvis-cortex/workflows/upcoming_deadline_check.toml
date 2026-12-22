@@ -1,0 +1,17 @@
+id = "upcoming_deadline_check"
+name = "Upcoming Deadline Check"
+version = 1
+description = "Check commitments that are due soon."
+[trigger]
+kind = "schedule"
+every_seconds = 21600
+
+[[steps]]
+id = "commitments"
+type = "graph_query"
+query = "commitments"
+
+[[steps]]
+id = "notify"
+type = "notify"
+text = "Upcoming deadline check completed."

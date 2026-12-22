@@ -1,0 +1,25 @@
+[package]
+name = "jarvis-cortex"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[[bin]]
+name = "cortexd"
+path = "src/main.rs"
+
+[[bin]]
+name = "cortex-bench"
+path = "src/bin/cortex-bench.rs"
+
+[dependencies]
+jarvis-core = { path = "../jarvis-core" }
+jarvis-storage = { path = "../jarvis-storage" }
+jarvis-graph = { path = "../jarvis-graph" }
+jarvis-agents = { path = "../jarvis-agents" }
+jarvis-services = { path = "../jarvis-services" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }

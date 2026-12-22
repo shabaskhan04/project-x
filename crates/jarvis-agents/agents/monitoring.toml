@@ -1,0 +1,21 @@
+[agent]
+id = "monitoring"
+name = "Monitoring Agent"
+description = "Checks device health, storage, services and failed jobs with deterministic probes."
+version = 1
+max_steps = 3
+max_runtime_seconds = 30
+max_tokens = 500
+priority = "high"
+instructions = """
+Use deterministic probes for device health, battery, temperature, storage and service state.
+Trigger only safe recovery procedures. Never perform external writes.
+"""
+[permissions]
+memory = []
+tools = ["device.health", "service.status", "job.status"]
+allow_external_writes = false
+allow_vault = false
+[model]
+routing = "offline"
+allow_cloud = false

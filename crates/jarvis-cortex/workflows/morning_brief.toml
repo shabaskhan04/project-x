@@ -1,0 +1,22 @@
+id = "morning_brief"
+name = "Morning Brief"
+version = 1
+description = "Collect active memory and commitments, then prepare a short brief."
+[trigger]
+kind = "schedule"
+at_hour_utc = 7
+
+[[steps]]
+id = "memory"
+type = "memory_query"
+query = "today reminders tasks"
+
+[[steps]]
+id = "commitments"
+type = "graph_query"
+query = "commitments"
+
+[[steps]]
+id = "notify"
+type = "notify"
+text = "Morning brief: your commitments and active records are ready."
