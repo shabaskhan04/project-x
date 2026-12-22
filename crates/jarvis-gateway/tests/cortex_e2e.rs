@@ -383,11 +383,10 @@ async fn gateway_and_separate_cortex_process_end_to_end() {
     assert_eq!(agent["data"]["status"], "done", "{agent}");
     assert_eq!(agent["data"]["details"]["persisted"], false, "{agent}");
     assert!(
-        agent["data"]["details"]["proposals"]
+        !agent["data"]["details"]["proposals"]
             .as_array()
             .unwrap()
-            .len()
-            >= 1,
+            .is_empty(),
         "{agent}"
     );
     // A research request without a configured provider returns an honest error

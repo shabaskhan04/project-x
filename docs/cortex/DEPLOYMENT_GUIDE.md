@@ -246,3 +246,41 @@ cortexd extension --db /tmp/cortex/cortex.db --graph /tmp/cortex/graph.db \
 ```
 
 These host commands are not a substitute for phone validation.
+
+## 10. Production readiness additions (2026-12-22)
+
+- **Deterministic agents are the default.** All eight built-in agents run on
+  Device A without a model. To use model-driven agent steps, set
+  `JARVIS_CORTEX_AGENT_MODE=model` and `JARVIS_CORTEX_AGENT_CONFIRM=1`; no
+  provider is called without the opt-in.
+- **Research tool.** Set `JARVIS_WEB_SEARCH_URL` to an https JSON endpoint
+  (returning a list or `{results:[...]}` with `title`, `url`, `content`/
+  `snippet`). Without it, research/web.search return an honest configuration
+  error. `web.read` refuses private/local/credentialed URLs and marks fetched
+  text untrusted.
+- **Owner-gated peer inference/embedding.** On Device A set
+  `JARVIS_CORTEX_LISTEN=<bind-addr>` to expose the peer endpoint, then enable
+  inference/embedding through `POST /v1/cortex/peer` (default off, daily token
+  quota, vault refusal, cancellation). On Device B set
+  `CORTEX_INFERENCE_PEER=<device-a-addr>` and `CORTEX_INFERENCE_DIR`; never copy
+  cloud credentials to Device B.
+- **Device B local model/embedding endpoints.** `CORTEX_MODEL_ENDPOINT`,
+  `CORTEX_MODEL_NAME`, `CORTEX_EMBED_ENDPOINT`, `CORTEX_EMBED_MODEL`. If absent,
+  model operations fail honestly.
+- **Free-only routing.** `POST /v1/routing {"mode":"free_only"}` restricts
+  cloud providers to free-cost or loopback entries; paid providers are never
+  selected silently.
+- **Notification delivery.** The tick records proactive/workflow notices in the
+  durable gateway inbox. Telegram messages are queued only when an owner is
+  paired; clients read `GET /v1/notifications` and call
+  `POST /v1/notifications/ack {"id":N}` or `{"all":true}`. Quiet hours,
+  snooze, daily caps, duplicate windows and categories are enforced by Cortex
+  settings under `/v1/cortex/proactive`.
+- **Evaluation and readiness.** Run `cargo run -p jarvis-gateway --bin
+  cortex-eval` for the 200-scenario host evaluation; see
+  [RELEASE_READINESS.md](RELEASE_READINESS.md) and
+  [A10_FIRST_BOOT.md](A10_FIRST_BOOT.md) before a device rollout.
+- **Android artifacts in this pass.** This VM had no NDK, so no local Android
+  build was produced. Use the `release-candidates` CI workflow (artifact
+  `project-x-android-arm-candidates`) or build `cortexd` with NDK r26d as shown
+  in [A10_FIRST_BOOT.md](A10_FIRST_BOOT.md).

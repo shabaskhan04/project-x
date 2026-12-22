@@ -8,6 +8,10 @@
 //!
 //! Tests share process environment variables, so they run one at a time under
 //! `SERIAL`. Each test prints `MEASURE ...` lines with the real host latency.
+//! The SERIAL guard is intentionally held for the whole test body to keep
+//! environment setup ordered; each test awaits only HTTP calls to its own
+//! gateway, so holding the lock across those awaits is safe here.
+#![allow(clippy::await_holding_lock)]
 
 use axum::body::{to_bytes, Body};
 use axum::http::Request;

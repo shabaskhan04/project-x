@@ -379,7 +379,7 @@ fn quantize(v: &[f64]) -> Result<Vec<u8>, String> {
 }
 
 fn from_hex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 || s.len() > 8192 {
+    if !s.len().is_multiple_of(2) || s.len() > 8192 {
         return Err("invalid hex vector".into());
     }
     (0..s.len())
@@ -392,8 +392,9 @@ fn from_hex(s: &str) -> Result<Vec<u8>, String> {
 /// this device. Tools that need an unavailable local integration return an
 /// explicit error instead of invented data.
 fn tool_registry(host: &RuntimeHost) -> ToolRegistry {
+    type ToolFn = Box<dyn Fn(&Value) -> Result<String, String> + Send + Sync>;
     let mut tools = ToolRegistry::new();
-    let mut add = |name: &str, f: Box<dyn Fn(&Value) -> Result<String, String> + Send + Sync>| {
+    let mut add = |name: &str, f: ToolFn| {
         let _ = tools.register(Arc::new(FnTool::new(name, move |args| f(args))));
     };
     let graph_path = host.graph_path.clone();

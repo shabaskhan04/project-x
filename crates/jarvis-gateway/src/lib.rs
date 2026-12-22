@@ -5,6 +5,7 @@ mod cli;
 pub mod cloud;
 mod context;
 mod cortex;
+pub mod evaluation;
 mod google;
 mod intents;
 mod mcp;
@@ -89,14 +90,14 @@ impl Shared {
     /// get an independent session; in-memory test stores use the shared lock.
     pub fn session(&self) -> Result<Session<'_>> {
         match self.detached() {
-            Ok(gateway) => Ok(Session::Owned(gateway)),
+            Ok(gateway) => Ok(Session::Owned(Box::new(gateway))),
             Err(_) => Ok(Session::Locked(self.lock().map_err(|_| DOWN)?)),
         }
     }
 }
 /// A gateway session borrowed for one channel operation.
 pub enum Session<'a> {
-    Owned(Gateway),
+    Owned(Box<Gateway>),
     Locked(std::sync::MutexGuard<'a, Gateway>),
 }
 impl std::ops::Deref for Session<'_> {

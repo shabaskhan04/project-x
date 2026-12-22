@@ -1,7 +1,11 @@
 # Cortex integration report (second implementation pass)
 
 Date: 2026-12-22. Branch: `freebuff/c21b5b1e858ef4dbc3e69af7`.
-All changes are local and uncommitted. Nothing was pushed, deployed or published.
+All changes are local checkpoint commits on the feature branch. Nothing was
+pushed, deployed or published. A later production readiness pass (2026-12-22)
+completed the previously listed gaps (detached sessions, deterministic agents,
+peer inference, notification delivery, 100k sync, 200-scenario evaluation); see
+[RELEASE_READINESS.md](RELEASE_READINESS.md) for the current verdict.
 
 This pass connected the existing isolated Cortex components to the gateway,
 assistant pipeline, dashboard and dual-process test path. It did not rewrite the
@@ -138,9 +142,15 @@ New handlers in `jarvis-cortex/src/protocol.rs` and `workflows.rs`:
 - `POST /v1/cortex/agent/run` tries Device B `agent.execute` first; on
   failure it runs the agent locally on Device A with the host adapter and
   reports `node: "local"` and the remote error.
-- The built-in `cortexd` host still has no default model or embedding
-  provider. Agent ops that need a model return a clear `unavailable` error.
-  Cloud credentials stay on Device A.
+- `cortexd` runs a production host (`host.rs`): deterministic agent tools run
+  on real graph/workflow data, and model/embedding calls use configured local
+  endpoints (`CORTEX_MODEL_ENDPOINT`/`CORTEX_EMBED_ENDPOINT`) or owner-approved
+  peer inference through Device A (`CORTEX_INFERENCE_PEER`). Without those, ops
+  that need a model return a clear honest error. Cloud credentials stay on
+  Device A.
+- On Device A the eight built-in agents also run deterministic evidence-backed
+  pipelines without a model (`agents_local.rs`); model mode is an explicit
+  owner opt-in.
 
 ### Two-process end-to-end test
 
@@ -178,6 +188,9 @@ New authenticated routes (owner/scoped tokens as shown in `ROUTES`):
 | POST | `/v1/cortex/agent/cancel` | tasks | cancel a remote agent run |
 | GET | `/v1/cortex/runs` | status | remote agent execution records |
 | GET/POST | `/v1/cortex/proactive` | status/admin | read/change proactive rules |
+| GET/POST | `/v1/cortex/peer` | status/admin | owner-gated peer inference/embedding settings and quota status |
+| GET | `/v1/notifications` | status | durable notification inbox for dashboard and Android client |
+| POST | `/v1/notifications/ack` | chat | acknowledge one or all inbox notifications |
 
 All return `availability: live | offline | unavailable` with a `cortex`
 diagnostics object instead of failing the dashboard when Cortex is absent.
@@ -217,41 +230,44 @@ because no Playwright browser is installed in this environment (see
 | Local fallback when Device B is off | Implemented and host-tested (two-process test) |
 | Canonical memory automatic sync, reconnect catch-up, tombstones | Implemented and host-tested |
 | Graph answers through chat with source evidence | Implemented and host-tested |
-| Agent execution through normal assistant requests | Implemented and host-tested with honest no-model failure; real LLM step needs owner opt-in and a configured provider |
+| Agent execution through normal assistant requests | Implemented and host-tested: deterministic pipelines for all eight agents on Device A, remote-then-local fallback; model step needs owner opt-in and provider |
 | Real provider/cloud model adapter on Device A | Implemented; host-tested only through existing provider unit tests, not a live provider call in this pass |
-| Local inference/embedding adapter on Device B | Partially implemented; built-in host has no provider, adapter interface exists |
-| Workflow scheduler and proactive tick via gateway | Implemented and host-tested in-process; notification delivery to Telegram/Android is not wired |
+| Local inference/embedding adapter on Device B | Implemented with configurable local endpoints or owner-gated peer inference through Device A; unit-tested, no live model called |
+| Workflow scheduler and proactive tick via gateway | Implemented and host-tested; suggestions and workflow notify steps go to the durable inbox, Telegram outbox when paired, and `/v1/notifications` |
 | Dashboard Cortex pages and API | Implemented; typecheck and build pass; browser interaction not run |
 | Android cross-compile and packaging | Blocked by missing NDK/toolchains in this VM |
 | Real Galaxy A10 validation, 24 h soak, battery/thermal | Blocked by no physical device |
-| Release benchmark 1k–100k records | Completed on host for 1k/5k/10k/50k so far; see BENCHMARK_RESULTS.md |
+| Release benchmark 1k–100k records | Completed on host for 1k/5k/10k/50k/100k (100k `complete:true`); see BENCHMARK_RESULTS.md |
 | Workflow builder as drag-and-drop canvas | Missing (JSON editor replaces it) |
 
-## Known deviations from the request
+## Known deviations from the request (updated after the production pass)
 
-- The gateway still holds its single global mutex while `dispatch` runs,
-  including `cortex_answer` and `/v1/cortex/*` calls. Remote calls have short
-  deadlines, one attempt and a circuit breaker, but they are not moved outside
-  the mutex. This matches the existing gateway architecture for cloud calls and
-  is recorded as a limitation.
+- The global gateway mutex issue was fixed for file-backed gateways in the
+  production pass: HTTP/Telegram/voice/loop paths use detached per-request
+  sessions. In-memory test gateways still use a per-instance lock.
 - `xcore start --mode cortex` and a Device B configuration wizard were not
   added. Device B startup uses `cortexd extension` and the Magisk boot script.
-- Proactive suggestions are not delivered to Telegram or Android
-  notifications; the gateway tick ignores the notification payload.
+- Proactive/workflow notifications are now delivered to the durable gateway
+  inbox and Telegram outbox when paired, with `/v1/notifications` for the
+  Android client/dashboard. An Android client polling UI is not in this repo.
 - There is no drag-and-drop workflow canvas.
 - No physical phone measurement was made. Host numbers are labelled as host
   numbers only.
+- Android cross-compile was not run in this VM (no NDK); CI workflows define
+  the build and artifact packaging.
 
-## Verification in this pass
+## Verification in this pass (production readiness pass, 2026-12-22)
 
-- `cargo test --workspace --no-fail-fast`: passed (213 passed, 0 failed,
-  3 ignored existing tests).
+- `cargo test --workspace --no-fail-fast`: passed, 0 failed, 3 ignored
+  environment-gated tests (see `TEST_RESULTS.md` for exact counts).
 - `cargo fmt --all -- --check`: passed.
 - `cargo clippy --workspace --all-targets -- -D warnings`: passed.
 - `cargo test -p jarvis-gateway --test cortex_e2e`: 2 passed.
-- Dashboard `npx tsc --noEmit` and `npm run build`: passed.
-- `docs/openapi.json` regenerated from the gateway binary.
-- `cargo deny` and `cargo audit`: tool installation/run status is in
-  `TEST_RESULTS.md`.
+- `cargo test -p jarvis-gateway --test concurrency`: 7 passed.
+- `cargo run -p jarvis-gateway --bin cortex-eval`: 200/200 passed.
+- Dashboard `npx tsc --noEmit`: passed; browser interaction not run.
+- `docs/openapi.json` regenerated.
+- `cargo deny check`: passed. `cargo audit`: tool install did not finish; no
+  result claimed.
 - Android cross-compile: blocked (no NDK). Playwright browser tests: not run
   (browser missing).

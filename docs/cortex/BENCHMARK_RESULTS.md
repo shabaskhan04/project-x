@@ -25,35 +25,43 @@ cargo build --release -p jarvis-cortex --bin cortex-bench
 
 | Measure | 1,000 | 5,000 | 10,000 | 50,000 | 100,000 |
 |---|---|---|---|---|---|
-| Canonical insert (s) | 0.615 | 4.394 | 9.482 | 128.776 | 529.230 |
-| Sync (s) | 1.186 | 3.834 | 13.394 | 80.787 | 38.345 (incomplete) |
-| Sync records/s | 421.5 | 130.4 | 37.3 | 6.19 | not valid (incomplete) |
-| Reported applied | 500 | 500 | 500 | 500 | 0 |
-| Sync complete | true | true | true | true | false |
-| Graph entities / relationships | 500 / 1,000 | 500 / 5,000 | 500 / 10,000 | 500 / 50,000 | 500 / 50,250 |
-| Startup (ms) | 14.08 | 18.94 | 19.30 | 20.20 | 10.48 |
-| Recovery reopen (ms) | 0.855 | 1.504 | 1.975 | 6.582 | 0.991 |
-| Graph search p50 / p95 / max (ms) | 0.190 / 0.241 / 0.250 | 0.410 / 0.500 / 0.504 | 0.390 / 0.676 / 0.882 | 0.563 / 0.960 / 1.576 | 0.179 / 0.204 / 0.348 |
-| Keyword retrieval p50 / p95 / max (ms) | 0.031 / 0.062 / 0.136 | 0.151 / 0.601 / 0.816 | 0.251 / 0.429 / 0.475 | 0.092 / 0.301 / 0.572 | 0.029 / 0.066 / 0.142 |
-| Semantic path p50 / p95 / max (ms) | 0.134 / 0.369 / 0.369 | 0.239 / 0.384 / 0.384 | 0.398 / 2.736 / 2.736 | 0.706 / 1.349 / 1.349 | 0.206 / 0.478 / 0.478 |
-| 2-hop traversal (ms, 1 entity) | 0.250 | 0.390 | 0.878 | 0.864 | 0.423 |
-| Context packet build (ms) | 0.756 | 1.330 | 3.784 | 26.281 | 5.707 |
+| Canonical insert (s) | 0.615 | 4.394 | 9.482 | 128.776 | 582.813 |
+| Sync (s) | 1.186 | 3.834 | 13.394 | 80.787 | 110.170 |
+| Sync records/s | 421.5 | 130.4 | 37.3 | 6.19 | 4.54 |
+| Reported applied | 500 | 500 | 500 | 500 | 500 |
+| Sync complete | true | true | true | true | true |
+| Graph entities / relationships | 500 / 1,000 | 500 / 5,000 | 500 / 10,000 | 500 / 50,000 | 500 / 100,000 |
+| Startup (ms) | 14.08 | 18.94 | 19.30 | 20.20 | 8.00 |
+| Recovery reopen (ms) | 0.855 | 1.504 | 1.975 | 6.582 | 1.276 |
+| Graph search p50 / p95 / max (ms) | 0.190 / 0.241 / 0.250 | 0.410 / 0.500 / 0.504 | 0.390 / 0.676 / 0.882 | 0.563 / 0.960 / 1.576 | 0.263 / 0.480 / 0.505 |
+| Keyword retrieval p50 / p95 / max (ms) | 0.031 / 0.062 / 0.136 | 0.151 / 0.601 / 0.816 | 0.251 / 0.429 / 0.475 | 0.092 / 0.301 / 0.572 | 0.043 / 0.070 / 0.242 |
+| Semantic path p50 / p95 / max (ms) | 0.134 / 0.369 / 0.369 | 0.239 / 0.384 / 0.384 | 0.398 / 2.736 / 2.736 | 0.706 / 1.349 / 1.349 | 0.208 / 0.446 / 0.446 |
+| 2-hop traversal (ms, 1 entity) | 0.250 | 0.390 | 0.878 | 0.864 | 0.932 |
+| Context packet build (ms) | 0.756 | 1.330 | 3.784 | 26.281 | 16.575 |
 | Context packet items | 0 | 0 | 0 | 0 | 0 |
-| Health dispatch (ms) | 0.466 | 1.633 | 1.953 | 11.161 | 5.798 |
+| Health dispatch (ms) | 0.466 | 1.633 | 1.953 | 11.161 | 12.443 |
 | Main DB bytes | 737,280 | 2,211,840 | 4,124,672 | 19,890,176 | 39,931,904 |
 | Cortex DB bytes | 90,112 | 90,112 | 90,112 | 90,112 | 90,112 |
-| Graph DB bytes | 581,632 | 2,109,440 | 4,014,080 | 20,553,728 | 20,697,088 |
-| RSS after run (kB) | 11,428 | 15,076 | 19,304 | 18,804 | 18,176 |
+| Graph DB bytes | 581,632 | 2,109,440 | 4,014,080 | 20,553,728 | 41,680,896 |
+| RSS after run (kB) | 11,428 | 15,076 | 19,304 | 18,804 | 18,736 |
 
 Dictionary notes:
 - "Reported applied" is the `applied` counter returned by the existing
   `SyncReport`. The graph relationship count still shows 1,000…50,000 live
   history edges, so the counter is not a total row count.
 - The 50,000 run took about 129 s to insert and 81 s to sync. The 100,000 run
-  took about 529 s to insert and its sync stopped after the `sync_all` limit of
-  200 batches with `complete:false` and only 50,250 graph relationships. A full
-  100,000-record sync was therefore not completed and 100k sync throughput is
-  not reported as a valid number.
+  above is the **completion run after the Phase 4 sync fix** (2026-12-22):
+  canonical insert took 582.8 s, sync took 110.170 s with `complete:true`, and
+  the graph reached 500 entities / 100,000 relationships. The earlier
+  incomplete run (stopped at the old 200-batch cap with `complete:false`, 50,250
+  relationships, 38.3 s) is superseded and not used in the table. The `applied`
+  counter in `SyncReport` is a per-batch counter, not a total row count; the
+  completeness evidence is `complete:true`, the final cursor and the 100,000
+  relationship count.
+- The 100k sync rate (4.54 records/s) is lower than 50k because each synthetic
+  fact rewrite creates history edges and the adaptive batch size and 1 ms
+  cooperative yield per four batches add fixed overhead; the trade is bounded
+  foreground latency during large catch-up.
 - Context packet returned 0 items because the synthetic query `"value 42"` does
   not match the generated fact values in the retriever. The build time is real;
   content quality is not measured.
@@ -63,6 +71,19 @@ Dictionary notes:
   peak tracking. "RSS after run" is the process RSS at the end of each size
   loop.
 - Traversal is from entity 0 with depth 2 and found 1 entity in every run.
+
+## 100,000-record completion run (2026-12-22)
+
+Command: `cargo build --release -p jarvis-cortex --bin cortex-bench &&
+./target/release/cortex-bench --records 100000` on the host VM.
+Observed raw fields (abridged): `records: 100000`, `complete: true`,
+`graph_entities: 500`, `graph_relationships: 100000`,
+`sync_seconds: 110.170495464`, `canonical_insert_seconds: 582.812853107`,
+`startup_ms: 8.004698`, `recovery_ms: 1.275982`,
+`main_db_bytes: 39931904`, `graph_db_bytes: 41680896`,
+`cortex_db_bytes: 90112`, `peak_rss_kb_after_run: 18736`,
+`health_dispatch_ms: 12.442655`, `context_packet_ms: 16.575350999999998`.
+Host-only numbers; no phone was used.
 
 ## What is not measured
 

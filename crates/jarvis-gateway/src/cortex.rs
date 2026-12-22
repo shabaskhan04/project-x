@@ -73,11 +73,17 @@ impl CortexBridge {
         self.enabled_by_owner && self.addr.is_some()
     }
 
-    #[cfg(test)]
-    pub(crate) fn disabled_for_test() -> Self {
+    /// A bridge with no peer configured. Used by offline evaluation and tests
+    /// so results never depend on the environment's peer address.
+    pub(crate) fn disabled() -> Self {
         let mut b = Self::from_env();
         b.addr = None;
         b
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disabled_for_test() -> Self {
+        Self::disabled()
     }
 
     pub fn addr_string(&self) -> Option<String> {

@@ -1,132 +1,98 @@
-# Project X Cortex final report
+# Project X Cortex — final report
 
-Date: 2026-12-22 (updated after the second implementation pass). Branch:
-`freebuff/c21b5b1e858ef4dbc3e69af7`. Nothing was committed, pushed, deployed or
-published.
+Date: 2026-12-22. Branch: `freebuff/c21b5b1e858ef4dbc3e69af7`.
+Nothing was pushed, published, deployed or installed on a phone in this pass.
+Host results are host results; device validation is still required.
 
-The first pass built the isolated Cortex components. The second pass connected
-them to the gateway, assistant pipeline, dashboard and a two-process test. See
-[INTEGRATION_REPORT.md](INTEGRATION_REPORT.md) for the integration detail,
-[BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) for measurements,
-[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) for exact device commands and
-[REMAINING_LIMITATIONS.md](REMAINING_LIMITATIONS.md) for the open items.
+## What was completed in the production readiness pass
 
-## Exact implementation status
+- **Phase 0 — baseline.** Worktree audited; no binaries or secrets; checkpoint
+  committed. Existing systems preserved.
+- **Phase 1 — gateway blocking eliminated.** File-backed HTTP/Telegram/voice
+  and background paths now use detached per-request gateway sessions with their
+  own SQLite connections; the global mutex is no longer held across peer,
+  network, inference, tool or agent calls. Task transitions are conditional in
+  SQL, cancel is cooperative for running tasks, and orphaned execution markers
+  are cleared on start. Covered by `tests/concurrency.rs` (7 passed).
+- **Phase 2 — agent intelligence.** All eight built-in agents have deterministic
+  evidence-backed pipelines on Device A (memory, knowledge graph, research,
+  planning, productivity, reflection, monitoring, workflow) plus scoped tools
+  with no shell/vault/file access. Chat and `/v1/cortex/agent/run` fall back to
+  the local deterministic agent when Device B cannot run an agent. Optional
+  model mode requires owner opt-in. `cortexd` now runs a production host with
+  real tools and optional local model/embedding endpoints.
+- **Phase 3 — model and embedding routing.** Device B can use local endpoints
+  or owner-approved peer inference/embedding through Device A
+  (`inference.request`, `inference.cancel`, `embedding.request`) with daily
+  quota accounting, bounded deadlines/cancellation and vault refusal; default
+  off. Added `free_only` routing mode so paid providers are never silently
+  selected.
+- **Phase 4 — large-scale sync.** Adaptive bounded batching (32→128→8) with
+  cooperative yields; `sync_all` cap raised to 20,000 batches. The 100,000-record
+  host benchmark now completes (`complete:true`) in 110.17 s sync.
+- **Phase 5 — proactive/workflow notifications.** Durable gateway inbox with
+  dedupe, vault refusal, Telegram outbox queueing for a paired owner, and
+  `/v1/notifications` + `/v1/notifications/ack` for Android/dashboard; proactive
+  workflow tick delivers into the inbox.
+- **Phase 6 — dashboard.** Added peer settings allowlist and a live
+  notification inbox with acknowledge actions to the Proactive screen; typecheck
+  passes. The workflow builder remains a validated JSON editor.
+- **Phase 7 — Android packaging/CI.** Existing CI workflows define NDK r26d
+  checks and release-candidate artifact builds, and the install script passes
+  syntax check. No Android artifact was built in this VM (no NDK).
+- **Phase 8 — security tooling.** `cargo deny check` passed (advisories, bans,
+  licenses, sources). The three ignored tests are environment-gated and
+  documented; the storage release benchmark passes when run with `--ignored`.
+- **Phase 9 — 200-scenario evaluation.** `cortex-eval` ran 200 deterministic
+  scenarios across routing, agents, memory, safety and notifications:
+  **200 passed, 0 failed**. Host-only, no live model/network.
+- **Phase 10 — documentation.** Added [RELEASE_READINESS.md](RELEASE_READINESS.md),
+  [INTELLIGENCE_EVALUATION.md](INTELLIGENCE_EVALUATION.md),
+  [A10_FIRST_BOOT.md](A10_FIRST_BOOT.md); updated implementation state,
+  limitations, benchmark results, deployment guide, test results, progress and
+  device checklist.
 
-Implemented and host-tested:
-- XGraph temporal knowledge graph, multi-valued predicates, conflicts,
-  corrections, tombstones, rebuild.
-- Universal agent runtime, permissions, write ledger, budgets, orchestrator and
-  8 built-in agent definitions.
-- Cortex runtime: incremental sync, hybrid context packets, durable typed
-  workflow engine with 9 example workflows, proactive rules, resource profiles
-  and gates, typed protocol dispatch/client, `cortexd` CLI and `cortex-bench`.
-- Canonical change feed migration 016 and vault redaction.
-- Typed Cortex operations over the existing mTLS cluster transport.
-- Gateway bridge, circuit breaker, deadlines, capability cache, automatic sync
-  loop and slow workflow/proactive tick.
-- Shared `answer_turn` integration for deterministic graph and agent intents
-  with local fallback; commands, blocked turns, vault and memory hits stay
-  local.
-- Gateway `/v1/cortex/*` routes with scopes and diagnostics, OpenAPI updated.
-- Device A local agent host with bound tools, owner opt-in for cloud model
-  steps and honest capability errors.
-- Dashboard five Cortex pages (overview, graph explorer, agents, workflows JSON
-  editor, proactive) with live data and loading/offline/error/empty states.
-- Two-process E2E test with separate gateway and Cortex processes, separate
-  databases and mTLS identities.
+## Verification on host
 
-Host verification:
-- `cargo test --workspace --no-fail-fast`: 213 passed, 0 failed, 3 ignored.
+- `cargo fmt --all -- --check`: passed.
+- `cargo clippy --workspace --all-targets -- -D warnings`: passed.
+- `cargo test --workspace --no-fail-fast`: passed, 0 failed (3 environment-gated
+  ignored tests). Exact suite counts are in `TEST_RESULTS.md`.
 - `cargo test -p jarvis-gateway --test cortex_e2e`: 2 passed.
-- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --
-  -D warnings`: passed.
-- `cargo deny check licenses` and `cargo deny check advisories`: passed.
-- Dashboard `npx tsc --noEmit` and `npm run build`: passed.
-- `docs/openapi.json` regenerated.
+- `cargo test -p jarvis-gateway --test concurrency`: 7 passed.
+- `cargo run -p jarvis-gateway --bin cortex-eval`: 200/200 passed.
+- `cargo deny check`: passed.
+- `cargo audit`: exit 0, no vulnerabilities (9 allowed transitive warnings).
+- Dashboard `npx tsc --noEmit`: passed.
+- 100,000-record release host benchmark: `complete:true`.
 
-Partial or not implemented (explicitly not complete):
-- Device B has no default production model or embedding provider. The gateway
-  host adapter uses the existing cloud path only with owner opt-in and a
-  configured provider; no live provider call was made in this pass.
-- Proactive and workflow notification output is not delivered to Telegram or
-  Android; the gateway tick ignores it.
-- The gateway global mutex is still held across remote Cortex calls.
-- Workflow builder is a JSON editor, not a drag-and-drop canvas.
-- Android cross-compile is blocked here (no NDK); no phone build, install,
-  boot-service or pairing was validated.
-- No physical Galaxy A10 measurements, 24 h soak, battery or thermal data.
-- Browser interaction tests did not run (Chromium system libraries missing).
-- Cross-device worker-task queue placement is not implemented.
-- `xcore start --mode cortex` and a Device B configuration wizard were not
-  added. Installer uninstall deletes Cortex data rather than preserving it.
+## Not verified (do not claim)
 
-## Feature classification
+- Physical Galaxy A10 installation, boot survival, SELinux, battery/thermal and
+  24-hour soak; follow [A10_FIRST_BOOT.md](A10_FIRST_BOOT.md).
+- Android cross-compile in this VM (blocked: NDK/clang missing); CI workflow
+  not run from this workspace.
+- Live cloud/LLM model calls, live embedding model, live Telegram delivery and
+  live web search provider.
+- Dashboard interaction in a browser (Playwright browser cannot launch:
+  `libglib-2.0.so.0` missing). Dashboard screens were not visually inspected.
+- End-to-end `scripts/check.sh`.
 
-| Feature | Classification |
-|---|---|
-| Persistent knowledge, temporal correction, history | Implemented and host-tested |
-| Decision memory and honest missing reason | Implemented and host-tested |
-| Multi-hop graph with evidence and privacy | Implemented and host-tested |
-| Incremental idempotent sync, tombstones, rebuild, stale rejection | Implemented and host-tested |
-| Vault isolation and canary checks | Implemented and host-tested |
-| Agent allowlists, approval, ledger, budgets, injection handling | Implemented and host-tested |
-| Durable workflows, wait/approval, resume, error branch | Implemented and host-tested |
-| Proactive opt-in, quiet hours, dedupe, snooze/dismiss | Implemented and host-tested in process |
-| Resource profiles and heavy gate | Implemented and host-tested |
-| Typed mTLS protocol with allowlist and replay/stale checks | Implemented and host-tested |
-| Gateway transport, discovery, health routing, fallback | Implemented and host-tested |
-| Chat pipeline integration and deterministic routing | Implemented and host-tested |
-| Automatic memory sync from canonical store | Implemented and host-tested |
-| Agent execution through assistant requests | Implemented and host-tested with honest no-model failure; live model step needs opt-in and provider |
-| Real provider adapter on Device A | Implemented; live call not run |
-| Local inference/embedding on Device B | Partially implemented (interface and resource gate only) |
-| Workflow scheduler in gateway | Implemented; notification delivery not wired |
-| Proactive delivery to Telegram/Android | Missing |
-| Dashboard Cortex pages | Implemented; build/typecheck pass; browser interaction not run |
-| Drag-and-drop workflow builder | Missing (JSON editor exists) |
-| Android ARM cross-compile and packaging | Blocked by missing NDK in this VM |
-| Physical phone validation | Blocked by no device |
+## Remaining risks and gaps
 
-## Actual measured benchmarks
-
-Release-mode host benchmark (Linux x86_64, synthetic data): see
-[BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md) for the full table for 1k, 5k,
-10k, 50k and 100k records, including p50/p95/max latency, RSS and database
-sizes. These are host numbers, not Galaxy A10 numbers. Model inference and
-real embedding latency were not measured because no model adapter was wired.
-
-## Host test results
-
-See [TEST_RESULTS.md](TEST_RESULTS.md) for the full mapping and commands.
-
-## Android build results
-
-No Android target build was completed in this VM. `rustup target add
-aarch64-linux-android armv7-linux-androideabi` succeeded, but cross-compiling
-failed at `cc-rs` because `ANDROID_NDK_HOME` is unset and the NDK compiler
-`aarch64-linux-android-clang` (and armv7 equivalent) is missing. This is a
-blocked build, not a pass. `scripts/cortex-android-install.sh` was syntax
-checked only.
-
-## Real hardware tests still required
-
-See [HARDWARE_CHECKLIST.md](HARDWARE_CHECKLIST.md) and the deferred checks in
-`docs/device-checklist.md`. Complete the Android build first, then follow
-[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) on both Galaxy A10 phones.
-
-## Remaining risks
-
-- Gateway global mutex still serializes remote Cortex calls.
-- No real model on Device B; complex memory extraction and agent reasoning
-  remain limited until a host adapter is configured.
-- Proactive suggestions are evaluated but not delivered as notifications.
-- Phone build, boot survival, battery and thermal behavior are unverified.
-- Deterministic extraction has low recall; complex statements are skipped.
+- Deterministic extraction and agent pipelines are evidence-based but have
+  limited coverage of complex natural-language statements; live model quality
+  is unmeasured.
+- Endpoint model/peer paths are host-tested (unit) but not exercised on two
+  physical devices with a real model.
+- Workflow builder is JSON-based; schedules/quiet hours use UTC; Android client
+  notification polling UI is not in this repository.
+- `web.read` validates the initial URL/DNS but does not re-check redirect
+  destinations against private ranges (elevated residual risk if redirects are
+  enabled by the HTTP client configuration).
+- Host benchmark numbers do not represent phone performance.
 
 ## Commands
-
-Host checks:
 
 ```sh
 . "$HOME/.cargo/env"
@@ -134,8 +100,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 cargo test -p jarvis-gateway --test cortex_e2e
-cargo deny check licenses
-cargo deny check advisories
+cargo run -p jarvis-gateway --bin cortex-eval
+cargo deny check
 cd dashboard && npx tsc --noEmit && npm run build
 ```
 
@@ -148,22 +114,24 @@ cargo build --release -p jarvis-cortex --bin cortex-bench
 ./target/release/cortex-bench --records 100000
 ```
 
-Device commands and pairing are in
-[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).
+Deployment, pairing and first boot:
+[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md),
+[A10_FIRST_BOOT.md](A10_FIRST_BOOT.md),
+[RELEASE_READINESS.md](RELEASE_READINESS.md).
 
 ## Deliverable checklist
 
-- [x] Gateway chat, voice, CLI and HTTP integration
-- [x] Automatic canonical memory synchronization
-- [x] Gateway Cortex routes, diagnostics and OpenAPI
-- [x] Dashboard Cortex pages (JSON workflow editor, not drag-and-drop)
-- [x] Two-process E2E test
-- [x] Release host benchmarks for requested sizes (see results status)
-- [x] Integration report, deployment guide, benchmark results, remaining
-      limitations
-- [x] Updated implementation state, final report, test results, architecture,
-      decisions, progress and device checklist
-- [ ] Android ARM64/ARMv7 build and packaging (blocked: NDK missing here)
-- [ ] Physical phone validation
-- [ ] Proactive/workflow notification delivery
-- [ ] Real local model/embedding adapter on Device B
+- [x] Gateway blocking eliminated and concurrency-tested on host
+- [x] All eight agents complete real deterministic tasks
+- [x] Model/embedding routing with owner-gated peer inference and `free_only`
+- [x] Large-scale sync completes 100,000 records on host
+- [x] Proactive/workflow notification delivery + inbox + Telegram queue
+- [x] Dashboard notification inbox and allowlists (typecheck; browser unviewed)
+- [x] 200-scenario evaluation (200/200, host-only)
+- [x] Release readiness, intelligence evaluation and A10 first-boot docs
+- [ ] Android artifact build in this workspace (use CI workflow; not run here)
+- [ ] Physical Galaxy A10 validation
+- [ ] Live model/provider/Telegram verification
+- [x] `cargo audit` (0 vulnerabilities, 9 allowed transitive warnings)
+- [ ] Full `scripts/check.sh` end to end
+- [ ] Review/accept the 9 `cargo audit` warnings

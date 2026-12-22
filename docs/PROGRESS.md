@@ -1,3 +1,52 @@
+## Project X Cortex production readiness pass · 2026-12-22
+
+Completed Phases 0–10 locally on the feature branch (checkpoint commits;
+nothing pushed or deployed). Host-verified; device/CI validation still open.
+
+- **Phase 1 gateway blocking:** detached per-request sessions for file-backed
+  HTTP/Telegram/voice/loop paths (own SQLite connections, shared provider
+  runtime); atomic conditional task transitions; cooperative cancel for
+  running tasks; `task_exec` markers cleared on start. New
+  `crates/jarvis-gateway/tests/concurrency.rs`: 7 passed.
+- **Phase 2 agents:** `crates/jarvis-gateway/src/agents_local.rs` gives all
+  eight built-in agents deterministic evidence-backed pipelines on Device A,
+  scoped extra tools, and remote-then-local chat fallback. `crates/jarvis-cortex/src/host.rs`
+  is the production `cortexd` host with real scoped tools and local/peer model
+  adapters.
+- **Phase 3 routing:** `crates/jarvis-gateway/src/peer.rs` owner-gated peer
+  inference/embedding with daily quota, cancellation and vault refusal;
+  protocol ops `inference.request`, `inference.cancel`, `embedding.request`;
+  routes `GET/POST /v1/cortex/peer`; `free_only` routing mode.
+- **Phase 4 sync:** adaptive bounded batches and yields; `sync_all` cap 20,000
+  batches. 100,000-record release host run now `complete:true` (110.17 s sync,
+  500 entities / 100,000 relationships).
+- **Phase 5 notifications:** `notify.rs` durable inbox (`notifications` table)
+  with dedupe, vault refusal, Telegram outbox queue for a paired owner;
+  routes `GET /v1/notifications`, `POST /v1/notifications/ack`; tick ingests
+  proactive suggestions and workflow `notify` output.
+- **Phase 6 dashboard:** notification inbox with acknowledge on the Proactive
+  screen; `/v1/cortex/peer` and notification routes allowlisted; OpenAPI
+  regenerated; `npx tsc --noEmit` passes; browser interaction not run.
+- **Phase 7–8:** CI workflows define Android NDK builds/artifacts and
+  `scripts/cortex-android-install.sh` passes syntax check (no local NDK build).
+  `cargo deny check` passed; ignored tests documented (3 environment-gated).
+- **Phase 9 evaluation:** `cortex-eval` ran 200 deterministic scenarios — 200
+  passed, 0 failed (routing 40, agents 40, memory 40, safety 40,
+  notifications 40). Host-only; no live model/network.
+- **Phase 10 docs:** added `RELEASE_READINESS.md`,
+  `INTELLIGENCE_EVALUATION.md`, `A10_FIRST_BOOT.md`; updated
+  `IMPLEMENTATION_STATE.md`, `FINAL_REPORT.md`, `DEPLOYMENT_GUIDE.md`,
+  `BENCHMARK_RESULTS.md`, `REMAINING_LIMITATIONS.md`, `TEST_RESULTS.md`,
+  `INTEGRATION_REPORT.md`, `docs/device-checklist.md` and this file.
+
+Host checks: `cargo test --workspace --no-fail-fast` 229 passed / 0 failed /
+3 ignored; `cargo fmt --all -- --check` passed; `cargo clippy --workspace
+--all-targets -- -D warnings` passed; `cargo deny check` passed; `cargo audit`
+exit 0 (no vulnerabilities, 9 allowed transitive warnings); `npx tsc --noEmit`
+passed. Not verified: physical Galaxy A10, local Android build (NDK missing in
+VM), Playwright/dashboard in a browser, live model/provider/Telegram/web-search,
+full `scripts/check.sh`.
+
 ## Project X Cortex second implementation pass · 2026-12-22
 
 Connected the Cortex components to the gateway, assistant pipeline and

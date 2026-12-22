@@ -290,7 +290,7 @@ fn private_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn public_url(url: &str) -> std::result::Result<String, String> {
+pub(crate) fn public_url(url: &str) -> std::result::Result<String, String> {
     let url = url.trim();
     if url.len() > 1024 || url.chars().any(char::is_control) {
         return Err("invalid URL".into());
@@ -794,7 +794,8 @@ pub(crate) fn register_extra_tools(
 ) {
     let db = db_path.to_string();
     let handle: Option<CortexHandle> = cortex.enabled().then(|| cortex.handle());
-    let mut add = |name: &str, f: Box<dyn Fn(&Value) -> Result<String, String> + Send + Sync>| {
+    type ToolFn = Box<dyn Fn(&Value) -> Result<String, String> + Send + Sync>;
+    let mut add = |name: &str, f: ToolFn| {
         if tools.get(name).is_none() {
             let _ = tools.register(Arc::new(FnTool::new(name, move |args| f(args))));
         }

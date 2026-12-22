@@ -182,5 +182,19 @@ land and the binaries are built for Android. Full list in
 - [ ] Use the dashboard Cortex pages on a real browser against the gateway: overview, graph zoom/pan/search/expand/evidence, agent run and cancel, workflow save/dry-run/run/history/approve/reject, proactive save and tick. (Browser interaction not run in this VM.)
 - [ ] Confirm automatic sync: save a fact/correction/deletion on Device A, wait one sync interval, verify Device B graph and the chat graph answer, then disconnect and reconnect to verify catch-up.
 - [ ] Confirm `JARVIS_CORTEX_AGENT_CONFIRM=1` with a configured Device A provider runs a planning/research agent through chat and returns a real result; without the opt-in or provider, confirm the honest capability error.
-- [ ] Confirm proactive and workflow notifications are NOT yet delivered to Telegram/Android (known gap) and verify the reconnect/tick calls do not disturb chat.
-- [ ] Measure 100,000-record sync on Device B (the host run did not complete within the 200-batch cap).
+- [ ] Enable a proactive category, pair a Telegram owner, let a tick run, and confirm the suggestion appears in `GET /v1/notifications`, in the dashboard inbox and in Telegram exactly once; acknowledge it and confirm it leaves the pending list. Repeat with no owner paired and confirm it stays inbox-only.
+- [ ] Measure 100,000-record sync on Device B (the host run now completes with `complete:true`; phone timing is still unmeasured).
+
+## X Cortex production readiness checks (2026-12-22, all unverified on device)
+
+Host evidence for each item is in `docs/cortex/RELEASE_READINESS.md` and
+`docs/cortex/INTELLIGENCE_EVALUATION.md`. Do not tick until observed on the phone.
+
+- [ ] Confirm the CI workflow `release-candidates` produced the Android artifact (or a local NDK r26d build succeeded); record the command/artifact hash.
+- [ ] On Device B with `cortexd` running, confirm all eight agents answer through ordinary chat or `/v1/cortex/agent/run`: memory/planning/productivity/reflection/monitoring complete deterministically, knowledge_graph/workflow use Device B, research returns sourced results or an honest provider error.
+- [ ] Configure a real local model endpoint (`CORTEX_MODEL_ENDPOINT`) on Device B and confirm one model step uses it; then remove it and confirm the honest capability error returns.
+- [ ] Enable peer inference/embedding from Device A (`/v1/cortex/peer`), confirm Device B uses it, check the daily token quota and cancellation, and confirm vault text is refused. Confirm both stay off by default.
+- [ ] Set routing mode `free_only` and confirm a paid provider is never selected; set it back.
+- [ ] Confirm the dashboard notification inbox and other Cortex pages in a real browser on the LAN/Tailscale address; acknowledge a notification from the dashboard and confirm the Android client reads `/v1/notifications` and clears it with `/v1/notifications/ack`.
+- [ ] Confirm a normal command and local chat answer promptly while a slow model request/agent run is in progress (no gateway-wide blocking).
+- [ ] Measure 24-hour survival with proactive enabled; record battery %/h and battery temperature.
