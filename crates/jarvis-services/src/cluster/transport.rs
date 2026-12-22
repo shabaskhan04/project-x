@@ -81,8 +81,14 @@ struct Identity {
     roots: RootCertStore,
 }
 impl Identity {
-    fn load(fs: &impl Fs, pair: bool) -> Result<Self> {
-        let read = |p| fs.read(p).map_err(invalid);
+    fn load(fs: &impl Fs, pair: bool, dir: Option<&str>) -> Result<Self> {
+        let path = |name: &str| match dir {
+            Some(d) if !d.is_empty() && !d.contains("..") && d.len() <= 512 => {
+                format!("{}/{}", d.trim_end_matches('/'), name)
+            }
+            _ => name.to_string(),
+        };
+        let read = |p: &str| fs.read(&path(p)).map_err(invalid);
         let pin = CertificateDer::from(read(if pair { "pending.der" } else { "peer.der" })?);
         let mut roots = RootCertStore::empty();
         roots.add(pin.clone()).map_err(invalid)?;
@@ -126,6 +132,11 @@ pub const CORTEX_OPS: &[&str] = &[
     "memory.enrich",
     "embedding.generate",
     "workflow.execute",
+    "proactive.status",
+    "proactive.configure",
+    "workflow.tick",
+    "workflow.save",
+    "workflow.runs",
 ];
 fn valid_cortex_op(name: &str) -> bool {
     CORTEX_OPS.contains(&name)
@@ -133,17 +144,29 @@ fn valid_cortex_op(name: &str) -> bool {
 pub struct Peer {
     addr: SocketAddr,
     fs: System,
+    dir: Option<String>,
 }
 impl Peer {
     pub fn new(addr: SocketAddr) -> Self {
         Self {
             addr,
             fs: System::new(Default::default()),
+            dir: None,
+        }
+    }
+    /// Peer that reads its identity files from an explicit directory instead
+    /// of the process working directory. Used by the gateway so the service
+    /// does not need to change its working directory to reach Cortex.
+    pub fn with_dir(addr: SocketAddr, dir: impl Into<String>) -> Self {
+        Self {
+            addr,
+            fs: System::new(Default::default()),
+            dir: Some(dir.into()),
         }
     }
     fn exchange(&self, op: Op, data: &[u8]) -> Result<Vec<u8>> {
         let pair = matches!(op, Op::Pair);
-        let id = Identity::load(&self.fs, pair)?;
+        let id = Identity::load(&self.fs, pair, self.dir.as_deref())?;
         let cfg = ClientConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(invalid)?
@@ -229,7 +252,7 @@ fn handle(
     socket: TcpStream,
     invite: &mut Option<Invite>,
 ) -> Result<()> {
-    let id = Identity::load(fs, invite.is_some())?;
+    let id = Identity::load(fs, invite.is_some(), None)?;
     let auth = WebPkiClientVerifier::builder_with_provider(Arc::new(id.roots), provider())
         .build()
         .map_err(invalid)?;
@@ -292,11 +315,27 @@ fn handle(
 /// pin verification. Requests are bounded by the 1 MiB frame limit and the
 /// handler's own protocol validation.
 pub fn daemon_cortex(addr: SocketAddr, handler: &mut CortexHandler) -> Result<()> {
+    daemon_cortex_in(addr, None, handler)
+}
+
+/// Same channel, reading identity files from an explicit directory. Used by
+/// tests and hosts that keep Cortex identity files outside the process cwd.
+pub fn daemon_cortex_in(
+    addr: SocketAddr,
+    dir: Option<&str>,
+    handler: &mut CortexHandler,
+) -> Result<()> {
     let fs = System::new(Default::default());
     let mut m = ServiceManager::new(System::new(Default::default()), "").map_err(invalid)?;
     let listener = TcpListener::bind(addr)?;
     listener.set_nonblocking(true)?;
-    let mut invite = if fs.read("peer.der").is_err() {
+    let has_peer = match dir {
+        Some(d) if !d.is_empty() && !d.contains("..") => {
+            std::fs::metadata(format!("{}/peer.der", d.trim_end_matches('/'))).is_ok()
+        }
+        _ => fs.read("peer.der").is_ok(),
+    };
+    let mut invite = if !has_peer {
         let (code, age) = fs.take_code()?;
         let mut invite = Invite::new(code.expose().clone(), fs.elapsed_ms())?;
         invite.until -= age;
@@ -308,7 +347,7 @@ pub fn daemon_cortex(addr: SocketAddr, handler: &mut CortexHandler) -> Result<()
         m.tick();
         match listener.accept() {
             Ok((socket, _)) => {
-                let _ = handle_cortex(&fs, &mut m, socket, &mut invite, handler);
+                let _ = handle_cortex(&fs, &mut m, socket, &mut invite, dir, handler);
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => fs.sleep_ms(20),
             Err(e) => return Err(e),
@@ -321,9 +360,10 @@ fn handle_cortex(
     m: &mut ServiceManager<System>,
     socket: TcpStream,
     invite: &mut Option<Invite>,
+    dir: Option<&str>,
     handler: &mut CortexHandler,
 ) -> Result<()> {
-    let id = Identity::load(fs, invite.is_some())?;
+    let id = Identity::load(fs, invite.is_some(), dir)?;
     let auth = WebPkiClientVerifier::builder_with_provider(Arc::new(id.roots), provider())
         .build()
         .map_err(invalid)?;

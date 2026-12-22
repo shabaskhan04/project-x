@@ -1,3 +1,63 @@
+## Project X Cortex second implementation pass · 2026-12-22
+
+Connected the Cortex components to the gateway, assistant pipeline and
+dashboard. All changes are uncommitted on the current feature branch.
+
+- **Gateway bridge** (`crates/jarvis-gateway/src/cortex.rs`): mTLS peer client
+  over the existing cluster transport with circuit breaker, bounded deadline,
+  cached capabilities, `/v1/status` diagnostics, background `cortex-sync`
+  thread, and a slow tick calling `workflow.tick` and `proactive.configure`.
+- **Shared chat pipeline**: `answer_turn` now calls Cortex only for eligible
+  turns and deterministic intents (decisions, projects, commitments,
+  connections, schedule, research, review, weekly summary). Commands, blocked
+  turns, vault checks and memory hits stay local. Graph answers are single-line
+  and bounded so primary task/turn rows accept them; source ids and confirmation
+  state are shown; missing evidence is stated honestly. Device B off falls back
+  to the existing local/cloud path.
+- **Protocol and sync**: `CORTEX_OPS` extended to 17 operations including
+  `proactive.status/configure`, `workflow.tick/save/runs`; `workflow.execute`
+  dry-run; `graph.sync` record batches; workflow list runs. Gateway
+  `/v1/cortex/*` routes added with scopes, OpenAPI regenerated; dashboard
+  `/api/direct` allowlists updated.
+- **Agent host on Device A**: local `HostCloudModel` using the existing cloud
+  answer path (owner opt-in `JARVIS_CORTEX_AGENT_CONFIRM=1`, capability errors),
+  plus bound `memory.search`, `graph.search`, `memory.propose`, `device.health`
+  tools and remote-then-local agent fallback. No auto-approved external writes.
+- **Dashboard**: new `dashboard/app/cortex.tsx` with five live pages: Cortex
+  overview, interactive SVG knowledge graph explorer (zoom, pan, search,
+  filters, expand, evidence), agents with run timeline and cancel, workflows
+  (validated JSON editor with save, dry-run, run, history, approve/reject) and
+  proactive settings. No sample data. The workflow builder is JSON-based, not a
+  drag-and-drop canvas.
+- **Graph**: `works_on`, `member_of`, `involved_in` are multi-valued; an
+  inferred extra value records an `unconfirmed_conflict` while the confirmed
+  fact stays live. Fixed a regression in the existing graph test.
+- **Two-process E2E** (`crates/jarvis-gateway/tests/cortex_e2e.rs`): real
+  gateway process and separate Cortex process, separate databases and mTLS
+  identities; checks pairing, vault canary isolation, graph answers through
+  chat, honest agent failure, local fallback with Device B stopped, reconnect
+  and sync.
+- **Benchmarks**: release `cortex-bench` run at 1k/5k/10k/50k records and a
+  100k run. The 100k sync stopped at the `sync_all` 200-batch cap
+  (`complete:false`); numbers are host-only and in
+  `docs/cortex/BENCHMARK_RESULTS.md`.
+- **Docs**: added `INTEGRATION_REPORT.md`, `DEPLOYMENT_GUIDE.md`,
+  `BENCHMARK_RESULTS.md`, `REMAINING_LIMITATIONS.md`; updated
+  `IMPLEMENTATION_STATE.md`, `FINAL_REPORT.md`, `TEST_RESULTS.md`,
+  `ARCHITECTURE.md`, `DECISIONS.md`, `docs/device-checklist.md`.
+
+Verified on host: `cargo test --workspace --no-fail-fast` (213 passed, 0
+failed, 3 ignored), `cargo test -p jarvis-gateway --test cortex_e2e` (2
+passed), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+-- -D warnings`, `cargo deny check licenses`, `cargo deny check advisories`,
+dashboard `npx tsc --noEmit` and `npm run build`. Not verified: Android
+cross-compile (NDK and `aarch64-linux-android-clang` missing), physical Galaxy
+A10, Playwright browser tests (Chromium system library `libglib-2.0.so.0`
+missing), live cloud provider call, real local model/embedding on Device B,
+proactive/workflow notification delivery, and `cargo audit` (tool build not
+finished when recorded). The gateway global mutex is still held across remote
+Cortex calls. Deferred device checks appended to `docs/device-checklist.md`.
+
 ## Instant local commands in rules · 2026-12-18
 
 Added deterministic instant commands that run before any model call:

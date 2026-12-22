@@ -436,6 +436,59 @@ impl CortexRuntime {
                 }))
             }
             "graph.sync" => {
+                if let Some(records) = p.get("records").and_then(|v| v.as_array()) {
+                    let mut parsed = Vec::with_capacity(records.len());
+                    for r in records {
+                        let (
+                            Some(seq),
+                            Some(revision),
+                            Some(source_table),
+                            Some(source_id),
+                            Some(row_id),
+                            Some(op),
+                            Some(ts),
+                            Some(kind),
+                        ) = (
+                            r["seq"].as_i64(),
+                            r["revision"].as_i64(),
+                            r["source_table"].as_str(),
+                            r["source_id"].as_str(),
+                            r["row_id"].as_i64(),
+                            r["op"].as_str(),
+                            r["ts"].as_i64(),
+                            r["kind"].as_str(),
+                        )
+                        else {
+                            return err("invalid_request", "invalid canonical record");
+                        };
+                        parsed.push(jarvis_storage::CanonicalRecord {
+                            seq,
+                            revision,
+                            source_table: source_table.to_string(),
+                            source_id: source_id.to_string(),
+                            row_id,
+                            op: op.to_string(),
+                            ts,
+                            kind: kind.to_string(),
+                            payload: r["payload"].clone(),
+                        });
+                    }
+                    let report = sync::apply_records(
+                        &mut self.graph,
+                        &self.db,
+                        &parsed,
+                        p["fingerprint"].as_str(),
+                        now,
+                    )
+                    .map_err(|m| ErrCode {
+                        code: "unavailable",
+                        message: m,
+                    })?;
+                    return serde_json::to_value(report).map_err(|e| ErrCode {
+                        code: "internal",
+                        message: e.to_string(),
+                    });
+                }
                 let store = store.ok_or(ErrCode {
                     code: "unavailable",
                     message: "canonical store unavailable".into(),
@@ -723,6 +776,125 @@ impl CortexRuntime {
                 }
                 Ok(json!({"runs": out}))
             }
+            "workflow.save" => {
+                let def_text = match &p["definition"] {
+                    Value::String(s) => s.clone(),
+                    Value::Object(_) => p["definition"].to_string(),
+                    _ => {
+                        return err(
+                            "invalid_request",
+                            "definition required (object or JSON string)",
+                        )
+                    }
+                };
+                if def_text.len() > 32_768 {
+                    return err("too_large", "workflow definition exceeds 32 KiB");
+                }
+                let def = workflows::WorkflowDef::parse_json(&def_text).map_err(|m| ErrCode {
+                    code: "invalid_request",
+                    message: m,
+                })?;
+                workflows::save_workflow(&self.db, &def, now).map_err(|m| ErrCode {
+                    code: "invalid_request",
+                    message: m,
+                })?;
+                Ok(json!({"saved": def.id, "version": def.version, "steps": def.steps.len()}))
+            }
+            "workflow.runs" => {
+                let limit = p["limit"].as_i64().unwrap_or(20).clamp(1, 100);
+                let runs = workflows::list_runs(&self.db, limit).map_err(|m| ErrCode {
+                    code: "internal",
+                    message: m,
+                })?;
+                Ok(json!({"runs": runs}))
+            }
+            "workflow.tick" => {
+                let mut env = RuntimeEnv {
+                    host,
+                    store,
+                    graph: &self.graph,
+                    now,
+                };
+                workflows::tick(&self.db, &mut env).map_err(|m| ErrCode {
+                    code: "workflow_failed",
+                    message: m,
+                })
+            }
+            "proactive.status" => {
+                let settings = crate::proactive::ProactiveSettings::load(&self.db);
+                let history = crate::proactive::history(&self.db, 20).unwrap_or_default();
+                Ok(json!({
+                    "settings": settings,
+                    "history": history,
+                    "categories": crate::proactive::CATEGORIES,
+                }))
+            }
+            "proactive.configure" => {
+                let mut settings = crate::proactive::ProactiveSettings::load(&self.db);
+                if let Some(v) = p["enabled"].as_bool() {
+                    settings.enabled = v;
+                }
+                if let Some(cats) = p["categories"].as_object() {
+                    for (k, v) in cats {
+                        if let Some(on) = v.as_bool() {
+                            settings.categories.insert(k.clone(), on);
+                        }
+                    }
+                }
+                if let Some(v) = p["quiet_start_utc"].as_u64() {
+                    settings.quiet_start_utc = v as u32;
+                }
+                if let Some(v) = p["quiet_end_utc"].as_u64() {
+                    settings.quiet_end_utc = v as u32;
+                }
+                if let Some(v) = p["max_per_day"].as_u64() {
+                    settings.max_per_day = v as u32;
+                }
+                if let Some(v) = p["duplicate_days"].as_u64() {
+                    settings.duplicate_days = v as i64;
+                }
+                if let Some(v) = p["snooze_until"].as_i64() {
+                    settings.snooze_until = v.max(0);
+                }
+                settings.validate().map_err(|m| ErrCode {
+                    code: "invalid_request",
+                    message: m,
+                })?;
+                settings.save(&self.db).map_err(|m| ErrCode {
+                    code: "internal",
+                    message: m,
+                })?;
+                if let Some(id) = p["dismiss_id"].as_i64() {
+                    crate::proactive::dismiss(&self.db, id, now).map_err(|m| ErrCode {
+                        code: "internal",
+                        message: m,
+                    })?;
+                }
+                let mut suggestions = vec![];
+                if p["tick"].as_bool() == Some(true) {
+                    if let Some(store) = store {
+                        suggestions = crate::proactive::evaluate(
+                            &self.graph,
+                            store,
+                            &self.db,
+                            &settings,
+                            now,
+                        )
+                        .map_err(|m| ErrCode {
+                            code: "unavailable",
+                            message: m,
+                        })?;
+                        for s in &suggestions {
+                            let _ = host.notify(&s.text);
+                        }
+                    }
+                }
+                Ok(json!({
+                    "settings": settings,
+                    "suggestions": suggestions,
+                    "history": crate::proactive::history(&self.db, 20).unwrap_or_default(),
+                }))
+            }
             "workflow.execute" => {
                 let store_copy = store;
                 let mut env = RuntimeEnv {
@@ -731,6 +903,44 @@ impl CortexRuntime {
                     graph: &self.graph,
                     now,
                 };
+                if p["dry_run"].as_bool() == Some(true) {
+                    let workflow_id = p["workflow_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 64)
+                        .ok_or(ErrCode {
+                            code: "invalid_request",
+                            message: "workflow_id required for dry run".into(),
+                        })?;
+                    let def =
+                        workflows::load_workflow(&self.db, workflow_id).map_err(|m| ErrCode {
+                            code: "not_found",
+                            message: m,
+                        })?;
+                    let steps: Vec<Value> = def
+                        .steps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| {
+                            json!({
+                                "index": i + 1,
+                                "id": s.id,
+                                "type": s.kind,
+                                "on_error": s.on_error,
+                                "approval": s.kind == "approval",
+                                "external": s.kind == "mcp_call" || s.kind == "notify",
+                            })
+                        })
+                        .collect();
+                    return Ok(json!({
+                        "dry_run": true,
+                        "workflow_id": def.id,
+                        "version": def.version,
+                        "valid": true,
+                        "trigger": def.trigger.kind,
+                        "steps": steps,
+                        "note": "validated only; nothing was executed or written",
+                    }));
+                }
                 let summary = if let Some(run_id) = p["run_id"].as_str() {
                     workflows::execute_run(&self.db, run_id, p["approve"].as_bool(), &mut env)
                 } else {

@@ -5,7 +5,9 @@ use jarvis_core::Secret;
 use serde::Serialize;
 use std::{io, net::SocketAddr};
 mod transport;
-pub use transport::{daemon, daemon_cortex, remove, Peer, CORTEX_OPS};
+pub use transport::{
+    daemon, daemon_cortex, daemon_cortex_in, remove, CortexHandler, Peer, CORTEX_OPS,
+};
 
 #[derive(Serialize, Deserialize)]
 struct Health {

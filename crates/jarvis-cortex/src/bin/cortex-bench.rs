@@ -47,6 +47,19 @@ fn mem_available_kb() -> u64 {
         .unwrap_or(0)
 }
 
+fn stats(mut xs: Vec<f64>) -> serde_json::Value {
+    if xs.is_empty() {
+        return json!({"p50": null, "p95": null, "max": null, "n": 0});
+    }
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p = |q: f64| xs[((xs.len() - 1) as f64 * q).round() as usize];
+    json!({"p50": p(0.50), "p95": p(0.95), "max": xs[xs.len() - 1], "n": xs.len()})
+}
+
+fn file_size(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
 fn timestamp() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -88,19 +101,44 @@ fn main() {
             let _ = store.fact(&subject, &key, &value, now + k as i64, 0.9);
         }
         let insert_secs = t.elapsed().as_secs_f64();
+        let t = Instant::now();
         let mut rt = CortexRuntime::open(cdb.to_str().unwrap(), gdb.to_str().unwrap()).unwrap();
+        let startup_ms = t.elapsed().as_secs_f64() * 1000.0;
         let t = Instant::now();
         let report =
             jarvis_cortex::sync::sync_all(&store, &mut rt.graph, &rt.db, now, 500).unwrap();
         let sync_secs = t.elapsed().as_secs_f64();
-        // Graph query latency (search).
-        let t = Instant::now();
-        let _ = rt.graph.search(
-            "fact12",
-            &["public", "internal", "private", "restricted"],
-            10,
-        );
-        let search_ms = t.elapsed().as_secs_f64() * 1000.0;
+        // Graph query latency (search), sampled for percentiles.
+        let mut search_samples = vec![];
+        for i in 0..20 {
+            let t = Instant::now();
+            let _ = rt.graph.search(
+                &format!("fact{}", 10 + i),
+                &["public", "internal", "private", "restricted"],
+                10,
+            );
+            search_samples.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let search_ms = search_samples[0];
+        // Keyword retrieval latency over the canonical store.
+        let cfg = jarvis_storage::retrieval::Config {
+            now,
+            personal_recall: true,
+            ..Default::default()
+        };
+        let mut keyword_samples = vec![];
+        for i in 0..20 {
+            let t = Instant::now();
+            let _ = store.retrieve(&format!("value-{}", i * 7 % n.max(1)), &cfg, &FakeEmbedder);
+            keyword_samples.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        // Semantic (embedding) search latency; FakeEmbedder measures the graph/store path only.
+        let mut semantic_samples = vec![];
+        for i in 0..10 {
+            let t = Instant::now();
+            let _ = store.retrieve(&format!("semantic probe {}", i), &cfg, &FakeEmbedder);
+            semantic_samples.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
         // Traversal latency from the user entity.
         let t = Instant::now();
         let user = match rt.graph.resolve_entity("person", "entity0") {
@@ -138,6 +176,11 @@ fn main() {
                         .unwrap_or(0)
             })
             .unwrap_or(0);
+        // Recovery: reopen the existing runtime databases.
+        let t = Instant::now();
+        let reopened = CortexRuntime::open(cdb.to_str().unwrap(), gdb.to_str().unwrap());
+        let recovery_ms = t.elapsed().as_secs_f64() * 1000.0;
+        drop(reopened);
         let mut host = Host { now };
         let raw = serde_json::to_vec(&jarvis_cortex::protocol::Envelope {
             protocol: jarvis_cortex::PROTOCOL_VERSION,
@@ -155,6 +198,15 @@ fn main() {
                 "records": n,
                 "canonical_insert_seconds": insert_secs,
                 "sync_seconds": sync_secs,
+                "sync_records_per_sec": if sync_secs > 0.0 { report.applied as f64 / sync_secs } else { 0.0 },
+                "startup_ms": startup_ms,
+                "recovery_ms": recovery_ms,
+                "main_db_bytes": file_size(&main),
+                "cortex_db_bytes": file_size(&cdb),
+                "graph_db_bytes": file_size(&gdb),
+                "search_ms_stats": stats(search_samples),
+                "keyword_retrieval_ms_stats": stats(keyword_samples),
+                "semantic_path_ms_stats": stats(semantic_samples),
                 "applied": report.applied,
                 "complete": report.complete,
                 "graph_entities": rt.graph.stats().unwrap().entities,

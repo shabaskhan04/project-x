@@ -371,6 +371,49 @@ pub fn sync_all(
     Ok(total)
 }
 
+/// Apply a batch of canonical records pushed by the primary device. The
+/// primary sends records from its own change feed over the authenticated
+/// channel; this device never reads the primary database. Idempotent by
+/// `(source_record_id, revision)` and checkpointed after each record.
+pub fn apply_records(
+    graph: &mut Graph,
+    db: &CortexDb,
+    records: &[CanonicalRecord],
+    fingerprint: Option<&str>,
+    now: i64,
+) -> Result<SyncReport, String> {
+    if records.len() > 500 {
+        return Err("batch exceeds 500 records".into());
+    }
+    let mut cursor = db.meta_i64("sync.cursor", 0);
+    let mut report = SyncReport::default();
+    for record in records {
+        if record.source_id.is_empty() || record.source_id.len() > 128 || record.seq < 0 {
+            return Err("invalid canonical record".into());
+        }
+        apply_record(graph, record, now, &mut report).map_err(|e| format!("graph {e:?}"))?;
+        if record.seq > cursor {
+            cursor = record.seq;
+            db.set_meta("sync.cursor", &cursor.to_string())?;
+        }
+    }
+    if let Some(fp) = fingerprint {
+        if fp.len() <= 128 {
+            db.set_meta("sync.fingerprint", fp)?;
+        }
+    }
+    db.set_meta("sync.last_at", &now.to_string())?;
+    let stats = graph.stats().map_err(|e| format!("graph {e:?}"))?;
+    report.cursor = cursor;
+    report.max_seq = cursor;
+    report.fingerprint = fingerprint.unwrap_or_default().to_string();
+    report.entities = stats.entities;
+    report.relationships = stats.relationships;
+    report.decisions = stats.decisions;
+    report.complete = true;
+    Ok(report)
+}
+
 /// Destroy the derived graph and rebuild it from authorized canonical records.
 /// Used when sync state is invalid or after an upgrade.
 pub fn rebuild(

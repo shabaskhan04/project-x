@@ -774,6 +774,94 @@ impl Graph {
 
         let mut conflict_id = None;
         let mut superseded = None;
+        // Some predicates are naturally multi-valued (a person can work on
+        // several projects). A new object adds a row instead of superseding.
+        let multivalued = matches!(predicate.as_str(), "works_on" | "member_of" | "involved_in");
+        if multivalued && existing.is_some() {
+            let dup: Option<i64> = if new.object_id.is_some() {
+                tx.query_row(
+                    &format!(
+                        "select id from graph_relationships where subject_id=?1 and predicate=?2 and object_id=?3 and {} order by id limit 1",
+                        Self::live_rel_clause("?4")
+                    ),
+                    params![new.subject_id, predicate, new.object_id, now],
+                    |r| r.get(0),
+                )
+                .optional()?
+            } else {
+                None
+            };
+            if let Some(id) = dup {
+                tx.execute(
+                    "update graph_relationships set confidence=?1, source_record_id=coalesce(?2,source_record_id), source_revision=coalesce(?3,source_revision), recorded_at=?4 where id=?5",
+                    params![new.confidence, new.source_record_id, new.source_revision, now, id],
+                )?;
+                logged(&tx, "relationship", id, Op::Update, now)?;
+                tx.commit()?;
+                return Ok(AddOutcome {
+                    id,
+                    conflict_id: None,
+                    superseded: None,
+                });
+            }
+            let mut conflict_id = None;
+            if confirmation_state != "confirmed" {
+                // An inferred extra value must never look like a confirmed
+                // fact: record the ambiguity for the owner and keep both.
+                let confirmed: Option<Relationship> = tx
+                    .query_row(
+                        &format!(
+                            "select {REL_COLS} from graph_relationships where subject_id=?1 and predicate=?2 and confirmation='confirmed' and {} order by id desc limit 1",
+                            Self::live_rel_clause("?3")
+                        ),
+                        params![new.subject_id, predicate, now],
+                        rel_row,
+                    )
+                    .optional()?;
+                if let Some(old) = confirmed {
+                    conflict_id = Some(Self::record_conflict(
+                        &tx,
+                        "unconfirmed_conflict",
+                        Some(old.id),
+                        None,
+                        &format!(
+                            "{predicate}: {} is confirmed, new value is only {confirmation_state}",
+                            Self::describe_object(&tx, &old)?
+                        ),
+                        now,
+                    )?);
+                }
+            }
+            tx.execute(
+                "insert into graph_relationships(subject_id,predicate,object_id,object_value,source_record_id,source_revision,confidence,confirmation,valid_from,valid_until,recorded_at,privacy)
+                 values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                params![new.subject_id, predicate, new.object_id, value, new.source_record_id, new.source_revision, new.confidence, confirmation_state, new.valid_from, new.valid_until, now, new.privacy],
+            )?;
+            let id = tx.last_insert_rowid();
+            tx.execute(
+                "update graph_relationships set stable_id=? where id=?",
+                params![format!("rel-{id}"), id],
+            )?;
+            if let Some(sid) = new.source_record_id {
+                tx.execute(
+                    "insert into graph_evidence(relationship_id,source_record_id,source_revision,recorded_at) values(?,?,?,?)",
+                    params![id, sid, new.source_revision, now],
+                )?;
+            }
+            if let Some(cid) = conflict_id {
+                tx.execute(
+                    "update graph_conflicts set incoming_id=? where id=?",
+                    params![id, cid],
+                )?;
+            }
+            logged(&tx, "relationship", id, Op::Insert, now)?;
+            tx.commit()?;
+            return Ok(AddOutcome {
+                id,
+                conflict_id,
+                superseded: None,
+            });
+        }
         if let Some(old) = &existing {
             let same_object = old.object_id == new.object_id
                 && old

@@ -1,8 +1,11 @@
 # Project X Cortex architecture
 
 Status: implemented as new Rust crates and storage/services extensions on the
-host. Device integration parts that are not yet wired are listed explicitly in
-[IMPLEMENTATION_STATE.md](IMPLEMENTATION_STATE.md) and [FINAL_REPORT.md](FINAL_REPORT.md).
+host, with gateway, assistant pipeline and dashboard integration added in the
+second pass. Open parts are listed explicitly in
+[IMPLEMENTATION_STATE.md](IMPLEMENTATION_STATE.md),
+[INTEGRATION_REPORT.md](INTEGRATION_REPORT.md) and
+[REMAINING_LIMITATIONS.md](REMAINING_LIMITATIONS.md).
 
 ## Roles and data ownership
 
@@ -49,11 +52,12 @@ Private connectivity uses the existing mutual-TLS peer transport over:
 
 No service is exposed to the public internet and no remote shell exists.
 
-Logical operations (fixed allowlist `CORTEX_OPS`):
+Logical operations (fixed allowlist `CORTEX_OPS`, 17 operations):
 
 `cluster.health`, `cluster.capabilities`, `agent.execute`, `agent.cancel`,
 `agent.status`, `graph.query`, `graph.expand`, `graph.sync`, `memory.extract`,
-`memory.enrich`, `embedding.generate`, `workflow.execute`.
+`memory.enrich`, `embedding.generate`, `workflow.execute`, `proactive.status`,
+`proactive.configure`, `workflow.tick`, `workflow.save`, `workflow.runs`.
 
 Envelope: `{protocol: 1, request_id, op, payload}`. The runtime rejects
 protocol mismatches, invalid request ids, unknown operations, oversized
@@ -185,6 +189,30 @@ capacity/status and battery temperature. Under pressure it refuses heavy work,
 stops background sync, reduces background processing and reports `busy`.
 Existing `jarvis-services::ResourceGovernor` and `ServiceManager` are preserved
 for model processes.
+
+## Gateway integration (second pass)
+
+`jarvis-gateway/src/cortex.rs` adds `CortexBridge` on top of the mTLS `Peer`.
+It has one-attempt request calls with bounded deadlines, a circuit breaker with
+capped exponential backoff, and a cached capability response. `/v1/status`
+exposes its state. A `cortex-sync` background thread pushes `cortex_changes`
+batches of 32 records to `graph.sync`, keeps the cursor in the gateway state
+table `cortex_client`, rewinds on a lower remote cursor, and on a slow tick
+calls `workflow.tick` then `proactive.configure {tick:true}`.
+
+The shared `answer_turn` pipeline calls Cortex only after deterministic rules:
+commands, blocked turns, vault checks and memory hits stay local. Deterministic
+intent routing maps decision, project, commitment, connection, schedule,
+research, review and summary requests to graph or agent operations. Any miss or
+failure continues the existing local/cloud path. Replies are single-line and
+bounded because primary task and turn rows reject control characters.
+
+Agent execution on Device A uses `HostCloudModel` (existing cloud answer path,
+owner opt-in, clear capability errors) and a local tool set
+(`memory.search`, `graph.search`, `memory.propose`, `device.health`) with no
+auto-approved external writes. `/v1/cortex/*` routes expose status, graph,
+sync, agents, workflows and proactive settings to the dashboard through
+`/api/direct`.
 
 ## Security and privacy
 

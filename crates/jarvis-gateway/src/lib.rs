@@ -3,6 +3,7 @@ mod brief;
 mod cli;
 pub mod cloud;
 mod context;
+mod cortex;
 mod google;
 mod intents;
 mod mcp;
@@ -39,7 +40,7 @@ use std::{
     time::Duration,
 };
 pub use telegram::poll;
-type Shared = Arc<Mutex<Gateway>>;
+pub type Shared = Arc<Mutex<Gateway>>;
 type Result<T> = std::result::Result<T, Code>;
 const BAD: Code = Code::BAD_REQUEST;
 const DENY: Code = Code::FORBIDDEN;
@@ -122,6 +123,19 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/v1/routing", "status"),
     ("POST", "/v1/routing", "admin"),
     ("POST", "/v1/route", "status"),
+    ("GET", "/v1/cortex/status", "status"),
+    ("POST", "/v1/cortex/graph", "memory:read"),
+    ("POST", "/v1/cortex/sync", "admin"),
+    ("GET", "/v1/cortex/agents", "status"),
+    ("GET", "/v1/cortex/workflows", "tasks"),
+    ("POST", "/v1/cortex/workflows/run", "tasks"),
+    ("POST", "/v1/cortex/workflows/save", "tasks"),
+    ("GET", "/v1/cortex/workflow-runs", "tasks"),
+    ("POST", "/v1/cortex/agent/run", "tasks"),
+    ("POST", "/v1/cortex/agent/cancel", "tasks"),
+    ("GET", "/v1/cortex/runs", "status"),
+    ("GET", "/v1/cortex/proactive", "status"),
+    ("POST", "/v1/cortex/proactive", "admin"),
     ("GET", "/v1/embedding", "admin"),
     ("PUT", "/v1/embedding", "admin"),
     ("GET", "/v1/models", "admin"),
@@ -1035,6 +1049,7 @@ fn build_turn_meta(
     capture: Option<&str>,
     cloud_reason: &Option<String>,
     context_sent: bool,
+    cortex: Option<&Value>,
 ) -> Option<String> {
     let mut obj = capture
         .and_then(|c| serde_json::from_str::<Value>(c).ok())
@@ -1043,6 +1058,9 @@ fn build_turn_meta(
     if let Some(reason) = cloud_reason {
         obj.insert("cloud_reason".into(), json!(reason));
         obj.insert("context_sent".into(), json!(context_sent));
+    }
+    if let Some(c) = cortex {
+        obj.insert("cortex".into(), c.clone());
     }
     if obj.is_empty() {
         None
@@ -1060,12 +1078,15 @@ pub struct Gateway {
     runtime: providers::Runtime,
     delay: i64,
     executing: std::collections::HashSet<i64>,
+    cortex: Arc<cortex::CortexBridge>,
+    db_path: String,
 }
 impl Gateway {
     pub fn open(path: &str, state: &str, delay: i64) -> Result<Shared> {
         if !(1..=60).contains(&delay) || (path == state && path != ":memory:") {
             return Err(BAD);
         }
+        let state_path = state.to_string();
         let mut db = store(Store::open(path))?;
         // Keep the task table bounded on a 2 GB phone. Finished work older than
         // the keep window, or beyond the row cap, is removed at startup.
@@ -1134,6 +1155,7 @@ impl Gateway {
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|n| (1..=64).contains(n));
         brain.set_route_complexity(complexity);
+        let bridge = Arc::new(cortex::CortexBridge::from_env());
         let mut gate = Self {
             db,
             state,
@@ -1143,13 +1165,17 @@ impl Gateway {
             platform: system(),
             delay,
             executing: std::collections::HashSet::new(),
+            cortex: bridge.clone(),
+            db_path: path.to_string(),
         };
         // A restart can interrupt a task between "running" and its result.
         // Recover those rows, then run ready chat tasks in a bounded batch.
         let ts = system().unix_seconds().unwrap_or(0);
         let _ = gate.db.task_recover(ts);
         let _ = gate.resume_tasks(ts);
-        Ok(Arc::new(Mutex::new(gate)))
+        let shared = Arc::new(Mutex::new(gate));
+        bridge.spawn_sync(path.to_string(), state_path.to_string());
+        Ok(shared)
     }
     fn issue(&self, scopes: &str) -> Result<Secret<String>> {
         if scopes.len() > 256 || !scopes.split(',').all(|s| ROUTES.iter().any(|r| r.2 == s)) {
@@ -1309,6 +1335,18 @@ impl Gateway {
         let class = self.brain.last_class();
         let memory_ids = self.brain.last_memory_ids();
         let capture_meta = self.brain.last_meta();
+        // Deterministic and memory-hit turns never touch the network. Other
+        // requests may ask the optional Cortex peer for graph evidence or an
+        // agent result; a miss falls through to the existing local/cloud path.
+        let cortex_try = if !matches!(
+            class,
+            TurnClass::Command | TurnClass::Blocked | TurnClass::MemoryHit
+        ) {
+            self.cortex_answer(&resolved, ts)
+        } else {
+            None
+        };
+        let mut cortex_meta: Option<Value> = None;
         let mut route;
         let mut job_id = None;
         let mut cloud_reason: Option<String> = None;
@@ -1324,7 +1362,11 @@ impl Gateway {
             }
             TurnClass::MemoryHit => route = "memory",
             TurnClass::MemoryMiss => {
-                if personal {
+                if let Some(ans) = cortex_try {
+                    route = ans.route;
+                    final_reply = ans.reply;
+                    cortex_meta = Some(ans.meta);
+                } else if personal {
                     route = "memory_miss";
                     final_reply = "I don't have that in memory.".into();
                     if std::env::var("JARVIS_CLOUD_PERSONAL").as_deref() == Ok("queue")
@@ -1367,6 +1409,10 @@ impl Gateway {
             TurnClass::General => {
                 if reply != "Could you clarify?" && reply != "I don't have that." {
                     route = "local_chat";
+                } else if let Some(ans) = cortex_try {
+                    route = ans.route;
+                    final_reply = ans.reply;
+                    cortex_meta = Some(ans.meta);
                 } else if !personal && question && threshold_ok {
                     let (r, reply, id, sent, reason) = self.cloud_or_queue(
                         &resolved,
@@ -1399,7 +1445,12 @@ impl Gateway {
         }
         let latency =
             i64::try_from(self.platform.elapsed_ms().saturating_sub(started)).unwrap_or(i64::MAX);
-        let meta = build_turn_meta(capture_meta.as_deref(), &cloud_reason, context_sent);
+        let meta = build_turn_meta(
+            capture_meta.as_deref(),
+            &cloud_reason,
+            context_sent,
+            cortex_meta.as_ref(),
+        );
         self.record_turn_pair(
             ts,
             channel_name,
@@ -2163,6 +2214,11 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 fn router(g: Shared, local: bool) -> Router {
     Router::new().fallback(handle).with_state((g, local))
 }
+/// HTTP application used by the daemon, tests and the dashboard proxy.
+/// It has the same owner authentication and routing as the daemon.
+pub fn app(g: Shared, local: bool) -> Router {
+    router(g, local)
+}
 async fn handle(State((g, local)): State<(Shared, bool)>, req: Request) -> Response {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let g_audit = g.clone();
@@ -2230,6 +2286,167 @@ async fn handle(State((g, local)): State<(Shared, bool)>, req: Request) -> Respo
     response
 }
 impl Gateway {
+    /// Cortex dashboard and diagnostic API. Each call is a short bounded peer
+    /// request; when Cortex is absent the response carries an explicit
+    /// unavailable state instead of failing the dashboard.
+    fn cortex_api(&mut self, method: &str, path: &str, v: &Value, ts: i64) -> Result<Value> {
+        let bridge = self.cortex.clone();
+        let unavailable = |e: String| {
+            json!({
+                "availability": "unavailable",
+                "error": e.chars().take(200).collect::<String>(),
+                "cortex": bridge.status(),
+            })
+        };
+        let wrap = |result: std::result::Result<Value, String>| match result {
+            Ok(r) => json!({"availability": "live", "data": r, "cortex": bridge.status()}),
+            Err(e) => unavailable(e),
+        };
+        if !bridge.enabled() {
+            return Ok(unavailable("cortex not configured".into()));
+        }
+        match path {
+            "/v1/cortex/status" => {
+                let status = bridge.status();
+                if bridge.circuit_open() {
+                    return Ok(json!({"availability":"offline","cortex":status,"health":null}));
+                }
+                let health = bridge.health_bg();
+                let capabilities = bridge.capabilities();
+                Ok(json!({
+                    "availability": if health.is_ok() { "live" } else { "offline" },
+                    "cortex": bridge.status(),
+                    "health": health.as_ref().ok(),
+                    "health_error": health.err(),
+                    "capabilities": capabilities.as_ref().ok(),
+                    "capabilities_error": capabilities.err(),
+                    "routing": {
+                        "simple": "local deterministic path",
+                        "personal_miss": "local canonical first, then Cortex graph evidence, then existing cloud queue policy",
+                        "graph_questions": "Cortex graph.query when healthy, local fallback",
+                        "agents": "Cortex agent.execute, then local agent host",
+                    }
+                }))
+            }
+            "/v1/cortex/graph" => {
+                if let Some(id) = v["entity_id"].as_i64().filter(|id| *id > 0) {
+                    let depth = v["depth"].as_u64().unwrap_or(2).clamp(1, 4);
+                    return Ok(wrap(
+                        bridge.call("graph.expand", json!({"entity_id": id, "depth": depth})),
+                    ));
+                }
+                let query = v["query"].as_str().unwrap_or("").trim();
+                if query.is_empty() || query.len() > 1024 {
+                    return Err(BAD);
+                }
+                let provider = match v["provider"].as_str().unwrap_or("local") {
+                    p @ ("local" | "openai" | "anthropic" | "groq" | "xai" | "cerebras") => p,
+                    _ => return Err(BAD),
+                };
+                if store(self.db.contains_secret(query))? || jarvis_storage::looks_secret(query) {
+                    return Err(DENY);
+                }
+                let cloud_authorized = v["cloud_authorized"].as_bool().unwrap_or(false);
+                Ok(wrap(bridge.call(
+                    "graph.query",
+                    json!({"query": query, "provider": provider, "cloud_authorized": cloud_authorized}),
+                )))
+            }
+            "/v1/cortex/sync" => Ok(wrap(bridge.push_sync(&self.db, &self.state))),
+            "/v1/cortex/agents" => {
+                let caps = bridge.capabilities();
+                Ok(match caps {
+                    Ok(c) => {
+                        json!({"availability":"live","agents":c["agents"],"limits":c["limits"],"cortex":bridge.status()})
+                    }
+                    Err(e) => unavailable(e),
+                })
+            }
+            "/v1/cortex/workflows" => {
+                let caps = bridge.capabilities();
+                Ok(match caps {
+                    Ok(c) => {
+                        json!({"availability":"live","workflows":c["workflows"],"cortex":bridge.status()})
+                    }
+                    Err(e) => unavailable(e),
+                })
+            }
+            "/v1/cortex/workflows/run" => {
+                let workflow_id = v["workflow_id"].as_str();
+                let run_id = v["run_id"].as_str();
+                if workflow_id.is_none() && run_id.is_none() {
+                    return Err(BAD);
+                }
+                Ok(wrap(bridge.call(
+                    "workflow.execute",
+                    json!({"workflow_id": workflow_id, "run_id": run_id, "input": v["input"], "approve": v["approve"], "dry_run": v["dry_run"]}),
+                )))
+            }
+            "/v1/cortex/workflows/save" => {
+                if v.get("definition").is_none() {
+                    return Err(BAD);
+                }
+                Ok(wrap(bridge.call(
+                    "workflow.save",
+                    json!({"definition": v["definition"]}),
+                )))
+            }
+            "/v1/cortex/workflow-runs" => {
+                let limit = v["limit"].as_i64().unwrap_or(20).clamp(1, 100);
+                Ok(wrap(bridge.call("workflow.runs", json!({"limit": limit}))))
+            }
+            "/v1/cortex/agent/run" => {
+                let agent = v["agent_id"].as_str().unwrap_or("").trim();
+                let task = v["task"].as_str().unwrap_or("").trim();
+                if agent.is_empty() || agent.len() > 64 || task.is_empty() || task.len() > 8000 {
+                    return Err(BAD);
+                }
+                if store(self.db.contains_secret(task))? || jarvis_storage::looks_secret(task) {
+                    return Err(DENY);
+                }
+                let execution_id = format!("api-{}-{}", ts, agent);
+                let remote = bridge.call(
+                    "agent.execute",
+                    json!({"agent_id": agent, "task": task, "task_id": execution_id, "execution_id": execution_id}),
+                );
+                match remote {
+                    Ok(r) => Ok(
+                        json!({"availability":"live","node":"cortex","data":r,"cortex":bridge.status()}),
+                    ),
+                    Err(remote_err) => {
+                        // Host adapter: Device A executes the agent locally
+                        // with its own providers and approvals. External tools
+                        // are never auto-approved.
+                        match cortex::run_local_agent(&self.db_path, &bridge, agent, task) {
+                            Ok(local) => Ok(json!({
+                                "availability": "live",
+                                "node": "local",
+                                "remote_error": remote_err.chars().take(160).collect::<String>(),
+                                "data": local,
+                                "cortex": bridge.status(),
+                            })),
+                            Err(e) => Ok(unavailable(format!("cortex: {remote_err}; local: {e}"))),
+                        }
+                    }
+                }
+            }
+            "/v1/cortex/agent/cancel" => {
+                let id = field(v, "execution_id")?;
+                Ok(wrap(
+                    bridge.call("agent.cancel", json!({"execution_id": id})),
+                ))
+            }
+            "/v1/cortex/runs" => Ok(wrap(bridge.call("agent.status", json!({})))),
+            "/v1/cortex/proactive" => {
+                if method == "POST" {
+                    Ok(wrap(bridge.call("proactive.configure", v.clone())))
+                } else {
+                    Ok(wrap(bridge.call("proactive.status", json!({}))))
+                }
+            }
+            _ => Err(MISS),
+        }
+    }
     fn allow_chat(s: &str, local: bool, scopes: &str) -> Result<()> {
         if !local
             && !matches!(s, "help" | "hello" | "hi" | "thanks" | "how are you?")
@@ -2659,6 +2876,19 @@ impl Gateway {
                     "resolved": providers::resolve(&self.state, "conversation", true, false)?
                 }))
             }
+            ("GET", "/v1/cortex/status") => self.cortex_api("GET", path, &v, ts),
+            ("POST", "/v1/cortex/graph") => self.cortex_api("POST", path, &v, ts),
+            ("POST", "/v1/cortex/sync") => self.cortex_api("POST", path, &v, ts),
+            ("GET", "/v1/cortex/agents") => self.cortex_api("GET", path, &v, ts),
+            ("GET", "/v1/cortex/workflows") => self.cortex_api("GET", path, &v, ts),
+            ("POST", "/v1/cortex/workflows/run") => self.cortex_api("POST", path, &v, ts),
+            ("POST", "/v1/cortex/workflows/save") => self.cortex_api("POST", path, &v, ts),
+            ("GET", "/v1/cortex/workflow-runs") => self.cortex_api("GET", path, &v, ts),
+            ("POST", "/v1/cortex/agent/run") => self.cortex_api("POST", path, &v, ts),
+            ("POST", "/v1/cortex/agent/cancel") => self.cortex_api("POST", path, &v, ts),
+            ("GET", "/v1/cortex/runs") => self.cortex_api("GET", path, &v, ts),
+            ("GET", "/v1/cortex/proactive") => self.cortex_api("GET", path, &v, ts),
+            ("POST", "/v1/cortex/proactive") => self.cortex_api("POST", path, &v, ts),
             ("POST", "/v1/route") => {
                 let role = field(&v, "role")?;
                 let online = v["online"].as_bool().unwrap_or(true);
@@ -3344,7 +3574,7 @@ impl Gateway {
                     "offline"
                 };
                 Ok(
-                    json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"provider_health":provider_health,"status":"ready","pin_alert":alert,"models":models,"routing_mode":mode,"zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk."}),
+                    json!({"android_probes":doctor.then(||jarvis_android::doctor(&self.platform)),"service_reachability":doctor.then(cloud::service_reachability),"provider_health":provider_health,"status":"ready","pin_alert":alert,"models":models,"routing_mode":mode,"zone":zone().iana_name().unwrap_or("UTC"),"warning":"Digital recovery phrase copies are high-risk.","cortex":self.cortex.status()}),
                 )
             }
             ("GET", "/v1/telemetry") => Ok(telemetry::sample(

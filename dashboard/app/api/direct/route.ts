@@ -35,6 +35,12 @@ const GET_PATHS = new Set([
   "/v1/brief",
   "/v1/workflows",
   "/v1/backup/status",
+  "/v1/cortex/status",
+  "/v1/cortex/agents",
+  "/v1/cortex/workflows",
+  "/v1/cortex/workflow-runs",
+  "/v1/cortex/runs",
+  "/v1/cortex/proactive",
 ]);
 
 const POST_PATHS = new Set([
@@ -63,6 +69,13 @@ const POST_PATHS = new Set([
   "/v1/admin/sync",
   "/v1/admin/backup",
   "/v1/admin/restore",
+  "/v1/cortex/graph",
+  "/v1/cortex/sync",
+  "/v1/cortex/workflows/run",
+  "/v1/cortex/workflows/save",
+  "/v1/cortex/agent/run",
+  "/v1/cortex/agent/cancel",
+  "/v1/cortex/proactive",
 ]);
 
 function taskAction(path: string): boolean {

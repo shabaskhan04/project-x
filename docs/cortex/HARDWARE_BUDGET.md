@@ -62,5 +62,5 @@ available memory.
 Run `cortex-bench --records 1000 --records 10000 --records 50000 --records 100000`
 on each A10 and record: idle RSS, peak RSS, sync time, search/traversal/context
 latency, thermal rise, battery drain, background survival after 24 h.
-Host results for 1,000 and 5,000 synthetic records are recorded in
-TEST_RESULTS.md; 50,000 and 100,000 were not run in this session.
+Release host results for 1,000, 5,000, 10,000, 50,000 and an incomplete
+100,000 run are recorded in BENCHMARK_RESULTS.md. Phone results do not exist yet.

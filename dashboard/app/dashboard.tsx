@@ -19,6 +19,9 @@ import {
   LogOut,
   MessageSquare,
   Mic,
+  Network,
+  Bot,
+  Workflow,
   Plug,
   RadioTower,
   Route,
@@ -45,6 +48,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { derive, openBox, seal } from "./crypto";
+import Cortex from "./cortex";
 import Vault from "./vault";
 import Overview from "./overview";
 import Telemetry from "./telemetry";
@@ -77,6 +81,10 @@ const pageGroups: { label: string; pages: string[] }[] = [
     pages: ["Overview", "Chat", "Conversations", "Tasks", "Approvals", "Progress"],
   },
   { label: "Memory", pages: ["Memory", "Decisions", "Reminders"] },
+  {
+    label: "Cortex",
+    pages: ["Cortex", "Knowledge graph", "Agents", "Workflows", "Proactive"],
+  },
   { label: "Models", pages: ["Providers", "Routing", "Local models", "Embeddings"] },
   {
     label: "Integrations",
@@ -114,6 +122,11 @@ const pageIcons: Record<string, LucideIcon> = {
   Device: Smartphone,
   Privacy: ShieldAlert,
   Vault: VaultIcon,
+  Cortex: Sparkles,
+  "Knowledge graph": Network,
+  Agents: Bot,
+  Workflows: Workflow,
+  Proactive: Bell,
 };
 
 const pageDescriptions: Record<string, string> = {
@@ -144,6 +157,11 @@ const pageDescriptions: Record<string, string> = {
   Device: "Phone status, nodes and reachability.",
   Privacy: "Privacy guarantees reported by the live gateway.",
   Vault: "Open a private vault file on this device. Values hide after 15 seconds.",
+  Cortex: "Device B health, routing, synchronization and Device A telemetry.",
+  "Knowledge graph": "Explore entities and relationships with evidence and time filters.",
+  Agents: "Registered Cortex agents, execution and run timeline.",
+  Workflows: "Manage workflows, edit definitions, dry-run and review history.",
+  Proactive: "Quiet hours, limits, duplicate suppression and proactive history.",
 };
 
 const quickPages = ["Overview", "Chat", "Tasks", "Memory", "Workers", "Backup"];
@@ -837,6 +855,11 @@ function Room({
             {page === "Queue" && <QueuePanel token={token} />}
             {page === "Privacy" && <SettingsPanel token={token} />}
             {page === "Vault" && <Vault device={device} />}
+            {(page === "Cortex" ||
+              page === "Knowledge graph" ||
+              page === "Agents" ||
+              page === "Workflows" ||
+              page === "Proactive") && <Cortex token={token} page={page} />}
 
             {page === "Chat" && (
               <Chat token={token} relay={send} canRelay={!!stamp} />

@@ -61,3 +61,48 @@
     `embed` are interfaces. The built-in `cortexd` default host returns a clear
     "not configured" error. A gateway-backed host can implement them using the
     existing provider manager and approval rules.
+
+## Second-pass decisions (2026-12-22)
+
+13. **Gateway holds the peer client, not the gateway lock-free state.** The
+    `CortexBridge` uses interior atomics and mutexes, so a clone can be used
+    from the background sync thread without the gateway global lock. However,
+    `dispatch` still runs under the gateway mutex, so remote calls are bounded
+    and circuit-broken but not lock-free. This matches the existing cloud call
+    architecture and is listed in REMAINING_LIMITATIONS.md.
+
+14. **Background sync is opt-in by interval.** `JARVIS_CORTEX_SYNC_SECONDS`
+    enables the automatic sync thread; unset means no background thread, so
+    offline/primary-only installs are unchanged. The cursor lives in the
+    gateway state database table `cortex_client`, not in `jarvis.db`.
+
+15. **Rebuild rewind from the remote cursor.** If Device B reports a lower sync
+    cursor than Device A saved, Device A rewinds and resends from the remote
+    cursor because apply is idempotent. This recovers automatically after
+    Device B rebuild or database loss.
+
+16. **Deterministic intent routing before Cortex.** Only recognized question
+    shapes call Cortex. Commands, memory hits, vault requests and blocked turns
+    never leave the device. General prompts keep the existing local/cloud path.
+    Cortex replies are single-line and bounded to about 900 characters because
+    primary task/turn rows reject control characters and cap length.
+
+17. **Device A local agent fallback with explicit opt-in.** When Device B
+    `agent.execute` fails, the gateway can run the built-in agent locally using
+    the existing cloud answer path, but only with `JARVIS_CORTEX_AGENT_CONFIRM=1`
+    and a configured provider. External tools are denied by default and the
+    tool output is labelled untrusted. Errors state the missing capability.
+
+18. **Multi-valued predicates record inferred-value conflicts.** `works_on`,
+    `member_of` and `involved_in` accept additional values without superseding.
+    An inferred value alongside a confirmed edge records an
+    `unconfirmed_conflict` so it cannot silently look confirmed.
+
+19. **Workflow builder is a validated JSON editor.** The dashboard offers
+    validation, save, dry-run, run, history and approve/reject against live
+    Cortex operations. A drag-and-drop node canvas was not built; this is
+    recorded as a missing feature rather than claimed complete.
+
+20. **Sync loop cap observed at 100k.** `sync_all` is capped at 200 batches of
+    500. The 100k benchmark run stopped with `complete:false`; 100k sync
+    throughput is not claimed. Larger catch-up needs a time-budgeted loop.

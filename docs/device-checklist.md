@@ -173,3 +173,14 @@ land and the binaries are built for Android. Full list in
 - [ ] Stop Device B; confirm Device A chat, local memory, reminders and rules still work. Start Device B; confirm incremental sync resumes without duplicates.
 - [ ] Confirm a `JARVIS_CANARY_SECRET_7f3a91` vault value never appears in `graph.db`, `cortex.db`, logs, peer frames or packets.
 - [ ] Run `cortex-bench --records 1000 --records 10000 --records 50000 --records 100000` on the phone; record idle/peak RSS, latency, 24 h survival, battery %/h and battery temperature.
+
+## X Cortex second-pass integration deferred checks (2026-12-22)
+
+- [ ] Install the Android NDK and cross-compile `cortexd` for aarch64 and armv7; record the exact command and binary ELF check. (Blocked in this VM: no NDK.)
+- [ ] On Device B, run `scripts/cortex-android-install.sh` and confirm mode 700 prefix, mode 600 identity/config, and Magisk boot service starts `cortexd extension` after reboot.
+- [ ] On Device A, start the gateway with `CORTEX_PEER_ADDR`, `JARVIS_CORTEX_DIR` and `JARVIS_CORTEX_SYNC_SECONDS`; check `/v1/cortex/status` is `live`, then stop Device B and confirm chat still answers locally without a long delay, and the circuit breaker reports open.
+- [ ] Use the dashboard Cortex pages on a real browser against the gateway: overview, graph zoom/pan/search/expand/evidence, agent run and cancel, workflow save/dry-run/run/history/approve/reject, proactive save and tick. (Browser interaction not run in this VM.)
+- [ ] Confirm automatic sync: save a fact/correction/deletion on Device A, wait one sync interval, verify Device B graph and the chat graph answer, then disconnect and reconnect to verify catch-up.
+- [ ] Confirm `JARVIS_CORTEX_AGENT_CONFIRM=1` with a configured Device A provider runs a planning/research agent through chat and returns a real result; without the opt-in or provider, confirm the honest capability error.
+- [ ] Confirm proactive and workflow notifications are NOT yet delivered to Telegram/Android (known gap) and verify the reconnect/tick calls do not disturb chat.
+- [ ] Measure 100,000-record sync on Device B (the host run did not complete within the 200-batch cap).
