@@ -14,7 +14,7 @@ use jarvis_cortex::protocol::{call_peer_timeout, ClientConfig};
 use jarvis_services::cluster::Peer;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -71,6 +71,13 @@ impl CortexBridge {
 
     pub fn enabled(&self) -> bool {
         self.enabled_by_owner && self.addr.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disabled_for_test() -> Self {
+        let mut b = Self::from_env();
+        b.addr = None;
+        b
     }
 
     pub fn addr_string(&self) -> Option<String> {
@@ -141,9 +148,17 @@ impl CortexBridge {
         // Request-path operations fail fast; long-running agent, workflow and
         // sync operations get a larger but still bounded deadline.
         let timeout = match op {
-            "agent.execute" | "workflow.execute" | "workflow.tick" | "proactive.configure"
-            | "graph.sync" | "workflow.save" | "workflow.runs" => Duration::from_secs(20),
-            "agent.cancel" | "agent.status" | "graph.query" | "graph.expand"
+            "agent.execute"
+            | "workflow.execute"
+            | "workflow.tick"
+            | "proactive.configure"
+            | "graph.sync"
+            | "workflow.save"
+            | "workflow.runs" => Duration::from_secs(20),
+            "agent.cancel"
+            | "agent.status"
+            | "graph.query"
+            | "graph.expand"
             | "cluster.capabilities" => Duration::from_secs(6),
             _ => Duration::from_secs(4),
         };
@@ -250,9 +265,14 @@ impl CortexBridge {
         let mut pushed = 0usize;
         let mut applied = 0usize;
         let mut batches = 0u32;
+        // Adaptive batch size: grow while round trips are quick, shrink when
+        // the peer or the network slows down. Every batch saves its cursor
+        // before the next one starts, so a stop resumes without gaps.
+        let mut batch_size: usize = 32;
         while cursor < max_seq && batches < 50 {
+            let requested = batch_size;
             let changes = store
-                .cortex_changes(cursor, 32)
+                .cortex_changes(cursor, requested)
                 .map_err(|e| format!("{e:?}"))?;
             if changes.is_empty() {
                 break;
@@ -274,6 +294,7 @@ impl CortexBridge {
                 })
                 .collect();
             let last = changes.last().map(|r| r.seq).unwrap_or(cursor);
+            let round = Instant::now();
             let response = self.call_with(
                 "graph.sync",
                 json!({"records": records, "fingerprint": fingerprint}),
@@ -284,9 +305,17 @@ impl CortexBridge {
             cursor = last;
             Self::save_cursor(state, cursor)?;
             batches += 1;
-            if changes.len() < 32 {
+            if round.elapsed() < Duration::from_millis(250) {
+                batch_size = (batch_size * 2).min(128);
+            } else if round.elapsed() > Duration::from_millis(1500) {
+                batch_size = (batch_size / 2).max(8);
+            }
+            if changes.len() < requested {
                 break;
             }
+            // Yield briefly between batches so foreground chat, reminders and
+            // health requests keep the SQLite writer and CPU.
+            std::thread::sleep(Duration::from_millis(2));
         }
         Ok(json!({
             "ok": true,
@@ -297,6 +326,7 @@ impl CortexBridge {
             "remote_cursor_at_start": remote_cursor,
             "complete": cursor >= max_seq,
             "batches": batches,
+            "batch_size": batch_size,
         }))
     }
 
@@ -628,21 +658,48 @@ impl Gateway {
                                     .then(|| serde_json::to_string(&v["result"]).ok())
                                     .flatten()
                             })
-                            .unwrap_or_else(|| format!("Cortex agent {agent} finished with status {status}."));
+                            .unwrap_or_else(|| {
+                                format!("Cortex agent {agent} finished with status {status}.")
+                            });
                         Some(CortexAnswer {
                             reply: text.chars().take(2000).collect(),
                             route: "cortex_agent",
                             meta: json!({"op":"agent.execute","agent":agent,"status":status,"latency_ms":latency}),
                         })
                     }
-                    Err(e) => Some(CortexAnswer {
-                        reply: format!(
-                            "Cortex is connected, but the {agent} agent cannot run this request now: {}. No result was invented. Check the agent model or tool configuration on Device B.",
-                            e.chars().take(160).collect::<String>()
-                        ),
-                        route: "cortex_agent_unavailable",
-                        meta: json!({"op":"agent.execute","agent":agent,"error":e.chars().take(160).collect::<String>(),"latency_ms":latency}),
-                    }),
+                    Err(e) => {
+                        // Device B may lack a model or tool integration. Run the
+                        // same built-in agent deterministically on Device A with
+                        // local canonical data; never invent a result.
+                        match run_local_agent(&self.db_path, &self.cortex, agent, query) {
+                            Ok(local) => {
+                                let summary = local["output"]
+                                    .as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| "The local agent completed.".to_string());
+                                let local_latency = now_ms().saturating_sub(started);
+                                Some(CortexAnswer {
+                                    reply: summary.chars().take(2000).collect(),
+                                    route: "cortex_agent_local",
+                                    meta: json!({
+                                        "op":"agent.execute","agent":agent,"node":"local",
+                                        "mode":local["mode"],
+                                        "remote_error": e.chars().take(120).collect::<String>(),
+                                        "latency_ms":local_latency
+                                    }),
+                                })
+                            }
+                            Err(local_err) => Some(CortexAnswer {
+                                reply: format!(
+                                    "The {agent} agent cannot run this request now. Device B: {}; local: {}. No result was invented. Configure a model or the required integration and try again.",
+                                    e.chars().take(140).collect::<String>(),
+                                    local_err.chars().take(140).collect::<String>()
+                                ),
+                                route: "cortex_agent_unavailable",
+                                meta: json!({"op":"agent.execute","agent":agent,"error":e.chars().take(160).collect::<String>(),"local_error":local_err.chars().take(160).collect::<String>(),"latency_ms":latency}),
+                            }),
+                        }
+                    }
                 }
             }
             _ => {
@@ -898,6 +955,7 @@ impl CortexBridge {
 }
 
 /// Read-only subset of the bridge usable from Send + Sync tool closures.
+#[derive(Clone)]
 pub(crate) struct CortexHandle {
     addr: Option<SocketAddr>,
     dir: String,
@@ -919,9 +977,44 @@ impl CortexHandle {
     }
 }
 
-/// Run one built-in agent locally on Device A. Returns a JSON execution record
-/// or a clear capability error. External tools are never auto-approved here.
+/// Run one built-in agent locally on Device A. Deterministic, evidence-backed
+/// pipelines are the default. Setting `JARVIS_CORTEX_AGENT_MODE=model` selects
+/// the model-driven runtime, which requires the explicit owner opt-in
+/// `JARVIS_CORTEX_AGENT_CONFIRM=1`; without it the adapter returns a clear
+/// capability error and never silently calls a provider. External tools are
+/// never auto-approved, vault data is never in a prompt, and vault values are
+/// refused before any model call.
 pub(crate) fn run_local_agent(
+    db_path: &str,
+    cortex: &CortexBridge,
+    agent: &str,
+    task: &str,
+) -> std::result::Result<Value, String> {
+    if std::env::var("JARVIS_CORTEX_AGENT_MODE").as_deref() == Ok("model") {
+        return run_model_agent(db_path, cortex, agent, task);
+    }
+    let outcome = crate::agents_local::run_deterministic(db_path, cortex, agent, task)?;
+    Ok(json!({
+        "status": "done",
+        "node": "local",
+        "mode": "deterministic",
+        "agent_id": agent,
+        "output": outcome.summary,
+        "details": outcome.details,
+        "tokens_used": 0,
+        "steps": outcome.steps,
+        "execution": {
+            "agent_id": agent,
+            "status": "done",
+            "output": outcome.details,
+            "tokens_used": 0,
+            "steps": outcome.steps,
+        },
+    }))
+}
+
+/// Model-driven agent runtime on Device A with the shared cloud adapter.
+pub(crate) fn run_model_agent(
     db_path: &str,
     cortex: &CortexBridge,
     agent: &str,
@@ -1011,6 +1104,9 @@ pub(crate) fn run_local_agent(
             Ok(format!("device clock unix seconds: {s}"))
         })))
         .map_err(|e| format!("{e:?}"))?;
+    // Expose every scoped tool the built-in definitions may request. The agent
+    // runtime still enforces each agent's own allowlist before any call.
+    crate::agents_local::register_extra_tools(&mut tools, db_path, cortex);
     let model = HostCloudModel {
         db_path: db_path.to_string(),
         confirmed: confirm,

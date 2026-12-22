@@ -1,4 +1,5 @@
 mod accounts;
+mod agents_local;
 mod brief;
 mod cli;
 pub mod cloud;
@@ -7,6 +8,7 @@ mod cortex;
 mod google;
 mod intents;
 mod mcp;
+mod peer;
 mod providers;
 mod secrets;
 mod telegram;
@@ -208,6 +210,8 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("GET", "/v1/cortex/runs", "status"),
     ("GET", "/v1/cortex/proactive", "status"),
     ("POST", "/v1/cortex/proactive", "admin"),
+    ("GET", "/v1/cortex/peer", "status"),
+    ("POST", "/v1/cortex/peer", "admin"),
     ("GET", "/v1/embedding", "admin"),
     ("PUT", "/v1/embedding", "admin"),
     ("GET", "/v1/models", "admin"),
@@ -1263,6 +1267,9 @@ impl Gateway {
         let runtime = providers::Runtime::default();
         let bridge = Arc::new(cortex::CortexBridge::from_env());
         let mut gate = Self::attach(path, state, delay, runtime.clone(), bridge.clone(), true)?;
+        // Optional owner-gated inference/embedding endpoint for the paired
+        // Cortex node. It listens only when JARVIS_CORTEX_LISTEN is set.
+        peer::spawn_from_env(path, state, runtime.clone());
         // A restart can interrupt a task between "running" and its result.
         // Recover those rows, then run ready chat tasks in a bounded batch.
         let ts = system().unix_seconds().unwrap_or(0);
@@ -1902,9 +1909,10 @@ impl Gateway {
     }
     fn mark_executing(&self, id: i64, on: bool, ts: i64) {
         if on {
-            let _ = self
-                .state
-                .execute("insert or replace into task_exec(id,started) values(?,?)", params![id, ts]);
+            let _ = self.state.execute(
+                "insert or replace into task_exec(id,started) values(?,?)",
+                params![id, ts],
+            );
         } else {
             let _ = self.state.execute("delete from task_exec where id=?", [id]);
         }
@@ -2161,30 +2169,30 @@ impl Gateway {
             // immediate transition racing an external call.
             self.mark_executing(task.id, true, ts);
             let outcome = (|| -> Result<()> {
-            match task.kind.as_str() {
-                "chat" => {
-                    self.run_task(task.id, ts)?;
-                    processed += 1;
+                match task.kind.as_str() {
+                    "chat" => {
+                        self.run_task(task.id, ts)?;
+                        processed += 1;
+                    }
+                    "calendar" if task.status != "unknown" => {
+                        self.run_calendar(&task, ts)?;
+                        processed += 1;
+                    }
+                    "brief" if task.status != "unknown" && !brief::paused(&self.state)? => {
+                        self.run_brief(&task, ts)?;
+                        processed += 1;
+                    }
+                    "workflow" if task.status != "unknown" => {
+                        self.run_workflow(&task, ts)?;
+                        processed += 1;
+                    }
+                    "google" if task.status != "unknown" => {
+                        self.run_google(&task, ts)?;
+                        processed += 1;
+                    }
+                    _ => (),
                 }
-                "calendar" if task.status != "unknown" => {
-                    self.run_calendar(&task, ts)?;
-                    processed += 1;
-                }
-                "brief" if task.status != "unknown" && !brief::paused(&self.state)? => {
-                    self.run_brief(&task, ts)?;
-                    processed += 1;
-                }
-                "workflow" if task.status != "unknown" => {
-                    self.run_workflow(&task, ts)?;
-                    processed += 1;
-                }
-                "google" if task.status != "unknown" => {
-                    self.run_google(&task, ts)?;
-                    processed += 1;
-                }
-                _ => (),
-            }
-            Ok(())
+                Ok(())
             })();
             self.mark_executing(task.id, false, ts);
             outcome?;
@@ -2467,6 +2475,7 @@ impl Gateway {
                 Ok(json!({
                     "availability": if health.is_ok() { "live" } else { "offline" },
                     "cortex": bridge.status(),
+                    "peer_inference": peer::settings_json(&self.state, ts),
                     "health": health.as_ref().ok(),
                     "health_error": health.err(),
                     "capabilities": capabilities.as_ref().ok(),
@@ -3040,6 +3049,8 @@ impl Gateway {
             ("GET", "/v1/cortex/runs") => self.cortex_api("GET", path, &v, ts),
             ("GET", "/v1/cortex/proactive") => self.cortex_api("GET", path, &v, ts),
             ("POST", "/v1/cortex/proactive") => self.cortex_api("POST", path, &v, ts),
+            ("GET", "/v1/cortex/peer") => Ok(peer::settings_json(&self.state, ts)),
+            ("POST", "/v1/cortex/peer") => peer::set_settings(&self.state, &v, ts),
             ("POST", "/v1/route") => {
                 let role = field(&v, "role")?;
                 let online = v["online"].as_bool().unwrap_or(true);

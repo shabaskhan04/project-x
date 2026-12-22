@@ -30,6 +30,7 @@ pub const MODES: &[&str] = &[
     "manual",
     "cost_optimized",
     "quality_optimized",
+    "free_only",
 ];
 pub const ROLES: &[&str] = &[
     "simple",
@@ -468,9 +469,15 @@ pub fn choose_chain(
         return vec![];
     }
     let local = local_models.first().map(|n| local_target(n));
+    let free_only = mode == "free_only";
     let mut cloud: Vec<&ProviderRow> = providers
         .iter()
-        .filter(|p| p.enabled && !sensitive && (online || loopback_http(&p.endpoint)))
+        .filter(|p| {
+            p.enabled
+                && !sensitive
+                && (online || loopback_http(&p.endpoint))
+                && (!free_only || p.cost == "free" || loopback_http(&p.endpoint))
+        })
         .collect();
     cloud.sort_by_key(|p| (rank_cost(&p.cost), p.name.clone()));
     let mut chain: Vec<Target> = Vec::new();
@@ -515,7 +522,7 @@ pub fn choose_chain(
             }
             push(local_first());
         }
-        "cost_optimized" | "automatic" => {
+        "cost_optimized" | "automatic" | "free_only" => {
             push(local_first());
             for p in &cloud {
                 push(Some(as_target(p)));
@@ -1241,6 +1248,51 @@ impl Model for LocalModel {
             log_probs: vec![-0.1],
         })
     }
+}
+
+/// Raw completion through the configured local model for owner-authorized peer
+/// inference. Returns None when no local model is ready or the call fails;
+/// callers then report an honest provider error.
+pub fn local_complete(runtime: &Runtime, prompt: &str) -> Option<String> {
+    let cfg = runtime.local()?;
+    if cfg.endpoint.is_empty() || !valid_endpoint("local", &cfg.endpoint) {
+        return None;
+    }
+    if runtime.offline_only() && !loopback_endpoint(&cfg.endpoint) {
+        return None;
+    }
+    let _heavy = jarvis_core::heavy::acquire(cfg.required_mb)?;
+    if !ensure_local(&cfg) {
+        return None;
+    }
+    let body = json!({
+        "model": cfg.name,
+        "messages": [{"role":"user","content": prompt}],
+        "temperature": 0,
+        "max_tokens": 512,
+        "stream": false,
+        "n_ctx": cfg.context
+    });
+    let mut res = crate::cloud::agent(Duration::from_millis(cfg.generation_ms.max(1000)))
+        .post(&cfg.endpoint)
+        .header("content-type", "application/json")
+        .send(body.to_string().as_bytes())
+        .ok()?;
+    if res.status().as_u16() != 200 {
+        return None;
+    }
+    let bytes = res
+        .body_mut()
+        .with_config()
+        .limit(65536)
+        .read_to_vec()
+        .ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    let text = v["choices"][0]["message"]["content"].as_str()?.to_string();
+    if text.trim().is_empty() || text.len() > 8192 {
+        return None;
+    }
+    Some(text)
 }
 
 fn quantize(v: &[f64]) -> jarvis_storage::Result<Vec<u8>> {

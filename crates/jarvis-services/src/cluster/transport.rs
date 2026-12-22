@@ -137,6 +137,9 @@ pub const CORTEX_OPS: &[&str] = &[
     "workflow.tick",
     "workflow.save",
     "workflow.runs",
+    "inference.request",
+    "inference.cancel",
+    "embedding.request",
 ];
 fn valid_cortex_op(name: &str) -> bool {
     CORTEX_OPS.contains(&name)
@@ -190,8 +193,7 @@ impl Peer {
         .map_err(invalid)?;
         // Every exchange is bounded. The caller selects a deadline inside the
         // same 1–100 s safety window as the default operation deadlines.
-        let end = Instant::now()
-            + timeout.clamp(Duration::from_secs(1), Duration::from_secs(100));
+        let end = Instant::now() + timeout.clamp(Duration::from_secs(1), Duration::from_secs(100));
         let socket = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1))?.into();
         let mut tls = StreamOwned::new(conn, Deadline { socket, end });
         tls.conn.complete_io(&mut tls.sock)?;

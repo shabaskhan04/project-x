@@ -386,6 +386,10 @@ fn cmd_extension(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mut rt = CortexRuntime::open(&db, &graph)?;
     let store = Store::open(&main).map_err(|e| format!("{e:?}"))?;
+    // Production host: real scoped tools over the graph/workflow database plus
+    // optional local model/embedding endpoints or owner-authorized peer
+    // inference through Device A. Missing configuration fails honestly.
+    let mut host = jarvis_cortex::host::RuntimeHost::from_env(now(), &graph, &db, Some(&main));
     let mut handler = |op: &str, body: &[u8]| -> std::io::Result<Vec<u8>> {
         // The transport already validated the operation name; the envelope
         // must match it so a frame cannot smuggle another operation.
@@ -394,7 +398,7 @@ fn cmd_extension(args: &[String]) -> Result<(), String> {
         if env.op != op {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
-        let mut host = DefaultHost { now: now() };
+        host.now = now();
         Ok(rt.dispatch(Some(&store), body, &mut host))
     };
     daemon_cortex(addr, &mut handler).map_err(|e| e.to_string())

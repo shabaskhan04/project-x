@@ -341,17 +341,29 @@ pub fn sync_once(
     Ok(report)
 }
 
-/// Apply canonical changes until the checkpoint reaches the current tail,
-/// bounded by `max_batches`.
-pub fn sync_all(
+/// Safety cap for one continuous catch-up run. The durable cursor makes any
+/// interrupted run resumable from the last applied record.
+pub const SYNC_MAX_BATCHES: usize = 20_000;
+
+/// Apply canonical changes until the checkpoint reaches the current tail or a
+/// bound is reached. Every batch commits its own cursor, so a stopped run is
+/// resumed from the exact last applied record without duplicates.
+///
+/// `max_batches` bounds one run; `deadline` bounds wall-clock time for
+/// background catch-up. Between batches the loop yields briefly so foreground
+/// requests keep their fair share of the CPU and SQLite writer.
+pub fn sync_bounded(
     store: &Store,
     graph: &mut Graph,
     db: &CortexDb,
     now: i64,
     batch: usize,
+    max_batches: usize,
+    deadline: Option<std::time::Instant>,
 ) -> Result<SyncReport, String> {
+    let batch = batch.clamp(1, 500);
     let mut total = SyncReport::default();
-    for _ in 0..200 {
+    for i in 0..max_batches.max(1) {
         let r = sync_once(store, graph, db, now, batch)?;
         total.applied += r.applied;
         total.tombstones += r.tombstones;
@@ -367,8 +379,27 @@ pub fn sync_all(
         if r.complete {
             break;
         }
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            total.complete = false;
+            break;
+        }
+        if i % 4 == 3 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
     Ok(total)
+}
+
+/// Apply canonical changes until the checkpoint reaches the current tail.
+/// Bounded by the safety cap only; the durable cursor makes the run resumable.
+pub fn sync_all(
+    store: &Store,
+    graph: &mut Graph,
+    db: &CortexDb,
+    now: i64,
+    batch: usize,
+) -> Result<SyncReport, String> {
+    sync_bounded(store, graph, db, now, batch, SYNC_MAX_BATCHES, None)
 }
 
 /// Apply a batch of canonical records pushed by the primary device. The

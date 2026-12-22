@@ -1,4 +1,16 @@
 pragma secure_delete=on;
+-- Owner-controlled authorization for inference and embedding requests from a
+-- paired Cortex node. Both are off until the owner enables them explicitly.
+create table if not exists cortex_peer(
+  id integer primary key check(id=1),
+  inference integer not null default 0,
+  embedding integer not null default 0,
+  max_tokens_per_day integer not null default 50000,
+  day text not null default '',
+  used_tokens integer not null default 0,
+  requests integer not null default 0);
+insert or ignore into cortex_peer(id) values(1);
+
 -- Tasks that a live runner in this or another session is executing right now.
 -- Cleared at process start, where orphaned running rows become unknown.
 create table if not exists task_exec(id integer primary key, started integer not null);

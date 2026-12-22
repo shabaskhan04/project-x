@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
 pub mod context;
+pub mod host;
 pub mod proactive;
 pub mod protocol;
 pub mod resources;

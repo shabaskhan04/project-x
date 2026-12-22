@@ -89,7 +89,9 @@ fn slow_model(completion_delay: Duration) -> SocketAddr {
                 let first = head.lines().next().unwrap_or("").to_string();
                 let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
                 if path.ends_with("/health") {
-                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
                     return;
                 }
                 std::thread::sleep(delay);
@@ -294,14 +296,7 @@ async fn slow_inference_does_not_block_health_checks() {
     let mut health_ms = Vec::new();
     for _ in 0..5 {
         let started = Instant::now();
-        let (code, _) = api(
-            &g,
-            &token,
-            "GET",
-            "/v1/status",
-            serde_json::json!({}),
-        )
-        .await;
+        let (code, _) = api(&g, &token, "GET", "/v1/status", serde_json::json!({})).await;
         assert_eq!(code, 200);
         health_ms.push(ms(started));
     }
@@ -319,7 +314,10 @@ async fn slow_inference_does_not_block_health_checks() {
         max_health < 700,
         "health check took up to {max_health} ms during slow inference"
     );
-    assert!(chat_ms >= 1400, "slow model was expected to take at least 1.4 s, got {chat_ms} ms");
+    assert!(
+        chat_ms >= 1400,
+        "slow model was expected to take at least 1.4 s, got {chat_ms} ms"
+    );
     clear_cortex_env();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -369,7 +367,9 @@ async fn background_sync_does_not_block_chat() {
     let status_ms = ms(started);
     assert_eq!(code, 200);
     let max_chat = chat_ms.iter().copied().max().unwrap_or(0);
-    println!("MEASURE background_sync chat_ms={chat_ms:?} max_chat_ms={max_chat} health_ms={status_ms}");
+    println!(
+        "MEASURE background_sync chat_ms={chat_ms:?} max_chat_ms={max_chat} health_ms={status_ms}"
+    );
     assert!(
         max_chat < 700 && status_ms < 700,
         "foreground requests were slowed during background sync: chat={chat_ms:?} health={status_ms}"
@@ -415,7 +415,9 @@ async fn concurrent_requests_keep_task_state_consistent() {
         .filter(|t| t["status"] == "done" && t["result"] == "4")
         .count();
     assert_eq!(done, 12, "{list}");
-    assert!(!items.iter().any(|t| t["status"] == "failed" || t["status"] == "unknown"));
+    assert!(!items
+        .iter()
+        .any(|t| t["status"] == "failed" || t["status"] == "unknown"));
 
     // Concurrent cancel and queue transitions end in one valid state per task.
     let mut created = Vec::new();
@@ -460,7 +462,10 @@ async fn concurrent_requests_keep_task_state_consistent() {
             "unexpected task state: {t}"
         );
     }
-    println!("MEASURE concurrent_tasks chat_tasks_done={done} transitioned={}", created.len());
+    println!(
+        "MEASURE concurrent_tasks chat_tasks_done={done} transitioned={}",
+        created.len()
+    );
     clear_cortex_env();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -510,13 +515,27 @@ async fn cancel_running_task_and_late_response_cannot_overwrite() {
     let t_run = token.clone();
     let run = tokio::spawn(async move {
         let started = Instant::now();
-        let (code, v) = api(&g_run, &t_run, "POST", "/v1/tasks/run", serde_json::json!({})).await;
+        let (code, v) = api(
+            &g_run,
+            &t_run,
+            "POST",
+            "/v1/tasks/run",
+            serde_json::json!({}),
+        )
+        .await;
         (code, v, ms(started))
     });
     // Wait until the task is marked running (inference is now in flight).
     let mut running = false;
     for _ in 0..100 {
-        let (_, one) = api(&g, &token, "GET", &format!("/v1/tasks/{id}"), serde_json::json!({})).await;
+        let (_, one) = api(
+            &g,
+            &token,
+            "GET",
+            &format!("/v1/tasks/{id}"),
+            serde_json::json!({}),
+        )
+        .await;
         if one["status"] == "running" {
             running = true;
             break;
@@ -535,13 +554,23 @@ async fn cancel_running_task_and_late_response_cannot_overwrite() {
     .await;
     let cancel_ms = ms(cancel_started);
     assert_eq!(code, 200, "{canc}");
-    assert!(cancel_ms < 500, "cancel waited {cancel_ms} ms for the running task");
+    assert!(
+        cancel_ms < 500,
+        "cancel waited {cancel_ms} ms for the running task"
+    );
     let (code, run_out, run_ms) = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .expect("run is bounded")
         .unwrap();
     assert_eq!(code, 200, "{run_out}");
-    let (_, final_task) = api(&g, &token, "GET", &format!("/v1/tasks/{id}"), serde_json::json!({})).await;
+    let (_, final_task) = api(
+        &g,
+        &token,
+        "GET",
+        &format!("/v1/tasks/{id}"),
+        serde_json::json!({}),
+    )
+    .await;
     assert_eq!(final_task["status"], "cancelled", "{final_task}");
     assert!(
         final_task["result"].is_null() || final_task["result"] == "",
@@ -556,7 +585,9 @@ async fn cancel_running_task_and_late_response_cannot_overwrite() {
         let g = g.clone();
         let token = fresh.clone();
         checks.push(tokio::spawn(async move {
-            api(&g, &token, "GET", "/v1/status", serde_json::json!({})).await.0
+            api(&g, &token, "GET", "/v1/status", serde_json::json!({}))
+                .await
+                .0
         }));
     }
     for c in checks {
@@ -604,7 +635,14 @@ async fn disconnected_peer_does_not_freeze_device_a() {
     .await;
     let reminder_ms = ms(started);
     assert_eq!(code, 200, "{reminder}");
-    let (code, status) = api(&g, &token, "GET", "/v1/cortex/status", serde_json::json!({})).await;
+    let (code, status) = api(
+        &g,
+        &token,
+        "GET",
+        "/v1/cortex/status",
+        serde_json::json!({}),
+    )
+    .await;
     assert_eq!(code, 200);
     assert_ne!(status["availability"], "live", "{status}");
     let started = Instant::now();
@@ -632,7 +670,9 @@ async fn disconnected_peer_does_not_freeze_device_a() {
 fn stale_task_completion_cannot_overwrite_cancelled_state() {
     let mut store = jarvis_storage::Store::open(":memory:").unwrap();
     let id = store.task_create("chat", "late", "api", 1).unwrap();
-    assert!(store.task_update(id, "running", None, Some("started"), 2).unwrap());
+    assert!(store
+        .task_update(id, "running", None, Some("started"), 2)
+        .unwrap());
     assert!(store.task_cancel(id, 3).unwrap());
     assert_eq!(store.task(id).unwrap().unwrap().status, "cancelled");
     // The late completion arrives after the cancel.

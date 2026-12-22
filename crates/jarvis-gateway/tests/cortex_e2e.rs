@@ -368,18 +368,40 @@ async fn gateway_and_separate_cortex_process_end_to_end() {
         assert_eq!(ex["availability"], "live", "{ex}");
     }
 
-    // 8. Agent API returns an honest capability error when no model is set.
+    // 8. The memory agent completes a real deterministic task without a model
+    // and never persists model output as a fact.
     let (code, agent) = api(
         &g,
         &token,
         "POST",
         "/v1/cortex/agent/run",
-        serde_json::json!({"agent_id":"memory","task":"find my city"}),
+        serde_json::json!({"agent_id":"memory","task":"I am working on Project Orion and I will send the report tomorrow"}),
     )
     .await;
     assert_eq!(code, 200);
     assert_eq!(agent["availability"], "live", "{agent}");
-    assert_ne!(agent["data"]["status"], "done", "{agent}");
+    assert_eq!(agent["data"]["status"], "done", "{agent}");
+    assert_eq!(agent["data"]["details"]["persisted"], false, "{agent}");
+    assert!(
+        agent["data"]["details"]["proposals"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 1,
+        "{agent}"
+    );
+    // A research request without a configured provider returns an honest error
+    // instead of fabricated sources (correlates with web.search failing).
+    let (code, research) = api(
+        &g,
+        &token,
+        "POST",
+        "/v1/cortex/agent/run",
+        serde_json::json!({"agent_id":"research","task":"research rust ownership"}),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_ne!(research["data"]["status"], "done", "{research}");
 
     // 9. Disconnect Device B: local memory and essential features keep working.
     drop(child);

@@ -41,6 +41,7 @@ const GET_PATHS = new Set([
   "/v1/cortex/workflow-runs",
   "/v1/cortex/runs",
   "/v1/cortex/proactive",
+  "/v1/cortex/peer",
 ]);
 
 const POST_PATHS = new Set([
@@ -76,6 +77,7 @@ const POST_PATHS = new Set([
   "/v1/cortex/agent/run",
   "/v1/cortex/agent/cancel",
   "/v1/cortex/proactive",
+  "/v1/cortex/peer",
 ]);
 
 function taskAction(path: string): boolean {

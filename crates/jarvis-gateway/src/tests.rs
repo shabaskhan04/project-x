@@ -38,6 +38,15 @@ async fn request(g: &Shared, method: &str, path: &str, token: &str, body: &str) 
 }
 #[tokio::test]
 async fn contract() {
+    // Set JARVIS_WRITE_OPENAPI=1 to regenerate the checked-in OpenAPI document
+    // after adding or changing routes.
+    if std::env::var("JARVIS_WRITE_OPENAPI").as_deref() == Ok("1") {
+        std::fs::write(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/openapi.json"),
+            format!("{}\n", schema()),
+        )
+        .unwrap();
+    }
     assert_eq!(
         schema(),
         include_str!("../../../docs/openapi.json").trim_end()
