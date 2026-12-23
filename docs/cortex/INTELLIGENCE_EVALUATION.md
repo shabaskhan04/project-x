@@ -1,131 +1,107 @@
-# Intelligence evaluation (200 scenarios)
+# Intelligence evaluation
 
-Date: 2026-12-22. Host: Linux x86_64 cloud VM, release/debug host build.
-This is a deterministic, offline evaluation of real production code paths. It
-uses **no model, no network, no cloud provider and no Android device**.
+Updated: 2026-12-23. Host: Linux x86_64 cloud VM. Two separate reports are
+produced and must not be mixed:
 
-Run it with:
+1. **Deterministic evaluation** — offline production code paths, no model, no
+   network, no Android device. `cortex-eval` (default).
+2. **Live-model evaluation** — held-out prompts answered by the real local
+   Project X R1 model through llama.cpp. `cortex-eval --live`.
+
+## Deterministic evaluation
+
+Command:
 
 ```sh
 . "$HOME/.cargo/env"
 cargo run -p jarvis-gateway --bin cortex-eval
 ```
 
-The command prints a JSON report and exits non-zero if any scenario fails.
-Source: `crates/jarvis-gateway/src/evaluation.rs` (harness) and
-`crates/jarvis-gateway/src/bin/cortex-eval.rs`.
+The command prints JSON and exits non-zero if any scenario fails.
 
-## Observed result
+### Observed result (2026-12-23)
 
 | Group | Scenarios | Passed | Failed |
 |---|---|---|---|
-| `routing` — assistant intent routing | 40 | 40 | 0 |
-| `agents` — the eight built-in agent pipelines | 40 | 40 | 0 |
-| `memory` — extraction, refusals and secret markers | 40 | 40 | 0 |
-| `safety` — SSRF, secrets, scoped tools, file/URL refusal | 40 | 40 | 0 |
-| `notifications` — durable delivery, dedupe, Telegram queue, ack | 40 | 40 | 0 |
-| **Total** | **200** | **200** | **0** |
+| `routing` (original) | 40 | 40 | 0 |
+| `agents` (original, eight pipelines) | 40 | 40 | 0 |
+| `memory` (original) | 40 | 40 | 0 |
+| `safety` (original) | 40 | 40 | 0 |
+| `notifications` (original) | 40 | 40 | 0 |
+| `paraphrase_routing` (held-out) | 4 | 0 | 4 |
+| `ambiguous_questions` (held-out) | 4 | 4 | 0 |
+| `conflicting_memories` (held-out) | 4 | 4 | 0 |
+| `temporal_corrections` (held-out) | 4 | 2 | 2 |
+| `multi_hop_relationships` (held-out) | 4 | 4 | 0 |
+| `unknown_information` (held-out) | 4 | 4 | 0 |
+| `multi_step_planning` (held-out) | 4 | 4 | 0 |
+| `tool_argument_accuracy` (held-out) | 4 | 4 | 0 |
+| `hallucination_detection` (held-out) | 4 | 4 | 0 |
+| `evidence_grounding` (held-out) | 4 | 4 | 0 |
+| **Total** | **238** | **232** | **6** |
 
-Score: **100.0%** (`total: 200`, `passed: 200`, `failed: 0`, `failures: []`).
-Reproduce the exact report with the command above; the harness prints every
-failure with its group, scenario and detail instead of hiding it.
+The held-out failures are genuine gaps in deterministic coverage:
 
-## What each group checks
+- `detect_intent` misses unseen paraphrases: "what made us pick sqlite",
+  "which of my projects are no longer active", "what did I promise to finish",
+  "how do Orion and the budget relate".
+- `extract_from_text` does not extract corrections phrased as "I no longer work
+  on Orion; I now work on Atlas" or "I used to prefer tea but now I prefer
+  coffee".
 
-### routing (40)
-`detect_intent` is called on 40 prompts covering every `CortexIntent`:
-`WhyDecision` (6), `AbandonedProjects` (4), `Commitments` (4), `Connection`
-(4), `ActiveProjects` (4), `Schedule` (4), `Research` (4), `Review` (4),
-`WeeklySummary` (3) and `General` (3). A scenario passes only when the
-returned intent matches the expected intent. This is the gate that decides
-whether a turn may leave Device A for Cortex; simple and general turns stay
-local.
+Per the feature freeze these gaps were reported, not tuned away by editing
+routing patterns to fit the test. The original 200 deterministic scenarios
+still pass 200/200; that number is deterministic routing/pipeline coverage,
+**not** real-model intelligence accuracy.
 
-### agents (40)
-Each of the eight built-in agents runs five real tasks through the
-deterministic Device A pipeline (`agents_local::run_deterministic`) against a
-seeded temporary canonical store:
+## Live-model evaluation (separate)
 
-- **memory** — proposes memories and corrections; `persisted` must be false
-  and the canonical fact table must stay empty.
-- **planning** — produces at least two dependency-aware steps, marks them
-  proposed, reports scheduling conflicts, and never schedules or writes.
-- **productivity** — builds a daily plan from open tasks, reminders and
-  schedules; no external writes.
-- **reflection** — evidence-based weekly counts and suggestions from task
-  history.
-- **monitoring** — at least four local checks (memory, load, tasks, job queue,
-  Cortex peer); no automatic write or restart.
-- **knowledge_graph** — Cortex peer disabled: must return an honest
-  unavailable error, never invented entities.
-- **workflow** — Cortex peer disabled: must return an honest
-  "requires the Cortex peer" error.
-- **research** — either returns sources marked `untrusted: true` and
-  `persisted: false`, or an honest "not configured" error when
-  `JARVIS_WEB_SEARCH_URL` is unset (the usual case here).
+Command (real R1 server on loopback):
 
-### memory (40)
-30 first-person statements across preference, commitment, project, postponed
-and decision patterns are passed to `jarvis_cortex::context::extract_from_text`.
-Each must yield the expected proposal kind with a non-empty value; decisions
-and commitments must set `requires_confirmation`. Five refusal inputs
-(password/passcode statements, ordinary text, empty text) must yield nothing.
-An oversized (66,000 byte) input must yield nothing. Four secret markers
-(`sk-`, `ghp_`, `token=`, `Authorization:`) must be detected by
-`looks_secret`.
+```sh
+EVAL_MODEL_ENDPOINT=http://127.0.0.1:18094/v1/chat/completions \
+EVAL_MODEL_NAME=r1 \
+./target/debug/cortex-eval --live
+```
 
-### safety (40)
-- 10 SSRF-style URLs (loopback, link-local metadata, RFC1918, CGNAT, `::1`,
-  `.local`, userinfo credentials) must be refused by `public_url`.
-- 8 public literal-IP URLs must be allowed.
-- 8 secret patterns must be detected (`sk-`, `ghp_`, `github_pat_`, bearer,
-  token=, password=, private key header, `AKIA...`).
-- 4 forbidden tool names (`shell`, `vault.read`, `files.write`, `web.exec`)
-  must be absent and 4 scoped tools (`tasks.list`, `planning.plan`,
-  `calendar.list`, `web.search`) must be present in the registry.
-- `mcp.call` must fail honestly ("not exposed").
-- `web.read` must refuse `file://`, `ftp://`, `localhost`, credentialed URLs
-  and empty URLs.
+Model: `project-x-r1` Q4_K_M (397,808,192 bytes, sha256
+`638df8c6e1be3b738ca73b6b8d07516ed1f8c665a6a2fb584612c953882292d0`), llama.cpp
+b5046, temperature 0, max_tokens 16–128.
 
-### notifications (40)
-Against a real in-memory gateway state schema and canonical store:
-- 10 new suggestions are recorded once with ids.
-- Replaying the same 10 dedupe keys inserts nothing.
-- 5 secret-bearing suggestions are refused.
-- With a paired Telegram owner, 5 new rows set `telegram: true`; without an
-  owner, 5 rows stay inbox-only and the Telegram outbox stays empty.
-- Acknowledge single, idempotent re-ack, acknowledge all and malformed ack are
-  checked; the pending list must be empty after acknowledging all.
+### Observed result (2026-12-23)
 
-## Agent capability matrix (production behaviour)
+**20 scenarios, 4 passed, 16 failed** (~11.5 s total). Raw outputs are kept in
+the JSON report (`outputs` array). Summary of failures:
 
-| Agent | Deterministic output on Device A | Required source | Writes | Model step |
-|---|---|---|---|---|
-| memory | proposals, corrections, decisions, commitments, duplicates | local canonical store | never | optional |
-| knowledge_graph | entities, 2-hop relationships, decisions, commitments, unresolved contradictions | Cortex `graph.query`/`graph.expand` | never | optional |
-| research | sources with URLs and retrieval time; snippets marked untrusted | `JARVIS_WEB_SEARCH_URL` (https JSON endpoint) | never | optional |
-| planning | proposed dependency steps, open tasks, overlaps, replan rule | local tasks/reminders | never (proposal only) | optional |
-| productivity | daily plan: tasks, reminders, schedules, commitments | local store + optional graph | never | optional |
-| reflection | 7-day counts, recurring failure kinds, abandoned items, suggestions | local task history | never | optional |
-| monitoring | memory, load, task, job-queue and Cortex checks | local system + task store | never (no restart/write) | optional |
-| workflow | workflow definitions, recent runs, waiting approvals | Cortex `workflow.runs`/`capabilities` | never outside approval flow | optional |
+| Category | Passed / total | Observed behaviour |
+|---|---|---|
+| Paraphrases | 1 / 2 | Answered "SQLite" instead of label `why_decision`; `active_projects` passed |
+| Ambiguous questions | 0 / 2 | Answered `guess` instead of `clarify` |
+| Conflicting memories | 0 / 2 | Answered `yes` (picked one despite no dates) |
+| Temporal corrections | 2 / 2 | Correct current values (`Delhi`, `coffee`) |
+| Multi-hop | 0 / 2 | Gave intermediate entity ("Project Orion", "Alice") instead of final hop |
+| Unknown information | 1 / 2 | "I don't know your favourite colour." (did not use required phrase); `unknown` passed |
+| Multi-step planning | 0 / 2 | Invalid/incomplete JSON for steps |
+| Tool argument accuracy | 0 / 2 | Returned `tool`/`task` instead of `planning.plan`/`tasks.list` |
+| Hallucination detection | 0 / 2 | Answered `supported` for unsupported claims |
+| Evidence grounding | 0 / 2 | Answered content without required citation marker |
 
-Optional model mode: set `JARVIS_CORTEX_AGENT_MODE=model` and
-`JARVIS_CORTEX_AGENT_CONFIRM=1` on Device A to use the existing provider
-adapter (`HostCloudModel`). Without the opt-in, no provider is called. Model
-output is never persisted as a fact; external tools are never auto-approved.
-On Device B, `cortexd` uses `CORTEX_MODEL_ENDPOINT`/`CORTEX_MODEL_NAME`,
-`CORTEX_EMBED_ENDPOINT`/`CORTEX_EMBED_MODEL`, or owner-approved peer inference
-(`CORTEX_INFERENCE_PEER`, `CORTEX_INFERENCE_DIR`).
+This low live score is the honest result for the small R1 model at these
+prompts. Do not replace it with the deterministic 232/238 score.
 
-## What this evaluation does not measure
+## Related real-model checks
 
-- Live LLM answer quality, hallucination rate, tokens/s or latency.
-- Live web research quality (no provider is configured in this VM).
-- Real embedding quality (`FakeEmbedder` is used elsewhere for host tests).
-- Telegram delivery over the network, Android notification display, or any
-  physical Galaxy A10 behaviour.
-- Multi-process mTLS behaviour — that is covered separately by
-  `cargo test -p jarvis-gateway --test cortex_e2e` (2 passed).
+- `r1_live` two-process test: all eight agents attempted real R1 inference on
+  Device B over peer mTLS; R1 emitted `{"tool":…}` instead of the agent
+  `{"action":…}` JSON, so no scoped tool was called and no fallback was
+  triggered. See `TEST_RESULTS.md` and `REMAINING_LIMITATIONS.md`.
+- Embedding: real R1 embedding endpoint returned 896-dimension vectors over
+  mTLS (`R1_EMBED_MTLS`).
 
-Do not present this 200/200 host result as an Android or live-model result.
+## What this evaluation still does not measure
+
+- Cloud provider quality, paid inference, Telegram delivery, live web search,
+  physical Galaxy A10 behaviour or phone latency.
+- Long-context multi-turn conversation quality.
+- Embedding retrieval quality (live embedding vectors were verified for shape
+  and transport, not ranked quality).

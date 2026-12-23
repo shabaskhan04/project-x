@@ -164,3 +164,31 @@ text is refused.
   from Device A to rebuild.
 - Canonical Device A data is unaffected by Cortex rollback; back up Device A
   with the existing backup path before upgrades.
+
+## 7. Release-candidate archives (2026-12-23)
+
+Local host-built archives (not committed; copy them to the phone):
+
+- Primary: `dist/jarvis-0.1.0-{aarch64,armv7}.tar.zst`
+- Cortex: `dist/jarvis-cortex-0.1.0-{aarch64,armv7}.tar.zst`
+- Checksums: `dist/android-SHA256SUMS` (see [RELEASE_READINESS.md](RELEASE_READINESS.md)
+  for the exact SHA-256 values).
+
+Install order on rooted devices:
+
+```sh
+# Device A (Primary), after unpacking the Primary archive to /data/adb/jarvis
+cd /data/adb/jarvis && sh install.sh
+# Device B (Cortex), after unpacking the Cortex archive to /data/adb/jarvis-cortex
+CORTEX_BIN=/data/adb/jarvis-cortex/cortexd sh scripts/cortex-android-install.sh
+# or start manually:
+. ./deploy/cortex/cortex.env.example   # copy to cortex.env and edit values
+sh start-cortex.sh
+```
+
+Before first start, copy the three mode-600 pairing files (`node.der`,
+`key.der`, `peer.der`) into the identity directory on each device (see
+[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)). No `.gguf` model is in either
+archive; copy a model separately only if local inference on the phone is wanted.
+These archives were cross-compiled and validated on the host; they were **not**
+installed on a physical Galaxy A10 in this pass.

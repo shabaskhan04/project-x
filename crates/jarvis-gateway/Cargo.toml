@@ -12,6 +12,7 @@ tungstenite={version="0.28",default-features=false,features=["handshake","rustls
 faster-hex="0.10"
 jarvis-services={path="../jarvis-services"}
 jarvis-cortex={path="../jarvis-cortex"}
+jarvis-graph={path="../jarvis-graph"}
 jarvis-agents={path="../jarvis-agents"}
 jarvis-android={path="../jarvis-android"}
 jarvis-voice={path="../jarvis-voice"}

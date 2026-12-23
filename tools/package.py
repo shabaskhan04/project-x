@@ -18,17 +18,41 @@ def hashes(root):
             for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-def package(root, abi, target):
+def archive(root, name):
+    path = Path("dist") / name
+    subprocess.run(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
+                    "--mode=u+rwX,go+rX,go-w", "-I", "zstd -T1", "-cf", path,
+                    "-C", root, "."], check=True)
+    print(hashlib.sha256(path.read_bytes()).hexdigest(), path)
+    return path
+
+
+def seal(root):
+    (root / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in hashes(root).items()))
+    (root / "manifest.json").write_text(json.dumps(hashes(root), sort_keys=True))
+
+
+def copy_docs(root, only=None):
+    for path in sorted(Path("docs").rglob("*")):
+        if not path.is_file():
+            continue
+        if only is not None and not str(path).startswith(only):
+            continue
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, root / path)
+
+
+def package_primary(root, abi, target):
     arch = target.split("-")[0]
     shutil.copytree("release", root, dirs_exist_ok=True)
-    for path in sorted(Path("docs").rglob("*")):
-        if path.is_file():
-            (root / path).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(path, root / path)
+    copy_docs(root)
     for path in sorted(Path("scripts").glob("*")):
         if path.is_file():
             (root / "scripts").mkdir(parents=True, exist_ok=True)
             shutil.copy(path, root / "scripts" / path.name)
+    for example in sorted(Path("deploy/cortex").glob("*.env.example")):
+        (root / "deploy/cortex").mkdir(parents=True, exist_ok=True)
+        shutil.copy(example, root / "deploy/cortex" / example.name)
     shutil.copy("tools/probe.sh", root)
     shutil.copy("tools/sources.sha256", root)
     watchdog = Path("scripts/jarvis-watchdog.sh").read_text()
@@ -53,15 +77,46 @@ def package(root, abi, target):
             shutil.copy(path, root / f"{engine}-{path.name}")
     shutil.copytree("target/speech/espeak-ng-data", root / "espeak-ng-data",
                     ignore=lambda _, names: [n for n in names if n.endswith("_dict") and n != "en_dict"])
-    (root / "SHA256SUMS").write_text("".join(f"{h}  {n}\n" for n, h in hashes(root).items()))
-    (root / "manifest.json").write_text(json.dumps(hashes(root), sort_keys=True))
-    archive = Path(f"dist/jarvis-{version}-{arch}.tar.zst")
-    subprocess.run(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
-                    "--mode=u+rwX,go+rX,go-w", "-I", "zstd -T1", "-cf", archive,
-                    "-C", root, "."], check=True)
-    print(hashlib.sha256(archive.read_bytes()).hexdigest(), archive)
+    seal(root)
+    archive(root, f"jarvis-{version}-{arch}.tar.zst")
 
 
+def package_cortex(root, abi, target):
+    """Separate Project X Cortex (Device B) archive: cortexd, tools and configs."""
+    arch = target.split("-")[0]
+    copy_docs(root, only="docs/cortex/")
+    for example in sorted(Path("deploy/cortex").glob("*.env.example")):
+        (root / "deploy/cortex").mkdir(parents=True, exist_ok=True)
+        shutil.copy(example, root / "deploy/cortex" / example.name)
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    shutil.copy("scripts/cortex-android-install.sh", root / "scripts/cortex-android-install.sh")
+    (root / "ABI").write_text(abi + "\n")
+    (root / "sbom.json").write_text(json.dumps(dict(cargo=packages, scope="cortex"), sort_keys=True))
+    rust = Path("target") / target / "release"
+    for name, src in {"cortexd": rust / "cortexd", "cortex-bench": rust / "cortex-bench"}.items():
+        subprocess.run([strip, "-o", root / name, src], check=True)
+        (root / name).chmod(0o755)
+    # Startup script for a rooted Android boot service or manual start.
+    (root / "start-cortex.sh").write_text(
+        "#!/system/bin/sh\n"
+        "# Start Project X Cortex (Device B). Source cortex.env first (see deploy/cortex/cortex.env.example).\n"
+        "set -eu\n"
+        "DIR=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n"
+        "CORTEX_DB=\"${CORTEX_DB:-$DIR/state/cortex.db}\"\n"
+        "CORTEX_GRAPH=\"${CORTEX_GRAPH:-$DIR/state/graph.db}\"\n"
+        "CORTEX_MAIN=\"${CORTEX_MAIN:-$DIR/state/main.db}\"\n"
+        "CORTEX_ADDR=\"${CORTEX_ADDR:-0.0.0.0:9844}\"\n"
+        "mkdir -p \"$(dirname \"$CORTEX_DB\")\" \"$(dirname \"$CORTEX_GRAPH\")\" \"$(dirname \"$CORTEX_MAIN\")\"\n"
+        "cd \"$DIR\"\n"
+        "exec \"$DIR/cortexd\" extension --db \"$CORTEX_DB\" --graph \"$CORTEX_GRAPH\" --main \"$CORTEX_MAIN\" \"$CORTEX_ADDR\"\n")
+    (root / "start-cortex.sh").chmod(0o755)
+    seal(root)
+    archive(root, f"jarvis-cortex-{version}-{arch}.tar.zst")
+
+
+Path("dist").mkdir(exist_ok=True)
 for pair in (("arm64-v8a", "aarch64-linux-android"), ("armeabi-v7a", "armv7-linux-androideabi")):
     with tempfile.TemporaryDirectory(dir="target") as directory:
-        package(Path(directory), *pair)
+        package_primary(Path(directory), *pair)
+    with tempfile.TemporaryDirectory(dir="target") as directory:
+        package_cortex(Path(directory), *pair)

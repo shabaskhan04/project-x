@@ -1,6 +1,6 @@
 # Remaining limitations
 
-Current as of the production readiness pass on 2026-12-22 (after Phases 0–10).
+Current as of the final software verification and Android release pass on 2026-12-23.
 Anything listed here is not complete. Nothing here is hidden from
 [RELEASE_READINESS.md](RELEASE_READINESS.md) or
 [INTELLIGENCE_EVALUATION.md](INTELLIGENCE_EVALUATION.md).
@@ -27,19 +27,35 @@ Anything listed here is not complete. Nothing here is hidden from
 
 - **Deterministic agents are the default.** All eight agents complete real
   evidence-backed tasks without a model. Model-driven reasoning requires
-  `JARVIS_CORTEX_AGENT_MODE=model` plus `JARVIS_CORTEX_AGENT_CONFIRM=1`; no
-  live provider was called in this pass.
+  `JARVIS_CORTEX_AGENT_MODE=model` plus `JARVIS_CORTEX_AGENT_CONFIRM=1`.
+- **Real R1 does not follow the strict agent tool-JSON protocol.** In the
+  two-process run with the real R1 model, all eight agents ran `mode:"model"`
+  on Device B over peer mTLS, but R1 answered with `{"tool":…}` instead of
+  `{"action":…}`/`{"final":…}`. The runtime returned that text as final
+  output with `tools_called: []` and no fallback marker. A stricter parser that
+  treats unknown keys as an error and triggers deterministic fallback is a
+  recommended follow-up; no runtime semantics were changed under the freeze.
+- **Live-model evaluation score is low (4/20).** The real R1 model failed
+  ambiguity, conflict, multi-hop, planning-JSON, tool-argument, hallucination
+  and citation scenarios; raw outputs are in the `cortex-eval --live` report.
+  Deterministic coverage is not a substitute for model intelligence.
+- **Held-out deterministic gaps remain (6/48 failed).** Four unseen paraphrases
+  are not recognized by `detect_intent`, and two temporal-correction phrasings
+  are not extracted by `extract_from_text`. Reported honestly in
+  `INTELLIGENCE_EVALUATION.md`; not tuned under the freeze.
 - **Device B needs explicit model configuration.** `cortexd` reads
   `CORTEX_MODEL_ENDPOINT`/`CORTEX_MODEL_NAME` and
   `CORTEX_EMBED_ENDPOINT`/`CORTEX_EMBED_MODEL` for local compatible endpoints,
   or `CORTEX_INFERENCE_PEER` for owner-approved peer inference through Device
-  A. Without them, model/embedding operations fail honestly. Live inference
-  and embedding quality/latency on Device B are unverified.
+  A. Without them, model/embedding operations fail honestly. Real R1 inference
+  and embedding over mTLS were exercised on host with two processes; two
+  physical devices and phone latency remain unverified.
 - **Peer inference/embedding is off by default.** The owner must enable it
   through `/v1/cortex/peer`; daily token quotas, per-call cancellation and
   vault/secret refusal apply, and requests are never forwarded onward to
-  Cortex. Only unit tests cover this path; no live two-device model call was
-  made.
+  Cortex. Covering evidence now includes a real host two-process run
+  (`r1_live`) with real R1 inference and embedding over mTLS; two physical
+  phones were not available.
 - **Local llama.cpp/Whisper engines on Device B** are not started or managed
   by `cortexd`; the host expects an already-running compatible endpoint.
 - **Web research needs configuration.** `research`/`web.search` require
@@ -74,9 +90,10 @@ Anything listed here is not complete. Nothing here is hidden from
 
 ## Dashboard
 
-- **Browser interaction tests did not run.** Chromium cannot launch on this
-  VM because `libglib-2.0.so.0` is missing. `npx tsc --noEmit` passes; the new
-  notification inbox and other Cortex screens were not viewed in a browser.
+- **Browser tests now pass on this host** after extracting Ubuntu libraries
+  and fonts into `/tmp/chromium-libs` (no root): `direct.spec.ts` passed and a
+  desktop Overview screenshot was inspected. The mobile layout was not
+  screenshot-inspected.
 - **No visual workflow canvas**, separate contradiction management screen, or
   per-node workflow form.
 - **No provider/token/resource monitoring panels** specific to Cortex; existing
@@ -84,15 +101,13 @@ Anything listed here is not complete. Nothing here is hidden from
 
 ## Android and hardware
 
-- **No Android build was produced in this VM.** `ANDROID_NDK_HOME` is unset and
-  `aarch64-linux-android-clang` is missing. The CI workflows
-  (`.github/workflows/ci.yml`, `.github/workflows/release-candidates.yml`)
-  define NDK r26d builds/checks and artifact upload, and
-  `scripts/cortex-android-install.sh` passes `bash -n`, but neither has been
-  run/verified from this workspace. Do not claim an Android artifact exists
-  until CI succeeds.
-- **`cortexd` local NDK build is unverified**, although the source compiles and
-  tests on host and the workflow includes it in the release-candidate job.
+- **Android archives were built locally for both ABIs** (Primary and Cortex)
+  with NDK r26d and verified with `readelf` and `ci/release.sh`. They were not
+  installed or executed on a phone, and the GitHub Actions workflow was not
+  executed here. Do not treat host-built archives as device-verified.
+- **`cortexd` and engine binaries are not executed on Android here.** Only
+  cross-compilation, architecture, dynamic dependencies, packaging and checksums
+  were verified.
 - **No `xcore start --mode cortex` or Device B configuration wizard.** Device B
   runs `cortexd extension` manually or through the Magisk boot script.
 - **Installer cleanup differs from the request.** `scripts/cortex-android-install.sh
@@ -119,9 +134,12 @@ Anything listed here is not complete. Nothing here is hidden from
 - Agent execution overhead, workflow overhead, live model latency, network
   delay and disconnect timing are not separate benchmark numbers; disconnect/
   reconnect is covered functionally by the two-process E2E test.
-- Idle/peak RSS are process snapshots (`VmRSS`), not continuous peak tracking.
-- The 100,000-record sync now completes on host (`complete:true`, 110.17 s
-  sync, 100,000 relationships); see [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md).
+- Idle/peak RSS are `/proc/self/status` snapshots (`VmRSS`, `VmHWM`), not
+  continuous sampling. The local model server is a separate process and its
+  RSS is not part of the Cortex client number.
+- 1k–100k host numbers and memory profiles are in
+  [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md); they do not represent phone
+  performance.
 
 ## Known correctness limits inherited from earlier passes
 
@@ -138,5 +156,7 @@ Anything listed here is not complete. Nothing here is hidden from
 - `cargo audit` ran and exited 0: no vulnerabilities in 165 locked crates, but
   9 allowed warnings (RUSTSEC-2026-0574…0582, transitive unsound/race
   advisories) remain for owner review. `TEST_RESULTS.md` records the details.
-- Full `scripts/check.sh` was not run end to end; individual steps are
-  reported in `TEST_RESULTS.md`.
+- `scripts/check.sh` was run end to end with cargo/NDK env and passed
+  (`ALL CHECKS PASSED`, exit 0). The ignored `stage14_router` test fails against
+  R1 because it expects a specific Stage 14 adapter response; it remains
+  environment/model specific. See `TEST_RESULTS.md`.

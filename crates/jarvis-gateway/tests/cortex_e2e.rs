@@ -7,6 +7,7 @@ use axum::http::Request;
 use jarvis_cortex::protocol::{CortexRuntime, DefaultHost, Envelope};
 use jarvis_gateway::{app, Gateway, Shared};
 use jarvis_services::cluster::daemon_cortex_in;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -69,18 +70,29 @@ impl Drop for ChildGuard {
     }
 }
 
-fn spawn_cortex(dir_b: &Path, db: &Path, graph: &Path, addr: SocketAddr) -> ChildGuard {
+fn spawn_cortex(
+    dir_b: &Path,
+    db: &Path,
+    graph: &Path,
+    main: &Path,
+    addr: SocketAddr,
+    extra: &[(&str, String)],
+) -> ChildGuard {
     let exe = std::env::current_exe().unwrap();
-    let child = Command::new(exe)
-        .args(["--exact", "cortex_daemon_child", "--nocapture"])
+    let mut cmd = Command::new(exe);
+    cmd.args(["--exact", "cortex_daemon_child", "--nocapture"])
         .env("CORTEX_E2E_CHILD", "1")
         .env("CORTEX_E2E_DIR", dir_b)
         .env("CORTEX_E2E_DB", db)
         .env("CORTEX_E2E_GRAPH", graph)
+        .env("CORTEX_E2E_MAIN", main)
+        .env("CORTEX_E2E_RUNTIME_HOST", "1")
         .env("CORTEX_E2E_ADDR", addr.to_string())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stdout(Stdio::null());
+    for (k, v) in extra {
+        cmd.env(k, v);
+    }
+    let child = cmd.spawn().unwrap();
     let guard = ChildGuard(child);
     for _ in 0..100 {
         if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
@@ -103,20 +115,178 @@ fn cortex_daemon_child() {
     let graph = std::env::var("CORTEX_E2E_GRAPH").unwrap();
     let addr: SocketAddr = std::env::var("CORTEX_E2E_ADDR").unwrap().parse().unwrap();
     let mut rt = CortexRuntime::open(&db, &graph).unwrap();
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    };
+    if std::env::var("CORTEX_E2E_RUNTIME_HOST").is_ok() {
+        // Production host path: scoped tools, deterministic pipelines, optional
+        // model mode through a local endpoint or owner-approved peer inference.
+        let main = std::env::var("CORTEX_E2E_MAIN").unwrap();
+        let store = jarvis_storage::Store::open(&main).unwrap();
+        let mut host = jarvis_cortex::host::RuntimeHost::from_env(now(), &graph, &db, Some(&main));
+        let mut handler = |op: &str, body: &[u8]| -> std::io::Result<Vec<u8>> {
+            let env: Envelope =
+                serde_json::from_slice(body).map_err(|_| std::io::ErrorKind::InvalidData)?;
+            if env.op != op {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            host.now = now();
+            let mut out = rt.dispatch(Some(&store), body, &mut host);
+            if op == "workflow.tick" && !host.notifications.is_empty() {
+                let notes: Vec<String> = std::mem::take(&mut host.notifications)
+                    .into_iter()
+                    .take(16)
+                    .map(|s| s.chars().take(500).collect())
+                    .collect();
+                if let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&out) {
+                    if v["ok"] == serde_json::Value::Bool(true) {
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("notifications".into(), serde_json::json!(notes));
+                        }
+                        out = serde_json::to_vec(&v).unwrap_or(out);
+                    }
+                }
+            }
+            Ok(out)
+        };
+        daemon_cortex_in(addr, Some(&dir), &mut handler).unwrap();
+        return;
+    }
     let mut handler = |op: &str, body: &[u8]| -> std::io::Result<Vec<u8>> {
         let env: Envelope =
             serde_json::from_slice(body).map_err(|_| std::io::ErrorKind::InvalidData)?;
         if env.op != op {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let mut host = DefaultHost { now };
+        let mut host = DefaultHost { now: now() };
         Ok(rt.dispatch(None, body, &mut host))
     };
     daemon_cortex_in(addr, Some(&dir), &mut handler).unwrap();
+}
+
+/// Simulated loopback providers for transport tests only: an OpenAI-compatible
+/// chat endpoint (scripted JSON), an embedding endpoint, and a search endpoint.
+/// This is not a model; live model results are reported separately.
+fn spawn_fixture() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            let mut body_len = 0usize;
+            let mut method = String::new();
+            let mut path = String::new();
+            while let Ok(n) = stream.read(&mut tmp) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if header_end.is_none() {
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(p);
+                        let hs = String::from_utf8_lossy(&buf[..p]).to_string();
+                        let mut lines = hs.lines();
+                        let first = lines.next().unwrap_or("");
+                        let mut it = first.split_whitespace();
+                        method = it.next().unwrap_or("").to_string();
+                        path = it.next().unwrap_or("").to_string();
+                        for l in lines {
+                            let l = l.trim();
+                            if let Some(v) = l
+                                .strip_prefix("Content-Length:")
+                                .or_else(|| l.strip_prefix("content-length:"))
+                            {
+                                body_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+                if let Some(p) = header_end {
+                    if buf.len() >= p + 4 + body_len {
+                        break;
+                    }
+                }
+            }
+            let body = header_end
+                .map(|p| String::from_utf8_lossy(&buf[p + 4..]).to_string())
+                .unwrap_or_default();
+            let (status, resp) = if method == "GET" && path.starts_with("/search") {
+                (
+                    "200 OK",
+                    serde_json::json!({"results":[{"title":"Rust","url":"https://www.rust-lang.org","content":"Rust is a systems language."}]}).to_string(),
+                )
+            } else if path.starts_with("/v1/embeddings") {
+                (
+                    "200 OK",
+                    serde_json::json!({"data":[{"embedding":[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8]}]})
+                        .to_string(),
+                )
+            } else if path.starts_with("/v1/chat/completions") {
+                if body.contains("MODEL_FAIL") {
+                    (
+                        "500 Internal Server Error",
+                        serde_json::json!({"error":"fixture failure"}).to_string(),
+                    )
+                } else if body.contains("UNTRUSTED_TOOL(") {
+                    (
+                        "200 OK",
+                        serde_json::json!({"choices":[{"message":{"content":"{\"final\":{\"ok\":true,\"provider\":\"fixture\"}}"}}]})
+                            .to_string(),
+                    )
+                } else {
+                    // The prompt is JSON-escaped in the request body, so the
+                    // agent line ends at a literal backslash-n or a newline.
+                    let agent = body
+                        .split("Agent: ")
+                        .nth(1)
+                        .and_then(|s| s.split(['\n', '\\']).next())
+                        .unwrap_or("")
+                        .trim();
+                    let action = match agent {
+                        "memory" => {
+                            serde_json::json!({"action":"memory.propose","args":{"text":"I prefer tea"}})
+                        }
+                        "planning" => {
+                            serde_json::json!({"action":"planning.plan","args":{"objective":"collect data then write report"}})
+                        }
+                        "knowledge_graph" | "graph" => {
+                            serde_json::json!({"action":"graph.query","args":{"query":"projects"}})
+                        }
+                        "research" => {
+                            serde_json::json!({"action":"web.search","args":{"query":"rust"}})
+                        }
+                        "productivity" => serde_json::json!({"action":"tasks.list","args":{}}),
+                        "reflection" => serde_json::json!({"action":"tasks.review","args":{}}),
+                        "monitoring" => serde_json::json!({"action":"device.health","args":{}}),
+                        "workflow" => serde_json::json!({"action":"workflow.run","args":{}}),
+                        _ => serde_json::json!({"final":{"ok":true}}),
+                    };
+                    (
+                        "200 OK",
+                        serde_json::json!({"choices":[{"message":{"content":action.to_string()}}]})
+                            .to_string(),
+                    )
+                }
+            } else if path.starts_with("/health") {
+                ("200 OK", "{\"status\":\"ok\"}".to_string())
+            } else {
+                ("404 Not Found", "{}".to_string())
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp}",
+                    resp.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    addr
 }
 
 async fn call(
@@ -171,19 +341,41 @@ async fn gateway_and_separate_cortex_process_end_to_end() {
     std::fs::copy(dir_b.join("node.der"), dir_a.join("peer.der")).unwrap();
 
     let addr: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let peer_addr: SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
+    let fixture = spawn_fixture();
     let b_db = dir_b.join("cortex.db");
     let b_graph = dir_b.join("graph.db");
-    let child = spawn_cortex(&dir_b, &b_db, &b_graph, addr);
+    let b_main = dir_b.join("main.db");
+    {
+        // Seed Device B's own canonical main store for task-driven agents.
+        let mut st = jarvis_storage::Store::open(b_main.to_str().unwrap()).unwrap();
+        st.task_create("planning", "draft launch checklist", "api", 100)
+            .unwrap();
+        st.task_create("reflection", "review weekly notes", "api", 110)
+            .unwrap();
+        let _ = st.reminder("standup at 10", 1000);
+    }
+    let fixture_model = dir_a.join("fixture.gguf");
+    std::fs::write(&fixture_model, b"GGUF-FIXTURE").unwrap();
+    let extra = vec![
+        ("CORTEX_INFERENCE_PEER", peer_addr.to_string()),
+        ("CORTEX_INFERENCE_DIR", dir_b.to_string_lossy().to_string()),
+        ("CORTEX_AGENT_MODE", "model".to_string()),
+        ("JARVIS_WEB_SEARCH_URL", format!("http://{fixture}/search")),
+    ];
+    let child = spawn_cortex(&dir_b, &b_db, &b_graph, &b_main, addr, &extra);
 
     std::env::set_var("JARVIS_CORTEX_ADDR", addr.to_string());
     std::env::set_var("JARVIS_CORTEX_DIR", dir_a.to_str().unwrap());
     std::env::set_var("JARVIS_CORTEX", "on");
     std::env::set_var("JARVIS_CORTEX_SYNC_SECONDS", "3600");
+    std::env::set_var("JARVIS_CORTEX_LISTEN", peer_addr.to_string());
     std::env::remove_var("JARVIS_CORTEX_AGENT_CONFIRM");
 
     let a_db = root.join("jarvis.db");
     let a_state = root.join("gateway.db");
     let g = Gateway::open(a_db.to_str().unwrap(), a_state.to_str().unwrap(), 30).unwrap();
+    std::env::remove_var("JARVIS_CORTEX_LISTEN");
     // Owner token through the documented local socket path.
     let (code, tok) = call(
         &g,
@@ -368,39 +560,145 @@ async fn gateway_and_separate_cortex_process_end_to_end() {
         assert_eq!(ex["availability"], "live", "{ex}");
     }
 
-    // 8. The memory agent completes a real deterministic task without a model
-    // and never persists model output as a fact.
-    let (code, agent) = api(
+    // 8. Device B executes agent workloads over the authenticated transport.
+    // Configure a simulated local model + embedding provider on Device A and
+    // enable owner-gated peer inference/embedding. Device B then runs in model
+    // mode through the real mTLS peer channel and scoped tools.
+    let (code, model) = api(
+        &g,
+        &token,
+        "POST",
+        "/v1/models",
+        serde_json::json!({
+            "name":"fixture",
+            "path":fixture_model.to_string_lossy(),
+            "endpoint":format!("http://{fixture}/v1/chat/completions"),
+            "enabled":true,
+            "context":1024,
+            "threads":2,
+            "required_mb":0
+        }),
+    )
+    .await;
+    assert_eq!(code, 200, "{model}");
+    let (code, emb) = api(
+        &g,
+        &token,
+        "PUT",
+        "/v1/embedding",
+        serde_json::json!({
+            "provider":"custom",
+            "endpoint":format!("http://{fixture}/v1/embeddings"),
+            "model":"fixture-embed",
+            "dimensions":8,
+            "enabled":true
+        }),
+    )
+    .await;
+    assert_eq!(code, 200, "{emb}");
+    let (code, peer) = api(
+        &g,
+        &token,
+        "POST",
+        "/v1/cortex/peer",
+        serde_json::json!({"inference_enabled":true,"embedding_enabled":true,"max_tokens_per_day":100000}),
+    )
+    .await;
+    assert_eq!(code, 200, "{peer}");
+    assert_eq!(peer["inference_enabled"], true, "{peer}");
+
+    let agent_cases = [
+        (
+            "memory",
+            "I am working on Project Orion and I will send the report tomorrow",
+        ),
+        ("knowledge_graph", "database decisions and projects"),
+        ("research", "research rust ownership"),
+        ("planning", "collect data then write report"),
+        ("productivity", "plan my day"),
+        ("reflection", "review the week"),
+        ("monitoring", "check device health"),
+        ("workflow", "list workflows"),
+    ];
+    for (agent_id, task) in agent_cases {
+        let (code, agent) = api(
+            &g,
+            &token,
+            "POST",
+            "/v1/cortex/agent/run",
+            serde_json::json!({"agent_id":agent_id,"task":task}),
+        )
+        .await;
+        assert_eq!(code, 200, "{agent_id}: {agent}");
+        assert_eq!(agent["availability"], "live", "{agent_id}: {agent}");
+        assert_eq!(agent["node"], "cortex", "{agent_id}: {agent}");
+        let data = &agent["data"]["result"];
+        assert_eq!(data["node"], "device_b", "{agent_id}: {agent}");
+        assert_eq!(data["status"], "done", "{agent_id}: {agent}");
+        assert_eq!(data["mode"], "model", "{agent_id}: {agent}");
+        assert!(
+            data["model_used"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("peer:")),
+            "{agent_id}: {agent}"
+        );
+        assert!(
+            !data["tools_available"].as_array().unwrap().is_empty(),
+            "{agent_id}: {agent}"
+        );
+        assert!(
+            !data["tools_called"].as_array().unwrap().is_empty(),
+            "{agent_id}: {agent}"
+        );
+        assert!(data["duration_ms"].as_f64().unwrap() >= 0.0, "{agent}");
+        println!(
+            "AGENT_VERIFY {agent_id} device={} model={} tools_available={} tools_called={} duration_ms={} status={}",
+            data["node"], data["model_used"], data["tools_available"], data["tools_called"], data["duration_ms"], data["status"]
+        );
+    }
+    // Model failure falls back to the deterministic Device B pipeline.
+    let (code, fallback) = api(
         &g,
         &token,
         "POST",
         "/v1/cortex/agent/run",
-        serde_json::json!({"agent_id":"memory","task":"I am working on Project Orion and I will send the report tomorrow"}),
+        serde_json::json!({"agent_id":"planning","task":"MODEL_FAIL collect data then write report"}),
     )
     .await;
-    assert_eq!(code, 200);
-    assert_eq!(agent["availability"], "live", "{agent}");
-    assert_eq!(agent["data"]["status"], "done", "{agent}");
-    assert_eq!(agent["data"]["details"]["persisted"], false, "{agent}");
-    assert!(
-        !agent["data"]["details"]["proposals"]
-            .as_array()
-            .unwrap()
-            .is_empty(),
-        "{agent}"
+    assert_eq!(code, 200, "{fallback}");
+    let fdata = &fallback["data"]["result"];
+    assert_eq!(fdata["status"], "done", "{fallback}");
+    assert_eq!(fdata["mode"], "deterministic", "{fallback}");
+    assert_eq!(
+        fdata["fallback"], "deterministic_after_model_failure",
+        "{fallback}"
     );
-    // A research request without a configured provider returns an honest error
-    // instead of fabricated sources (correlates with web.search failing).
-    let (code, research) = api(
-        &g,
-        &token,
-        "POST",
-        "/v1/cortex/agent/run",
-        serde_json::json!({"agent_id":"research","task":"research rust ownership"}),
+    assert!(fdata["model_error"].as_str().is_some(), "{fallback}");
+    // Authenticated embedding over the transport: Device B asks Device A's
+    // owner-gated peer endpoint, which uses the configured embedding provider.
+    let peer_client =
+        jarvis_services::cluster::Peer::with_dir(addr, dir_a.to_string_lossy().to_string());
+    let cfg = jarvis_cortex::protocol::ClientConfig {
+        base_backoff_ms: 100,
+        max_attempts: 1,
+        max_backoff_ms: 500,
+    };
+    let emb = jarvis_cortex::protocol::call_peer_timeout(
+        &peer_client,
+        "embedding.generate",
+        serde_json::json!({"texts":["hello world"]}),
+        &cfg,
+        7,
+        Duration::from_secs(15),
     )
-    .await;
-    assert_eq!(code, 200);
-    assert_ne!(research["data"]["status"], "done", "{research}");
+    .unwrap();
+    assert_eq!(emb["count"], 1, "{emb}");
+    assert_eq!(emb["dimensions"], 8, "{emb}");
+    assert!(
+        emb["vectors"][0].as_str().is_some_and(|v| v.len() == 16),
+        "{emb}"
+    );
+    println!("EMBED_VERIFY {emb}");
 
     // 9. Disconnect Device B: local memory and essential features keep working.
     drop(child);
@@ -435,7 +733,7 @@ async fn gateway_and_separate_cortex_process_end_to_end() {
     assert_ne!(chat["route"], "cortex_graph", "{chat}");
 
     // 10. Reconnect: new canonical change propagates incrementally.
-    let child2 = spawn_cortex(&dir_b, &b_db, &b_graph, addr);
+    let child2 = spawn_cortex(&dir_b, &b_db, &b_graph, &b_main, addr, &extra);
     // Wait for the old circuit to close before the reconnect sync retries.
     std::thread::sleep(Duration::from_secs(5));
     let (_, sync) = api(&g, &token, "POST", "/v1/cortex/sync", serde_json::json!({})).await;

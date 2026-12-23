@@ -135,3 +135,59 @@ Deployment, pairing and first boot:
 - [x] `cargo audit` (0 vulnerabilities, 9 allowed transitive warnings)
 - [ ] Full `scripts/check.sh` end to end
 - [ ] Review/accept the 9 `cargo audit` warnings
+
+## Final software verification and Android release pass (2026-12-23)
+
+This pass resolved the remaining software blockers that could be completed
+without physical devices or cloud credentials. It did not change the feature
+set and did not push or deploy anything.
+
+- **Android release candidates built locally.** NDK r26d cross-built
+  llama.cpp b5046, whisper.cpp v1.7.5 and espeak-ng 1.52.0 for `arm64-v8a` and
+  `armeabi-v7a`, then built `jarvis`, `jarvisd`, `cortexd` and `cortex-bench`
+  with `--release --locked` for `aarch64-linux-android` and
+  `armv7-linux-androideabi`. `tools/build-engines.sh` now patches espeak-ng's
+  network sonic fetch and builds architecture-independent espeak-ng data
+  (including `en_dict`). `tools/package.py` builds separate Primary and Cortex
+  archives with checksums, manifests, config examples and start scripts;
+  `ci/release.sh` passes (exit 0). The workflow file was updated and
+  syntax-checked but not run in CI.
+- **Real local R1 verification.** A real gateway and a separate Device B child
+  process were run with the checksum-verified `project-x-r1` Q4_K_M model.
+  All eight agents ran model mode on Device B through owner-gated peer
+  inference over mTLS (`model_used:"peer:…"`, 18 tools available); R1 answered
+  with `{"tool":…}` instead of the agent `{"action":…}` protocol, so no scoped
+  tool ran and no fallback was marked. Real embeddings returned 896-dimension
+  vectors over the transport. Device A stayed responsive while Device B ran a
+  model agent and when Device B was stopped. Deterministic chat/memory paths
+  answered the memory questions; llama-server logs confirmed 21 chat and 3
+  embedding requests.
+- **Distributed E2E.** The fixture two-process E2E test still passes 2/2 after
+  the `HostModel` peer-fallback fix; the fixture provider is simulated and is
+  reported separately from the live R1 run.
+- **Benchmarks.** `cortex-bench` now records idle/peak RSS (`VmRSS`/`VmHWM`),
+  embedding index storage, traversal p50/p95 and six separate memory profiles;
+  1k/5k/10k/50k/100k host runs and profiles are in
+  [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md). These are host numbers, not
+  phone numbers.
+- **Evaluation.** Deterministic `cortex-eval` is now 238 scenarios: 232 passed,
+  6 failed (held-out paraphrase routing and temporal-correction extraction).
+  Separate live-model `cortex-eval --live` scored 4/20 through real R1; raw
+  outputs are reported. Deterministic accuracy is not presented as model
+  intelligence.
+- **Dashboard.** Playwright Chromium was made runnable by extracting Ubuntu
+  libraries and fonts into `/tmp/chromium-libs` (no root). `direct.spec.ts`
+  passed; a desktop Overview screenshot was inspected; all listed dashboard
+  capabilities exist in source. Mobile layout was not screenshot-inspected.
+- **Quality gates.** `scripts/check.sh` passed end to end (`ALL CHECKS PASSED`)
+  with `cargo` and NDK env available; workspace tests 230 passed, 0 failed,
+  4 environment-gated ignored tests. The ignored storage benchmark passes when
+  run explicitly; `stage14_router` fails against R1 because it asserts a
+  specific Stage 14 adapter response. The 9 `cargo audit` warnings are all
+  `heapless 0.8.0` via `faster-hex 0.10.1` and were reviewed individually in
+  [RELEASE_READINESS.md](RELEASE_READINESS.md).
+
+Still external or hardware-blocked: physical Galaxy A10 install/boot/SELinux,
+on-phone pairing and benchmarks, 24-hour soak and battery/thermal, Telegram
+and live web search, authorized cloud provider calls, and a CI run of the
+Android workflow.

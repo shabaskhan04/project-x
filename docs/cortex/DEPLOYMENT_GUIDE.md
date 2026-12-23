@@ -284,3 +284,23 @@ These host commands are not a substitute for phone validation.
   build was produced. Use the `release-candidates` CI workflow (artifact
   `project-x-android-arm-candidates`) or build `cortexd` with NDK r26d as shown
   in [A10_FIRST_BOOT.md](A10_FIRST_BOOT.md).
+
+## Release-candidate artifacts and verification (2026-12-23)
+
+Host-built release candidates are in `dist/`:
+
+| Artifact | Contents |
+|---|---|
+| `jarvis-0.1.0-aarch64.tar.zst`, `jarvis-0.1.0-armv7.tar.zst` | Primary (`jarvis-cli`, `jarvisd`, llama-server, llama-embedding, whisper, espeak-ng, espeak-ng-data, release scripts/configs, docs, examples, manifest/checksums) |
+| `jarvis-cortex-0.1.0-aarch64.tar.zst`, `jarvis-cortex-0.1.0-armv7.tar.zst` | Cortex (`cortexd`, `cortex-bench`, `start-cortex.sh`, install script, env examples, docs, manifest/checksums) |
+
+Checksums are in `dist/android-SHA256SUMS` and
+[RELEASE_READINESS.md](RELEASE_READINESS.md). Verify with `sha256sum -c` and
+`sha256sum -c SHA256SUMS` inside each unpacked archive. `ci/release.sh`
+validates checksums, manifest equality, executable bits, ELF machine and
+absence of model files.
+
+Pairing, Tailscale and provider setup are summarized in
+[RELEASE_READINESS.md](RELEASE_READINESS.md). Live real-model verification used
+local R1 (`127.0.0.1:18094` chat, `127.0.0.1:18095` embeddings); cloud providers
+were not called.

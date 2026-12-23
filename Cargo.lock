@@ -587,6 +587,7 @@ dependencies = [
  "jarvis-brain",
  "jarvis-core",
  "jarvis-cortex",
+ "jarvis-graph",
  "jarvis-services",
  "jarvis-storage",
  "jarvis-voice",
