@@ -67,7 +67,7 @@ the new routes.
 | --- | --- |
 | `cd dashboard && npx tsc --noEmit` | PASS (exit 0) |
 | `cd dashboard && npm run build` | PASS (Next.js 16 production build; routes include `/api/chat/stream`, `/api/direct`, `/api/telemetry`) |
-| Playwright desktop/mobile interaction tests | **NOT RUN**: `/usr/bin/chromium` is absent and `.env.fixture` / Supabase fixture setup was not run in this VM. |
+| Playwright desktop/mobile interaction tests | **FAILED TO LAUNCH / NOT RUN**: headless Chromium was downloaded, but it cannot launch in this VM because system library `libglib-2.0.so.0` is absent. `dashboard.spec.ts` also requires `/usr/bin/chromium` and `.env.fixture`; mobile interaction tests were not executed. |
 
 ### Live provider and hardware results
 
@@ -88,7 +88,8 @@ the new routes.
 - No failing executed test in this pass.
 - `cargo deny`, `cargo audit`, `scripts/check.sh` end-to-end, `ci/release.sh`,
   Playwright browser tests and live `verify-cloud --authorize` were not run for
-  the environment reasons above.
+  the environment reasons above. The Playwright direct-mode test launched but
+  Chromium exited with missing `libglib-2.0.so.0` before any browser step ran.
 - Android archives were not rebuilt; see section 5.
 
 ## 4. Benchmarks
