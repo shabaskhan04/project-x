@@ -111,11 +111,19 @@ fn parse_model_reply(answer: &str) -> Result<ModelReply, String> {
     };
     let v: Value = serde_json::from_str(candidate)
         .map_err(|_| "model output was not valid JSON".to_string())?;
-    let mut reply = if let Some(tool) = v["action"].as_str() {
+    let tool_call = v["action"].as_str().or_else(|| v["tool"].as_str());
+    let mut reply = if let Some(tool) = tool_call {
         if tool.is_empty() || tool.len() > 64 {
             return Err("invalid action name".into());
         }
-        ModelReply::action(tool, v["args"].clone())
+        let args = if v.get("args").is_some() {
+            v["args"].clone()
+        } else if v.get("arguments").is_some() {
+            v["arguments"].clone()
+        } else {
+            json!({})
+        };
+        ModelReply::action(tool, args)
     } else if let Some(q) = v["clarify"].as_str() {
         ModelReply::clarify(&q.chars().take(500).collect::<String>())
     } else if v.get("final").is_some() {
@@ -218,6 +226,7 @@ impl HostModel {
         prompt: &str,
         allow_cloud: bool,
         routing: &str,
+        role: &str,
         max_tokens: u32,
     ) -> Result<String, String> {
         if prompt.len() > 3500 {
@@ -289,6 +298,7 @@ impl HostModel {
                         json!({
                             "prompt": prompt,
                             "expect": "json",
+                            "role": role,
                             "max_tokens": max_tokens,
                             "correlation_id": correlation,
                             "hop": 0
@@ -359,10 +369,17 @@ impl AgentModel for HostModel {
         if prompt.len() > 3500 {
             prompt.truncate(3500);
         }
+        // Per-agent model preference: provider routing roles on Device A.
+        let role = match request.agent_id.as_str() {
+            "planning" | "research" | "reflection" => "reasoning",
+            "knowledge_graph" | "productivity" | "workflow" | "monitoring" => "tools",
+            _ => "conversation",
+        };
         let answer = self.complete_prompt(
             &prompt,
             request.permissions.model.allow_cloud,
             &request.permissions.model.routing,
+            role,
             request.tokens_remaining.min(1024),
         )?;
         parse_model_reply(&answer)
@@ -1287,17 +1304,28 @@ impl CortexHost for RuntimeHost {
             return Err("unknown agent".into());
         };
         let started = std::time::Instant::now();
-        let model_configured = self.local_model.is_some() || self.peer.is_some();
-        let model_mode = std::env::var("CORTEX_AGENT_MODE").as_deref() == Ok("model")
-            || (std::env::var("JARVIS_CORTEX_AGENT_MODE").as_deref() == Ok("model")
-                && matches!(
-                    std::env::var("JARVIS_CORTEX_AGENT_CONFIRM").as_deref(),
-                    Ok("1") | Ok("yes")
-                ));
+        // Cloud-first agents: Device B uses the owner-authorized Device A
+        // gateway over mTLS by default. A local chat endpoint on Device B is
+        // never used for agents unless the owner opts in explicitly. Setting
+        // CORTEX_AGENT_MODE=deterministic keeps every agent offline.
+        let agent_mode = std::env::var("CORTEX_AGENT_MODE")
+            .or_else(|_| std::env::var("JARVIS_CORTEX_AGENT_MODE"))
+            .unwrap_or_default();
+        let model_mode = !matches!(agent_mode.as_str(), "deterministic" | "off" | "none");
+        let local_allowed = matches!(agent_mode.as_str(), "local" | "local_only")
+            || matches!(
+                std::env::var("CORTEX_LOCAL_AGENT").as_deref(),
+                Ok("1") | Ok("yes")
+            );
+        let local_model = if local_allowed {
+            self.local_model.clone()
+        } else {
+            None
+        };
+        let model_configured = local_model.is_some() || self.peer.is_some();
         let tools = tool_registry(self);
         let tools_available = tools.names();
-        let model_used = self
-            .local_model
+        let model_used = local_model
             .as_ref()
             .map(|(endpoint, model)| format!("local:{model}@{endpoint}"))
             .or_else(|| self.peer.as_ref().map(|p| format!("peer:{}", p.addr)));
@@ -1305,7 +1333,7 @@ impl CortexHost for RuntimeHost {
         if model_mode && model_configured {
             let model = HostModel {
                 peer: self.peer.clone(),
-                local: self.local_model.clone(),
+                local: local_model,
             };
             let mut ledger = MemoryLedger::default();
             let mut approver = DenyAll;
@@ -1427,6 +1455,9 @@ mod tests {
         assert!(matches!(f.kind, jarvis_agents::ReplyKind::Final { .. }));
         let c = parse_model_reply(r#"{"clarify":"which project?"}"#).unwrap();
         assert!(matches!(c.kind, jarvis_agents::ReplyKind::Clarify { .. }));
+        // Cloud models may use tool/arguments names for the same action.
+        let t = parse_model_reply(r#"{"tool":"graph.query","arguments":{"query":"x"}}"#).unwrap();
+        assert!(matches!(t.kind, jarvis_agents::ReplyKind::Action { .. }));
         assert!(parse_model_reply("not json").is_err());
     }
 

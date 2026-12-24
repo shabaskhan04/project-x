@@ -111,3 +111,22 @@ counts. Both runs are host results only.
 - Real on-device `llama-server` inference speed or RAM use.
 - Real text embedding index build/query cost (synthetic data has no chunks).
 - Dashboard UI responsiveness on phone browsers.
+
+## Cloud-first memory measurement without llama-server (2026-12-24)
+
+The release `cortex-bench` binary was rebuilt for this pass. All six profiles
+ran with no `llama-server` process and no model endpoint configured (10,000
+synthetic records, host x86_64):
+
+| Profile | Idle RSS (KiB) | Peak RSS (KiB) | Detail |
+|---|---:|---:|---|
+| idle | 12,348 | 12,348 | empty runtime |
+| sync | 11,376 | 16,152 | 500 applied in 9.66 s |
+| embeddings | 11,728 | 12,196 | 50 fake-embedder retrievals, 0 vectors |
+| agent | 10,872 | 11,280 | deterministic agent done in 0.022 s |
+| model | 12,064 | 12,472 | no model configured; deterministic fallback `deterministic_after_model_failure` |
+| combined | 12,204 | 14,860 | 200 applied + retrieval/context + agent in 3.60 s |
+
+This shows the Cortex process runs in about 11–16 MiB RSS on the host without
+local inference. It is **not** a Galaxy A10 measurement. Large 1k–100k graph
+and sync numbers above are from the earlier pass and were not re-run.

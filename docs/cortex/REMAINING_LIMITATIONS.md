@@ -160,3 +160,45 @@ Anything listed here is not complete. Nothing here is hidden from
   (`ALL CHECKS PASSED`, exit 0). The ignored `stage14_router` test fails against
   R1 because it expects a specific Stage 14 adapter response; it remains
   environment/model specific. See `TEST_RESULTS.md`.
+
+## Cloud-first pass notes (2026-12-24)
+
+The statements above that say deterministic agents are the default and that
+model mode needs `JARVIS_CORTEX_AGENT_MODE=model` are superseded for agents on
+Device B: cloud-first model attempts through Device A are now the default (with
+deterministic fallback), and local Device B chat endpoints require
+`CORTEX_LOCAL_AGENT=1`. On Device A, cloud agents are attempted by default and
+deterministic fallback runs on failure; `JARVIS_CORTEX_AGENT_CONFIRM=0` opts
+out. The R1 `{"tool":…}` protocol gap is partly addressed: Device B and Device A
+parsers now accept `{"tool":…,"arguments":…}` as an action alias, but real R1
+with the cloud-first host has not been re-run in this pass. Other current
+limits:
+
+- **No live cloud provider execution in this pass.** No authorized provider
+  credentials were available, so real Groq/Gemini/OpenRouter/Cerebras/OpenAI
+  calls, live quota exhaustion and real provider switching were not run. Unit
+  tests and the two-process E2E use loopback fixture servers and are reported
+  separately from live results.
+- **Streaming is not consumed by the gateway.** Providers support SSE and the
+  capability view reports `provider_streaming: true`, but requests are bounded
+  non-streaming (`streaming: false`) so redaction/budget/JSON validation finish
+  before delivery. `Jarvis` SSE event endpoints already exist for final
+  responses only.
+- **Provider health is one persisted record.** It tracks the last selected
+  provider state/quota cooldown globally, not per-provider history. Rotation
+  and per-target budgets/limits still work.
+- **Rate-limit `Retry-After` is not parsed.** Any HTTP 429 records a quota
+  state with a fixed 300 s cooldown and rotates to the next fallback; budget
+  exhaustion rotates without a long block.
+- **`free_only` depends on owner configuration.** Since no API key proves a free
+  account, a provider marked `unknown` is skipped in `free_only`; the owner must
+  verify entitlement and mark `cost: free`. A misconfigured `free` label cannot
+  be detected by code.
+- **Tool definitions are bounded by job type.** Agent HTTP requests include the
+  five generic cloud tools; per-agent permission checks still run in the agent
+  runtime. Full OpenAI native tool-call negotiation is not used on the general
+  chat path.
+- **No new Android device verification.** Archives were rebuilt and validated
+  on the host only; physical Galaxy A10 boot/install and phone memory without
+  `llama-server` remain unverified. `cortex-bench` memory numbers without
+  `llama-server` are host numbers.

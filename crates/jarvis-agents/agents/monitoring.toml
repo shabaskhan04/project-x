@@ -17,5 +17,5 @@ tools = ["device.health", "service.status", "job.status"]
 allow_external_writes = false
 allow_vault = false
 [model]
-routing = "offline"
-allow_cloud = false
+routing = "auto"
+allow_cloud = true

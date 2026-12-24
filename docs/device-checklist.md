@@ -198,3 +198,17 @@ Host evidence for each item is in `docs/cortex/RELEASE_READINESS.md` and
 - [ ] Confirm the dashboard notification inbox and other Cortex pages in a real browser on the LAN/Tailscale address; acknowledge a notification from the dashboard and confirm the Android client reads `/v1/notifications` and clears it with `/v1/notifications/ack`.
 - [ ] Confirm a normal command and local chat answer promptly while a slow model request/agent run is in progress (no gateway-wide blocking).
 - [ ] Measure 24-hour survival with proactive enabled; record battery %/h and battery temperature.
+
+## Cloud-first verification (2026-12-24; all deferred, needs device/credentials)
+
+- [ ] Install lightweight Primary + Cortex archives on both devices with **no** R1 add-on and no GGUF; confirm both start, pair over mTLS and answer memory/reminder/calculation/keyword commands offline.
+- [ ] Confirm Primary archive has no `llama-server`/`llama-embedding`/`profiles`, no llama-server process starts on boot, and Device B stores no provider key.
+- [ ] Add a real cloud provider on Device A (`jarvis providers`/dashboard), mark `cost: free` only after checking entitlement, run `jarvis providers test`, and verify a simple question, tool call and agent decision use that provider.
+- [ ] Verify automatic provider selection and manual role assignment, per-agent model preferences (reasoning/tools/conversation roles), provider switching, and fallback when one provider returns 429 or is disabled.
+- [ ] Verify `free_only` skips providers marked unknown/paid; verify explicit paid provider is never chosen by `automatic` (use usage/log inspection, not only reply text).
+- [ ] Disconnect network or disable all providers; confirm deterministic replies work and AI tasks are queued (not marked complete), then reconnect and confirm eligible queued tasks resume; test expiry, cancel, duplicate question and reconfirmation (`JARVIS_CLOUD_POLICY=ask`).
+- [ ] Stop Device B; confirm Device A rules, memory, reminders and normal chat still work and status shows peer offline; restart Device B and confirm sync resumes.
+- [ ] Verify vault canary never appears in cloud requests/logs/queue and that provider switch keeps memory, graph, preferences, tasks and agent configs.
+- [ ] Test local embeddings (optional add-on or endpoint), authorized cloud embeddings, and keyword-only fallback independently from chat provider.
+- [ ] Measure gateway + cortexd RSS on the A10 with no llama-server and confirm 2 GB phone stability; measure download/install size of Primary and optional add-on.
+- [ ] Run live cloud evaluation with authorized credentials; record results separately from fixture/mock tests.

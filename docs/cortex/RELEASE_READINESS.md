@@ -225,3 +225,63 @@ hex decode in backup/nonce code; no direct heapless use):
 All are fixed in heapless >= 0.9.4; upgrading requires a faster-hex release or
 removing faster-hex. Accepted as a documented transitive risk under the
 feature freeze; revisit when faster-hex updates.
+
+## Cloud-first architecture pass (2026-12-24)
+
+Architecture changed to **cloud-first intelligence with an offline-capable
+deterministic core**. R1/local inference is preserved as an optional,
+disabled-by-default add-on. Earlier sections above are the 2026-12-23 R1/release
+record and remain historical; where they say local R1 is required or default,
+this section and [CLOUD_FIRST_ARCHITECTURE.md](CLOUD_FIRST_ARCHITECTURE.md)
+supersede them. Nothing was pushed, published, deployed or installed on a
+physical phone.
+
+### What is implemented and verified in this pass
+
+| Area | State | Evidence |
+|---|---|---|
+| Provider kinds and routing | Done | `groq`, `gemini`/`google` (OpenAI-compatible endpoint), `openrouter`, `cerebras`, `openai`, `anthropic`, `xai`, `custom`, `local`; cloud default cost `unknown`; `automatic`/`cost_optimized` cloud-first free→unknown→local and exclude paid; `free_only` only explicit free/loopback; role targets `provider[:model]`/`local:model`; fallback rotation, 429 cooldown, budgets, health, secret/vault refusal preserved. Provider APIs checked 2026-11-19 (see CLOUD_FIRST_ARCHITECTURE for sources). 5 provider unit tests pass. |
+| Role-aware Device A gateway + Device B peer | Done | `configured_all(path, role)`, `answer_with_context_role`; `inference.request` accepts validated `role` (invalid → conversation); peer tests 2/2; two-process `cortex_e2e` 2/2 with fixture model. |
+| Agents cloud-first | Done | Device B default cloud-first via Device A with deterministic fallback; local Device B chat endpoint gated by `CORTEX_LOCAL_AGENT=1`/local mode; Device A cloud attempts default with deterministic fallback, strict via `JARVIS_CORTEX_AGENT_MODE=model\|cloud`, opt-out `JARVIS_CORTEX_AGENT_CONFIRM=0`; all 8 agent TOMLs allow cloud/auto; reply parser accepts `{tool,arguments}`. |
+| Offline deterministic + deferred queue | Preserved, existing tests pass | Memory/facts/graph/keyword, reminders, scheduling, calculations, commands, explicit memory, notifications, predefined workflows; durable jobs queue with expiry/cancel/dedupe/reconfirm; no pretend AI completion. No new live network-disconnect test was added; existing workspace tests cover queue/rules. |
+| Setup, dashboard, config examples | Done | `xcore.sh` provider kinds + optional embeddings/voice; `ci/xcore-setup-test.sh` pass incl. Gemini; dashboard provider kind/cost form, cloud-first/free-only text, optional local models; `deploy/cortex/*.env.example`, `release/services.toml`; dashboard `tsc --noEmit` and `next build` pass. |
+| Packaging | Done on host | Primary lightweight has no llama binaries/profiles; Cortex lightweight; optional `jarvis-local-inference` add-on has `llama-server`, `llama-embedding`, `profiles/s1.toml`, `fetch-models`, README, licence, no GGUF. Both ABIs built with NDK r26d against pinned engines and passed `ci/release.sh`. Sizes: Primary 7.1 MiB arm64 / 6.1 MiB armv7; Cortex 5.3 / 4.6 MiB; add-on 4.2 / 3.8 MiB. |
+| Checks | Pass | `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace` 230 passed / 0 failed / 4 ignored; `ci/xcore-setup-test.sh`; `ci/release.sh`; no-server `cortex-bench` profiles 11–16 MiB peak RSS (host, not phone). `scripts/check.sh` first run failed only at clippy; the one-line fix was checked with fmt/clippy/tests and the remaining script steps already passed. |
+| Docs/installers | Updated | `CLOUD_FIRST_ARCHITECTURE.md`, `ARCHITECTURE`, `DEPLOYMENT_GUIDE`, `A10_FIRST_BOOT`, `REMAINING_LIMITATIONS`, `IMPLEMENTATION_STATE`, `TEST_RESULTS`, `BENCHMARK_RESULTS`, `FINAL_REPORT`, `providers.md`, `SETUP.md`, `README.md`, `device-checklist.md`, `PROGRESS.md`, env examples. |
+
+### Not verified / blockers
+
+- **Live cloud calls:** no authorized provider credentials were available.
+  Groq/Gemini/OpenRouter/Cerebras/OpenAI real calls, live quota exhaustion,
+  provider switching with real keys and paid/free entitlement checks were not
+  run. Fixture/loopback tests only.
+- **Physical devices:** no Galaxy A10 or emulator. Both-device install/boot
+  without R1, real phone memory (no llama-server), background delivery and
+  latency remain unverified.
+- **Streaming:** provider SSE not consumed; bounded non-streaming requests with
+  capability flag `provider_streaming: true`, `streaming: false`.
+- **Real R1 re-run:** cloud-first host not re-tested with real R1 (servers were
+  not running after runner reset); prior pass's real R1 results remain
+  historical. Optional add-on preserves binaries/profile/fetch-models only.
+- **CI workflow:** not executed from this workspace; local NDK build and
+  `ci/release.sh` ran instead.
+
+### Android archive SHA-256 (this pass)
+
+The final archive hashes are in `dist/android-SHA256SUMS` and the table below
+(recorded after the final packaging run). No push was done.
+
+| Archive | SHA-256 |
+|---|---|
+| `dist/jarvis-0.1.0-aarch64.tar.zst` | `ef1c2804d5ec9150b46fc9642e21e4f3bc2fd48eb89914ee1f2f1d07ae9b0732` |
+| `dist/jarvis-0.1.0-armv7.tar.zst` | `774309f4d597f4e861bc2ed82f940200ca8ac1a06f64e9693f30b4c931646f26` |
+| `dist/jarvis-cortex-0.1.0-aarch64.tar.zst` | `517beeb6f6af964e2702d9501c2273e4e157e804db12c5236ba5e75a66e37a25` |
+| `dist/jarvis-cortex-0.1.0-armv7.tar.zst` | `48f9c68afddb4266b84ba2e53b9d784189fd77627dc768711f4ce82ab852093d` |
+| `dist/jarvis-local-inference-0.1.0-aarch64.tar.zst` | `c6ec382361cc306ca3093b2de3f16acccfe4797a63f2e6849cc684e6b7cb54a2` |
+| `dist/jarvis-local-inference-0.1.0-armv7.tar.zst` | `e94a29a7dc9f3d16f7d59039324d1beaa506cfda3716b9e6052eac78300667ba` |
+
+### Exact commit for this pass
+
+- Base: `8108230` (docs/release follow-up on branch
+  `freebuff/c21b5b1e858ef4dbc3e69af7`).
+- Code/docs commit and docs-only hash follow-up: `PENDING` (see `git log`).

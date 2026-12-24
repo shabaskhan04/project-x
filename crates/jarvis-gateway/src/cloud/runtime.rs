@@ -99,13 +99,13 @@ struct Configured {
 /// Load every explicitly enabled provider in current routing order. The first
 /// entry is the selected target; the rest are fallbacks. No provider is enabled
 /// here, and nothing from this result is cached across requests.
-fn configured_all(path: &str) -> crate::Result<Vec<Configured>> {
+fn configured_all(path: &str, role: &str) -> crate::Result<Vec<Configured>> {
     let state = Connection::open(path).map_err(|_| DOWN)?;
     state
         .execute_batch(include_str!("../state.sql"))
         .map_err(|_| DOWN)?;
     let mut out = Vec::new();
-    for (row, key, limits) in providers::cloud_providers(&state, "conversation")? {
+    for (row, key, limits) in providers::cloud_providers(&state, role)? {
         if !valid_endpoint(&row.endpoint) {
             continue;
         }
@@ -136,18 +136,20 @@ fn configured_all(path: &str) -> crate::Result<Vec<Configured>> {
 /// on another provider because the external request may already have run.
 struct Managed {
     path: String,
+    role: String,
     active: std::sync::Mutex<usize>,
 }
 
 impl Managed {
-    fn new(path: String) -> Self {
+    fn new(path: String, role: String) -> Self {
         Self {
             path,
+            role,
             active: std::sync::Mutex::new(0),
         }
     }
     fn load(&self) -> Vec<Configured> {
-        configured_all(&self.path).unwrap_or_default()
+        configured_all(&self.path, &self.role).unwrap_or_default()
     }
     fn selected<'a>(&self, targets: &'a [Configured]) -> Option<&'a Configured> {
         if targets.is_empty() {
@@ -321,6 +323,13 @@ fn spawn_loop<P: Provider + Send + 'static>(
 
 type ConfiguredWorker = (Worker<Backend>, Option<[String; 2]>);
 fn configured() -> crate::Result<Option<ConfiguredWorker>> {
+    configured_for("conversation")
+}
+fn configured_for(role: &str) -> crate::Result<Option<ConfiguredWorker>> {
+    let role = match role {
+        "simple" | "conversation" | "reasoning" | "tools" | "coding" => role,
+        _ => "conversation",
+    };
     let optional = |key: &str| {
         env::var(format!("JARVIS_CLOUD_{key}"))
             .ok()
@@ -351,7 +360,8 @@ fn configured() -> crate::Result<Option<ConfiguredWorker>> {
     // without restarting the gateway. The legacy env profile remains supported
     // when no managed provider exists.
     let managed_exists = std::path::Path::new("gateway.db").exists();
-    let managed_ready = managed_exists && configured_all("gateway.db").is_ok_and(|c| !c.is_empty());
+    let managed_ready =
+        managed_exists && configured_all("gateway.db", role).is_ok_and(|c| !c.is_empty());
     let managed_state = managed_exists && Connection::open("gateway.db").is_ok();
     if managed_ready || (!legacy_requested && managed_state) {
         let managed_policy = match env_policy.as_deref() {
@@ -360,7 +370,7 @@ fn configured() -> crate::Result<Option<ConfiguredWorker>> {
             _ => Policy::Always,
         };
         let worker = Worker::new(
-            Backend::Managed(Managed::new("gateway.db".into())),
+            Backend::Managed(Managed::new("gateway.db".into(), role.into())),
             Config {
                 provider: "managed".into(),
                 policy: managed_policy,
@@ -517,6 +527,14 @@ pub(crate) fn answer(db: &Store, text: &str) -> DirectAnswer {
     answer_with_context(db, text, None)
 }
 pub(crate) fn answer_with_context(db: &Store, text: &str, context: Option<&str>) -> DirectAnswer {
+    answer_with_context_role(db, text, context, "conversation")
+}
+pub(crate) fn answer_with_context_role(
+    db: &Store,
+    text: &str,
+    context: Option<&str>,
+    role: &str,
+) -> DirectAnswer {
     use super::CloudReason as R;
     if text.trim().is_empty()
         || text.len() > 4096
@@ -540,7 +558,7 @@ pub(crate) fn answer_with_context(db: &Store, text: &str, context: Option<&str>)
     if reason != R::Ready {
         return DirectAnswer::Unavailable(reason);
     }
-    let Ok(Some((mut worker, _))) = configured() else {
+    let Ok(Some((mut worker, _))) = configured_for(role) else {
         return DirectAnswer::Unavailable(R::NotConfigured);
     };
     if !worker.ready() {
@@ -802,7 +820,7 @@ mod live_tests {
     }
     fn worker(path: &str) -> Worker<Managed> {
         Worker::new(
-            Managed::new(path.to_string()),
+            Managed::new(path.to_string(), "conversation".into()),
             Config {
                 provider: "managed".into(),
                 policy: Policy::Always,

@@ -1,20 +1,55 @@
 # Project-X provider profiles
 
-Cloud use stays off until you enable it. Profiles only fill in the API format
-and HTTPS endpoint. You must still supply `JARVIS_CLOUD_KEY` and
-`JARVIS_CLOUD_MODEL`. An API key does not prove that usage is free. Confirm a
-zero-cost entitlement with no metered overage before you enable a profile. No
-profile upgrades automatically or falls back to a paid model.
+## Cloud-first architecture
+
+Project X is cloud-first with an offline-capable deterministic core. Cloud
+providers supply conversation, reasoning, planning, extraction, research
+analysis, summarization and agent decisions. The canonical store, identity,
+Telegram, voice, auth, permissions, provider credentials, MCP execution and
+schedules stay on Device A (X Core). Device B (X Cortex) owns the eight agents,
+graph, retrieval, workflows and reflection, and sends every model request
+through Device A over the paired mTLS channel. **Device B never holds a cloud
+provider key.**
+
+No local model is required or started by default. R1/llama.cpp remains as an
+optional add-on (`jarvis-local-inference-<arch>.tar.zst`). `xcore setup` does
+not ask for or download a conversational GGUF. Embeddings and voice are
+independent and optional: local embeddings (llama.cpp `--embedding` or the
+optional add-on), authorized cloud embeddings, and keyword-only search work
+separately. Voice Whisper models are optional.
+
+Cloud use stays off until the owner enables it (`jarvis cloud on` or the
+dashboard). Profiles fill in the API format and HTTPS endpoint. You must still
+supply a key and model. An API key does not prove a free account: every cloud
+provider defaults to cost `unknown`. Set `cost: "free"` only after verifying a
+zero-cost entitlement with no metered overage. No profile upgrades
+automatically. The gateway adapter currently uses bounded non-streaming
+requests so redaction, budgets and JSON validation finish before a reply is
+shown or stored; providers that support SSE are listed in the capability
+flags as `provider_streaming: true`, `streaming: false`.
 
 Set `JARVIS_CLOUD_PROFILE` to one of these names:
 
 | Profile | API format | Endpoint |
 | --- | --- | --- |
 | `groq` | OpenAI-compatible chat completions | `https://api.groq.com/openai/v1/chat/completions` |
+| `gemini` (alias `google`) | OpenAI-compatible chat completions | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` |
+| `openrouter` | OpenAI-compatible chat completions | `https://openrouter.ai/api/v1/chat/completions` |
 | `openai` | OpenAI chat completions | `https://api.openai.com/v1/chat/completions` |
 | `anthropic` | Anthropic messages | `https://api.anthropic.com/v1/messages` |
 | `xai` | OpenAI-compatible chat completions | `https://api.x.ai/v1/chat/completions` |
 | `cerebras` | OpenAI-compatible chat completions | `https://api.cerebras.ai/v1/chat/completions` |
+
+Provider APIs were checked against current official documentation (19 Nov
+2026): Groq and Gemini expose OpenAI-compatible chat, tool calling, JSON mode
+and SSE; OpenRouter and Cerebras support tool calling and structured outputs
+for supported models and SSE; OpenAI supports tools, structured outputs and
+SSE. All return HTTP 429 for rate limits. Free tiers are model- and
+account-specific: Groq has per-model free limits; Gemini limits depend on the
+model/project tier; OpenRouter `:free` variants have RPM/day limits; Cerebras
+free trial credits depend on a verified payment method and expire; OpenAI has
+no general free API tier verified. This is why the gateway never infers `free`
+from a provider name.
 
 `JARVIS_CLOUD_API` and `JARVIS_CLOUD_URL` can override the profile. Any other
 HTTPS OpenAI-compatible or Anthropic-compatible endpoint can be configured
@@ -67,22 +102,52 @@ jarvis providers disable groq
 jarvis providers remove groq
 ```
 
-Supported kinds: `groq`, `openai`, `openrouter`, `google` (alias `gemini`),
-`anthropic`, `xai`, `cerebras`, `custom`, `local`. Optional endpoint argument
-overrides the default; local/custom endpoints must be HTTPS or loopback HTTP.
-The key is stored only in `gateway.db` and is never returned by a route, log or
-CLI output. Listing shows `has_key`. Adding a provider is an explicit owner
-action; it does not enable cloud spending by itself — `jarvis cloud on` is
-still required for cloud jobs.
+Supported kinds: `groq`, `openai`, `openrouter`, `google`, `gemini`, `anthropic`,
+`xai`, `cerebras`, `custom`, `local`. Optional endpoint argument overrides the
+default; local/custom endpoints must be HTTPS or loopback HTTP. The key is
+stored only in `gateway.db` and is never returned by a route, log or CLI output.
+Listing shows `has_key`. Adding a provider is an explicit owner action; it does
+not enable cloud spending by itself — `jarvis cloud on` is still required for
+cloud jobs. `xcore setup` accepts `XCORE_CLOUD_KIND` (default `groq`), plus
+`XCORE_CLOUD_KEY`, `XCORE_CLOUD_MODEL` and, for `custom`, `XCORE_CLOUD_URL`.
 
 Routing modes (`jarvis routing`, `jarvis routing set MODE [role=provider ...]`):
-automatic, cloud_preferred, local_preferred, offline_only, manual,
-cost_optimized, quality_optimized. Roles: understanding, conversation,
-reasoning, tools, coding, embeddings, stt, tts. Sensitive data and offline
-mode never select a paid cloud target. A successful auth test is not proof of
-free usage.
 
-Local llama.cpp-compatible model:
+- `automatic` (default): **cloud-first**. Orders eligible cloud providers by
+  cost (`free`, then `unknown`), then any explicitly enabled local model. It
+  never selects an explicitly `paid` provider.
+- `cost_optimized`: same cloud-first order as `automatic`; excludes paid.
+- `free_only`: only providers explicitly marked `cost: "free"` (plus loopback
+  local), then local model. `unknown` and `paid` are skipped.
+- `cloud_preferred`: all enabled cloud providers in cost order, then local.
+- `local_preferred` / `offline_only`: local first or local only (legacy R1
+  use).
+- `manual`: only the explicit role target; never silently falls back.
+- `quality_optimized`: ranks stronger cloud kinds first, then local.
+
+Roles: `simple`, `conversation`, `reasoning`, `tools`, `coding`, `embeddings`,
+`stt`, `tts`. Role values accept `provider`, `provider:model` or `local:model`.
+On Device B, agents map to roles for per-agent model preferences: planning,
+research and reflection use `reasoning`; knowledge_graph, productivity,
+workflow and monitoring use `tools`; memory uses `conversation`. The peer
+request carries this role and Device A applies its provider chain. Unknown
+cost providers are never used by `free_only`; sensitive data and offline mode
+never select a cloud target. A successful auth test is not proof of free usage.
+
+When no authorized provider is ready (no key, cloud off, `free_only` with no
+verified free provider, quota/budget block, network down, or `offline_only`),
+the assistant runs in deterministic mode: memory recall, exact facts, graph and
+keyword search, reminders, scheduling, calculations, basic commands, explicit
+memory storage, notifications and predefined workflows keep working. Jobs that
+need intelligence are stored in the durable queue with expiry, cancellation,
+deduplication and owner reconfirmation (`JARVIS_CLOUD_POLICY=ask`). They resume
+when a provider becomes available. The system never reports an offline AI task
+as complete. Daily request/token/micro budgets and per-provider limits are
+enforced in `reserve_cloud`; provider health and quota cooldown are recorded
+and checked before requests.
+
+Optional local llama.cpp-compatible model (R1 add-on; not needed for normal
+cloud-first operation, never auto-enabled by `automatic`):
 
 ```sh
 jarvis models add qwen /path/models/qwen2.5-0.5b.gguf \

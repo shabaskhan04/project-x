@@ -142,3 +142,28 @@ See also: [RELEASE_READINESS.md](RELEASE_READINESS.md),
 - `cargo audit`: exit 0, no vulnerabilities, 9 allowed transitive warnings.
 - `cargo deny check`: passed.
 - Dashboard `npx tsc --noEmit`: passed.
+
+## Cloud-first update (2026-12-24)
+
+- Cloud-first provider routing implemented in `providers.rs`: Gemini endpoint
+  kind, `cost` defaults to `unknown`, `automatic`/`cost_optimized` order
+  cloud-first (free, unknown, local) and exclude explicit paid, `free_only`
+  selects only explicit free/loopback. Role-aware provider config and
+  `answer_with_context_role` added; peer `inference.request` accepts validated
+  `role`; all eight agents allow cloud + auto routing with role mapping.
+- Device B agents are cloud-first through Device A by default, with deterministic
+  fallback; local Device B chat endpoints require `CORTEX_LOCAL_AGENT=1` or
+  `CORTEX_AGENT_MODE=local`. Device A cloud agent attempts are default with
+  deterministic fallback; `JARVIS_CORTEX_AGENT_MODE=model|cloud` is strict and
+  `JARVIS_CORTEX_AGENT_CONFIRM=0` opts out. Reply parsers accept
+  `{tool,arguments}` as an action alias.
+- Setup/packaging/dashboard/docs updated: setup provider kinds (Groq default,
+  Gemini, OpenRouter, Cerebras, OpenAI, custom), optional embeddings/voice,
+  Primary without llama binaries/profiles, separate optional local inference
+  add-on, dashboard provider cost class and Gemini kind, `ci/release.sh`
+  validation, env examples.
+- Verified: 230 workspace tests, clippy/fmt, provider/peer/cortex parser tests,
+  two-process `cortex_e2e` with fixture model, `ci/xcore-setup-test.sh`,
+  dashboard typecheck/build, Android builds/archives, `ci/release.sh`, and
+  no-llama-server memory profiles. Not verified: live cloud calls, physical
+  phones, streaming, real R1 re-run on the cloud-first host.

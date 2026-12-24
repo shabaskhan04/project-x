@@ -19,4 +19,4 @@ allow_external_writes = false
 allow_vault = false
 [model]
 routing = "auto"
-allow_cloud = false
+allow_cloud = true

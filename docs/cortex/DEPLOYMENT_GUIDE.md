@@ -304,3 +304,32 @@ Pairing, Tailscale and provider setup are summarized in
 [RELEASE_READINESS.md](RELEASE_READINESS.md). Live real-model verification used
 local R1 (`127.0.0.1:18094` chat, `127.0.0.1:18095` embeddings); cloud providers
 were not called.
+
+## Cloud-first deployment update (2026-12-24)
+
+Standard Android deployment no longer requires local conversational inference:
+
+| Archive | Contents |
+|---|---|
+| `jarvis-0.1.0-<arch>.tar.zst` (Primary) | Gateway/CLI, whisper, espeak-ng, speech data, configs, docs. No `llama-server`, `llama-embedding` or local profile. |
+| `jarvis-cortex-0.1.0-<arch>.tar.zst` (Cortex) | `cortexd`, `cortex-bench`, start/install scripts, env examples, docs. |
+| `jarvis-local-inference-0.1.0-<arch>.tar.zst` (optional add-on) | `llama-server`, `llama-embedding`, `profiles/s1.toml`, `fetch-models`, license, README. No model file. |
+
+On Device A, configure at least one cloud provider (dashboard Providers page or
+`jarvis providers add ... --key`), set `cost` only after verifying entitlement,
+enable cloud (`jarvis cloud on`), and choose routing (`automatic` is
+cloud-first; `free_only` uses only verified free providers). Keep the Device A
+gateway listening for peer inference (`JARVIS_CORTEX_LISTEN`) and enable
+`inference_enabled` / `embedding_enabled` through `POST /v1/cortex/peer`.
+
+On Device B set `CORTEX_INFERENCE_PEER=<device-a-ip>:9845` and
+`CORTEX_INFERENCE_DIR=<identity-dir>`. Agents use Device A cloud-first by
+default and fall back to deterministic pipelines; `CORTEX_AGENT_MODE=deterministic`
+forces offline deterministic agents. Do not put provider keys on Device B.
+Copy only the pairing files (`node.der`, `key.der`, `peer.der`) with mode 600.
+
+Existing host R1 test settings (`CORTEX_MODEL_ENDPOINT`/`CORTEX_EMBED_ENDPOINT`)
+still work with the optional add-on; local embeddings can use the add-on or an
+authorized cloud embedding endpoint, with keyword search as fallback. Setup no
+longer requires embedding or Whisper model files. Details:
+[CLOUD_FIRST_ARCHITECTURE.md](CLOUD_FIRST_ARCHITECTURE.md).

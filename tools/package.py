@@ -45,6 +45,8 @@ def copy_docs(root, only=None):
 def package_primary(root, abi, target):
     arch = target.split("-")[0]
     shutil.copytree("release", root, dirs_exist_ok=True)
+    # Local conversational model profiles belong only to the optional add-on.
+    shutil.rmtree(root / "profiles", ignore_errors=True)
     copy_docs(root)
     for path in sorted(Path("scripts").glob("*")):
         if path.is_file():
@@ -60,25 +62,63 @@ def package_primary(root, abi, target):
                                     .replace("./jarvisd services.toml", "current/jarvisd services.toml"))
     (root / "ABI").write_text(abi + "\n")
     (root / "sbom.json").write_text(json.dumps(dict(cargo=packages, native={
-        "llama.cpp": "b5046", "whisper.cpp": "v1.7.5", "espeak-ng": "1.52.0"}), sort_keys=True))
+        "whisper.cpp": "v1.7.5", "espeak-ng": "1.52.0",
+        "local_inference": "separate optional add-on"}, scope="primary"), sort_keys=True))
     native = Path("target/native") / abi
     rust = Path("target") / target / "release"
     for name, src in {
         "jarvis-cli": rust / "jarvis", "jarvisd": rust / "jarvisd",
-        "llama-server": native / "llama.cpp/bin/llama-server",
-        "llama-embedding": native / "llama.cpp/bin/llama-embedding",
         "whisper": native / "whisper.cpp/bin/whisper-cli",
         "espeak-ng": native / "espeak-ng/src/espeak-ng",
     }.items():
         subprocess.run([strip, "-o", root / name, src], check=True)
         (root / name).chmod(0o755)
-    for engine in ("llama.cpp", "whisper.cpp", "espeak-ng"):
+    for engine in ("whisper.cpp", "espeak-ng"):
         for path in (Path("target/j16") / engine).glob("COPYING*" if engine == "espeak-ng" else "LICENSE"):
             shutil.copy(path, root / f"{engine}-{path.name}")
     shutil.copytree("target/speech/espeak-ng-data", root / "espeak-ng-data",
                     ignore=lambda _, names: [n for n in names if n.endswith("_dict") and n != "en_dict"])
     seal(root)
     archive(root, f"jarvis-{version}-{arch}.tar.zst")
+
+
+def package_local_inference(root, abi, target):
+    """Optional local R1/llama.cpp add-on. Standard installs never need it."""
+    arch = target.split("-")[0]
+    (root / "ABI").write_text(abi + "\n")
+    (root / "sbom.json").write_text(json.dumps(dict(
+        addon="local-inference",
+        native={"llama.cpp": "b5046", "profile": "profiles/s1.toml", "abi": abi},
+        note="optional; not installed or started by default"), sort_keys=True))
+    native = Path("target/native") / abi
+    for name, src in {
+        "llama-server": native / "llama.cpp/bin/llama-server",
+        "llama-embedding": native / "llama.cpp/bin/llama-embedding",
+    }.items():
+        subprocess.run([strip, "-o", root / name, src], check=True)
+        (root / name).chmod(0o755)
+    for path in Path("target/j16/llama.cpp").glob("LICENSE*"):
+        shutil.copy(path, root / f"llama.cpp-{path.name}")
+    (root / "profiles").mkdir(parents=True, exist_ok=True)
+    shutil.copy("release/profiles/s1.toml", root / "profiles/s1.toml")
+    shutil.copy("release/fetch-models", root / "fetch-models")
+    (root / "fetch-models").chmod(0o755)
+    (root / "README-local-inference.md").write_text(
+        "# Optional local inference add-on\n\n"
+        "The standard Primary and Cortex packages do not need this add-on. "
+        "Install it only when you want on-device llama.cpp inference or a local "
+        "embedding server.\n\n"
+        "1. Unpack this archive to `/data/adb/jarvis/current-addon` (or beside "
+        "the installed release) and verify `sha256sum -c SHA256SUMS`.\n"
+        "2. Copy or download a GGUF model into `models/` with `fetch-models` "
+        "(SHA-256 required), for example `models/chat.gguf` for `profiles/s1.toml`.\n"
+        "3. Register it explicitly with `jarvis models add ...` (see docs/providers.md) "
+        "or start `llama-server --host 127.0.0.1 --port 8090 -m models/chat.gguf`.\n"
+        "4. Set routing to `local_preferred` or `offline_only` to use it. "
+        "`automatic` is cloud-first and does not start a local model.\n\n"
+        "No model file is included in this archive.\n")
+    seal(root)
+    archive(root, f"jarvis-local-inference-{version}-{arch}.tar.zst")
 
 
 def package_cortex(root, abi, target):
@@ -120,3 +160,5 @@ for pair in (("arm64-v8a", "aarch64-linux-android"), ("armeabi-v7a", "armv7-linu
         package_primary(Path(directory), *pair)
     with tempfile.TemporaryDirectory(dir="target") as directory:
         package_cortex(Path(directory), *pair)
+    with tempfile.TemporaryDirectory(dir="target") as directory:
+        package_local_inference(Path(directory), *pair)

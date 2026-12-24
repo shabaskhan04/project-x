@@ -192,3 +192,20 @@ Before first start, copy the three mode-600 pairing files (`node.der`,
 archive; copy a model separately only if local inference on the phone is wanted.
 These archives were cross-compiled and validated on the host; they were **not**
 installed on a physical Galaxy A10 in this pass.
+
+## 8. Cloud-first mode (2026-12-24)
+
+Standard Device A and Device B operation does **not** require R1, a GGUF file
+or `llama-server`. The Primary archive is lightweight (no llama binaries or
+local profile); the optional local inference add-on is a separate archive for
+owners who explicitly want on-device R1 or local embedding. Setup asks for no
+conversational model and treats embeddings/voice as optional.
+
+Device A: add a cloud provider key through `jarvis providers` or dashboard
+Providers, enable cloud, and keep `JARVIS_CORTEX_LISTEN` + `POST /v1/cortex/peer`
+(`inference_enabled`/`embedding_enabled`) as in section 3. Device B: set only
+`CORTEX_INFERENCE_PEER` and `CORTEX_INFERENCE_DIR`; never copy provider keys.
+Agents are cloud-first through Device A by default and fall back to
+deterministic tools if no provider is ready. Set `CORTEX_AGENT_MODE=deterministic`
+for fully offline agents. Full details:
+[CLOUD_FIRST_ARCHITECTURE.md](CLOUD_FIRST_ARCHITECTURE.md).

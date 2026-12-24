@@ -197,6 +197,17 @@ fn inference(
         .filter(|s| !s.trim().is_empty() && s.len() <= 3500 && !s.contains('\0'))
         .ok_or_else(|| fail("invalid_request", "prompt required (max 3500 bytes)"))?;
     let expect_json = p["expect"].as_str() == Some("json");
+    let role = match p["role"].as_str() {
+        Some(r)
+            if matches!(
+                r,
+                "simple" | "conversation" | "reasoning" | "tools" | "coding"
+            ) =>
+        {
+            r
+        }
+        _ => "conversation",
+    };
     let max_tokens = p["max_tokens"].as_u64().unwrap_or(512).clamp(1, 2048) as i64;
 
     let state = sql(Connection::open(state_path)).map_err(|_| "state unavailable".to_string())?;
@@ -233,7 +244,7 @@ fn inference(
     let mut provider = "local";
     if cloud_allowed(&state) {
         if let cloud::DirectAnswer::Answered(answer) =
-            cloud::answer_with_context(&store, prompt, None)
+            cloud::answer_with_context_role(&store, prompt, None, role)
         {
             if !answer.trim().is_empty()
                 && answer.len() <= 16384

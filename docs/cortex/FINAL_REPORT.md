@@ -191,3 +191,26 @@ Still external or hardware-blocked: physical Galaxy A10 install/boot/SELinux,
 on-phone pairing and benchmarks, 24-hour soak and battery/thermal, Telegram
 and live web search, authorized cloud provider calls, and a CI run of the
 Android workflow.
+
+## Cloud-first architecture change (2026-12-24)
+
+Project X now uses cloud-first intelligence with an offline-capable
+deterministic core. Cloud requests route only through Device A's authorized
+provider gateway; Device B never requires provider credentials. Automatic
+routing is cloud-first (free → unknown → optional local) and never silently
+picks paid; `free_only` requires explicitly verified free providers. Setup and
+packaging no longer require R1, GGUF files or `llama-server`. The optional
+`jarvis-local-inference-<version>-<arch>.tar.zst` add-on preserves llama.cpp
+and the existing local-model APIs, CLI and R1 compatibility behind explicit
+configuration. Embeddings and voice remain independent and optional.
+
+Implemented and verified on host: provider routing and role-aware cloud calls,
+peer role validation, cloud-first agents and deterministic fallback, tool-JSON
+alias parsing, provider setup kinds, lightweight Primary/Cortex archives plus
+add-on, dashboard provider controls, release validation, 230 tests, E2E, setup
+test, dashboard build, Android cross-build and no-`llama-server` memory
+profiles (about 11–16 MiB Cortex RSS on host). Not verified: live cloud
+provider calls (no credentials), physical Galaxy A10 operation, streaming
+consumption, and a real R1 re-run on the cloud-first host. Details:
+[CLOUD_FIRST_ARCHITECTURE.md](CLOUD_FIRST_ARCHITECTURE.md) and
+[TEST_RESULTS.md](TEST_RESULTS.md).

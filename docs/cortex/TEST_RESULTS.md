@@ -117,3 +117,43 @@ Four ignored tests exist; all are environment-gated:
   failure in direct-mode test setup.
 - Mobile layout was not screenshot-inspected; responsive classes exist and no
   missing dashboard capability was identified from source review.
+
+## Cloud-first architecture pass (2026-12-24)
+
+All results below are host checks unless stated. No cloud provider credentials
+or physical phones were available; live cloud calls were **not** run.
+
+| Check | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --all -- --check` | Pass |
+| Lint | `cargo clippy --workspace --all-targets -- -D warnings` | Pass after fixing one `peer.rs` match pattern (`manual_unwrap_or`) |
+| Workspace tests | `cargo test --workspace` | **230 passed, 0 failed**, 4 ignored (live/external tests) |
+| Provider routing unit tests | `cargo test -p jarvis-gateway --lib providers::tests` | Pass (5/5): Gemini alias/endpoint, default cost unknown, automatic cloud-first excludes paid, free_only excludes unknown/paid, unknown ordered before paid |
+| Peer authorization | `cargo test -p jarvis-gateway --lib peer::` | Pass (2/2): owner-gated + accounted, vault refusal/embedding gated; role value validated (invalid → conversation) |
+| Cortex parser/host | `cargo test -p jarvis-cortex host::tests` | Pass (2/2): action/final/clarify plus `{tool,arguments}` alias, scoped tools/agent run |
+| Two-process E2E | `cargo test -p jarvis-gateway --test cortex_e2e` | Pass (2/2): gateway + separate `cortexd` child over mTLS with loopback fixture model; cloud-first agent attempt and deterministic fallback exercised, not live cloud |
+| Cloud-first setup | `bash ci/xcore-setup-test.sh` | Pass; Groq and Gemini provider setup scenarios, optional embeddings/voice, offline completion with no model files |
+| Dashboard typecheck | `cd dashboard && npx tsc --noEmit` | Pass |
+| Dashboard build | `cd dashboard && npm run build` | Pass |
+| Android cross-build | NDK r26d + `tools/build-engines.sh target/j16`; `cargo build --release --locked --target {aarch64-linux-android,armv7-linux-androideabi} ...` | Pass for `jarvis`, `jarvisd`, `cortexd`, `cortex-bench` (pinned llama.cpp b5046, whisper.cpp v1.7.5, espeak-ng 1.52.0 downloaded and SHA-256 verified) |
+| Packaging + validation | `python3 tools/package.py`, `bash ci/release.sh` | Pass for Primary, Cortex and optional local-inference add-on in both ABIs; `ci/release.sh` verified checksums/manifests, ELF machines, no `.gguf`, Primary has no llama/profiles, add-on has llama binaries/profile/fetch-models/README |
+| Workspace check script | `bash scripts/check.sh` | The first run failed only at clippy (`manual_unwrap_or`); after the fix, format/clippy/workspace tests/probe/setup-all/model-download/NDK checks/cargo-deny/audit-warning/canary pass. The script was not re-run end to end after the one-line fix; its component steps were run and passed as listed above. |
+
+### Memory without llama-server (release `cortex-bench`, 10k records)
+
+`env -u CORTEX_MODEL_ENDPOINT -u CORTEX_MODEL_NAME -u CORTEX_INFERENCE_PEER
+-u CORTEX_AGENT_MODE ./target/release/cortex-bench --records 10000 --profile P`
+
+| Profile | Idle RSS (KiB) | Peak RSS (KiB) | Detail |
+|---|---:|---:|---|
+| idle | 12,348 | 12,348 | empty runtime |
+| sync | 11,376 | 16,152 | 500 applied, 9.66 s |
+| embeddings | 11,728 | 12,196 | 50 fake-embedder retrievals, 0 vectors |
+| agent | 10,872 | 11,280 | deterministic agent `done`, 0.022 s |
+| model | 12,064 | 12,472 | no model configured; deterministic fallback `deterministic_after_model_failure`, 0.012 s |
+| combined | 12,204 | 14,860 | sync 200 applied + retrieval/context + agent, 3.60 s |
+
+No `llama-server` process was started or present in these runs. Host x86_64
+numbers only; Android phone memory was not measured. The previous pass's real
+R1 host results remain historical; the cloud-first host was not re-tested with
+the real R1 model because no model servers were running after the runner reset.

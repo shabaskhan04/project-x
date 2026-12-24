@@ -13,7 +13,7 @@
 
 # Project-X
 
-**X is a personal assistant that remembers facts, schedules reminders and runs tasks on your own device.** Local rules, memory and reminders work offline. The full Project-X setup requires cloud, embeddings, the dashboard, Telegram, voice, MCP tools, Google accounts, Supabase backup and sync, encrypted relay, LAN access, the morning brief, laptop tools and a second A10. A local chat model and the Linux coding worker are optional.
+**X is a cloud-first personal assistant that remembers facts, schedules reminders and runs tasks on your own device.** An authorized cloud provider answers open questions, planning and agents; without one, a deterministic offline core keeps rules, memory, reminders, search and the deferred queue working. Device A (X Core) owns identity, credentials and routing; Device B (X Cortex) owns the eight agents and graph and never holds provider keys. No local chat model is required. Embeddings, voice, the optional R1 local add-on and the Linux coding worker are optional. The full setup still asks for cloud, dashboard, Telegram, MCP tools, Google accounts, backup and relay, LAN access, the morning brief, laptop tools and the second A10.
 
 <img src="docs/assets/logo.svg" align="right" width="84" alt="Project-X emblem">
 
@@ -28,7 +28,7 @@ Try a calculation with the network disconnected. Then schedule a reminder, resta
 
 Download the [Linux x86-64 installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-linux.sh) or [Android ARM installer](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/setup-android.sh) and [SHA256SUMS](https://github.com/shabaskhan04/project-x/releases/download/v0.1.0/SHA256SUMS). Follow the [verification, setup and troubleshooting guide](docs/STANDALONE.md) in Bash. Android support is experimental and requires Termux on Android 9 or later.
 
-The installer downloads R1 on first use or verifies an existing copy, starts the local gateway and checks inference. It can run offline without accounts. For the full setup, add the required services in [Required and optional setup](#required-and-optional-setup). Open a new terminal and run `xcore-r1 status`, then `xcore-r1` to chat. Use `xcore-r1 stop` to shut down.
+Those standalone installers are for the optional R1 local path: the installer downloads R1 on first use or verifies an existing copy, starts the local gateway and checks inference. It can run offline without accounts. For the cloud-first standard install, use `xcore setup` with the lightweight Primary and Cortex archives; R1 is a separate optional add-on. For the full setup, add the required services in [Required and optional setup](#required-and-optional-setup). Open a new terminal and run `xcore-r1 status`, then `xcore-r1` to chat. Use `xcore-r1 stop` to shut down.
 
 ## Build from source
 
@@ -58,11 +58,11 @@ These items are required in the full Project-X setup. `xcore setup` asks for eac
 
 | Item | Status | Notes |
 | --- | --- | --- |
-| Cloud provider | **Required** | Set up a provider such as Groq. Local rules, memory, reminders and the offline queue still work without network. |
-| Embeddings | **Required** | Configure the local or cloud embedding backend and create the index. Local text search remains the fallback. |
+| Cloud provider | Recommended (cloud-first) | Groq, Gemini, OpenRouter, Cerebras, OpenAI or a compatible endpoint. Free-only mode uses only providers explicitly marked free. Deterministic rules, memory, reminders and the deferred queue work without a provider. |
+| Embeddings | Optional | Configure a local or authorized cloud embedding backend independently. Keyword-only search remains the fallback. No embedding model file is mandatory. |
 | Dashboard | **Required** | Supabase project, two SQL migrations, owner user, Vercel deployment, HTTPS tunnel and gateway token. |
 | Telegram bot | **Required** | Owner-only bot token and pairing. |
-| Voice | **Required** | `whisper-cli`, `ffmpeg` with `libopus`, `espeak-ng`, a microphone/playback tool and `WHISPER_MODEL`. |
+| Voice | Optional | `whisper-cli`, `ffmpeg` with `libopus`, `espeak-ng`, a microphone/playback tool and `WHISPER_MODEL`. Voice stays independent of cloud inference. |
 | MCP tools and morning brief | **Required** | Owner-controlled `mcp.json`, approved tools and an enabled morning brief. |
 | Google accounts and OAuth | **Required** | Shared Google account for Calendar, Gmail, Drive and other app actions. |
 | Supabase backup and sync | **Required** | Encrypted snapshots and journal restore. |
@@ -71,7 +71,7 @@ These items are required in the full Project-X setup. `xcore setup` asks for eac
 | Morning brief | **Required** | Required in the full setup. `xcore setup` resumes it after the gateway starts. The current code default is paused until resumed. |
 | Laptop tools | **Required** | Ingestion, training pipeline and the local `web/` encrypted search viewer. |
 | Second A10 compute node | **Required** | Required target. The current build has only host-tested pairing and is not wired into chat yet. |
-| Local chat model (R1/Qwen) | Optional | Not needed. A phone gateway without R1 uses cloud or the offline queue for general questions. |
+| Local chat model (R1/Qwen) | Optional add-on | Not needed or started by default. Separate local-inference archive; explicit configuration only. |
 | Linux coding worker | Optional | Can be set up later. |
 
 ## How a request flows

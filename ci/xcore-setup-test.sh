@@ -45,6 +45,9 @@ case "\$all" in
   *api.groq.com*)
     [ -n "\$out" ] && printf '{"data":[{"id":"llama-3.3-70b-versatile"}]}' > "\$out"
     printf '200'; exit 0 ;;
+  *generativelanguage.googleapis.com*)
+    [ -n "\$out" ] && printf '{"data":[{"id":"gemini-test"}]}' > "\$out"
+    printf '200'; exit 0 ;;
   *api.telegram.org*)
     if marker telegram_fail; then
       [ -n "\$out" ] && printf '{"ok":false}' > "\$out"; printf '401'
@@ -156,6 +159,12 @@ setup_scenario() {
       XCORE_SETUP_JARVIS_INPUT="/dev/null" XCORE_SETUP_JARVIS_MIC="tinycap"
       XCORE_SETUP_GOOGLE_CLIENT_ID="abc.apps.googleusercontent.com"
       XCORE_SETUP_LAN="192.168.1.50")
+    if [ -n "${TEST_CLOUD_KIND:-}" ]; then
+      extra+=(XCORE_CLOUD_KIND="$TEST_CLOUD_KIND" XCORE_CLOUD_KEY="gsk_test_key")
+    fi
+    if [ -n "${TEST_CLOUD_MODEL:-}" ]; then
+      extra+=(XCORE_CLOUD_MODEL="$TEST_CLOUD_MODEL")
+    fi
   fi
   if [ "$mode" = invalidmcp ]; then
     extra+=(XCORE_SETUP_MCP_CONFIG="$work/mcp-invalid.json")
@@ -214,10 +223,16 @@ grep -E 'Google accounts|MCP tools|Second A10|Required service|Not set up yet|La
 test "$SCENARIO_RC" = 0
 grep -q 'Self-test passed: X answered 168.' "$SCENARIO_DATA/out.log"
 status_line=$(grep 'Not set up yet:' "$SCENARIO_DATA/out.log")
-for item in "cloud" "telegram" "dashboard" "supabase backup and sync" "encrypted relay" "voice" "mcp tools" "google oauth" "lan http" "embeddings" "second A10 compute node"; do
+for item in "cloud" "telegram" "dashboard" "supabase backup and sync" "encrypted relay" "mcp tools" "google oauth" "lan http" "second A10 compute node"; do
   case "$status_line" in
     *"$item"*) ;;
     *) echo "missing expected item: $item"; exit 1 ;;
+  esac
+done
+# Voice and embedding model files must not be mandatory in normal setup.
+for item in "voice" "embeddings"; do
+  case "$status_line" in
+    *"$item"*) echo "optional model item should not be required: $item"; exit 1 ;;
   esac
 done
 case "$status_line" in
@@ -226,11 +241,18 @@ esac
 ! grep -q 'Google accounts: connected.' "$SCENARIO_DATA/out.log"
 ! grep -q 'MCP tools: on' "$SCENARIO_DATA/out.log"
 
+# 4b. Gemini profile: provider kind selects the Google OpenAI-compatible endpoint.
+TEST_CLOUD_KIND=gemini TEST_CLOUD_MODEL=gemini-test setup_scenario gemini 18287 online google_active mcp_ok node_paired
+test "$SCENARIO_RC" = 0
+grep -q 'Cloud: on with Gemini' "$SCENARIO_DATA/out.log"
+grep -q 'JARVIS_CLOUD_PROFILE=google' "$SCENARIO_DATA/env.sh"
+grep -q 'JARVIS_CLOUD_MODEL=gemini-test' "$SCENARIO_DATA/env.sh"
+
 # 5. Live checks fail: Telegram, Supabase, backup, LAN and voice are reported missing.
 setup_scenario live 18286 online google_active mcp_ok node_paired telegram_fail supabase_fail backup_fail lan_fail voice_fail
 test "$SCENARIO_RC" = 0
 status_line=$(grep 'Not set up yet:' "$SCENARIO_DATA/out.log")
-for item in "telegram" "dashboard" "supabase backup and sync" "encrypted relay" "voice" "lan http"; do
+for item in "telegram" "dashboard" "supabase backup and sync" "encrypted relay" "lan http"; do
   case "$status_line" in
     *"$item"*) ;;
     *) echo "missing expected live-fail item: $item"; exit 1 ;;
