@@ -1,3 +1,28 @@
+## V1 release engineering pass · 2026-12-24
+
+Restored the local build environment and completed release engineering only:
+no new features and no external push or publish. Built the six Android archives
+(Primary, Cortex and optional local inference for ARM64 and ARMv7) from
+`4158761`, verified them with `ci/release.sh`, and proved `tools/unified-install.sh`
+against the final archives with the new `ci/unified-install-test.sh`. Host
+checks passed: `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo test --workspace --no-fail-fast` (235
+passed, 0 failed, 4 ignored), `cargo deny check`, `cargo audit`, and
+`scripts/check.sh` (`ALL CHECKS PASSED`). Dashboard `npm ci` and `npm run build`
+passed. Playwright `direct.spec.ts` passed on desktop and Pixel 5 mobile
+viewports with extracted Chromium libraries and a temporary fontconfig;
+`dashboard.spec.ts` was not run (needs local Supabase/Docker fixture).
+
+Changes: BYOK tests added in `providers.rs`, `cloud/runtime.rs` and
+`cortex/host.rs`; fixed `set_routing`/`load_routing` rejecting documented
+`provider:model` and `local:model` role overrides; fixed the mobile dashboard
+layout (stacked column on narrow screens); added `docs/cortex/PAIRING.md` and
+`ci/unified-install-test.sh`; rewrote `docs/cortex/FINAL_RELEASE_REPORT.md`.
+Built `dist/project-x-v1-release.tar.gz` with the six archives, installer,
+wizard, docs, provider examples, `SHA256SUMS`, report and a source Git bundle.
+Not verified: live providers, physical Galaxy A10 devices, `dashboard.spec.ts`,
+and remote CI. See `docs/cortex/FINAL_RELEASE_REPORT.md`.
+
 ## Project X Cortex production readiness pass · 2026-12-22
 
 Completed Phases 0–10 locally on the feature branch (checkpoint commits;

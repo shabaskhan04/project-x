@@ -646,7 +646,7 @@ function Room({
 
   return (
     <div className="min-h-svh p-2 sm:p-3 lg:p-5">
-      <div className="mx-auto flex w-full max-w-[1680px] gap-4">
+      <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-4 lg:flex-row">
         <aside className="sticky top-5 hidden h-[calc(100svh-2.5rem)] w-16 shrink-0 flex-col items-center justify-between rounded-[2rem] border border-border/70 bg-card/70 py-5 lg:flex">
           <div className="flex flex-col items-center gap-6">
             <BrandMark />

@@ -323,6 +323,16 @@ impl HostModel {
     }
 }
 
+/// Per-agent model preference: map a built-in agent id to the provider
+/// routing role that Device A uses for its model step.
+pub(crate) fn agent_role(agent_id: &str) -> &'static str {
+    match agent_id {
+        "planning" | "research" | "reflection" => "reasoning",
+        "knowledge_graph" | "productivity" | "workflow" | "monitoring" => "tools",
+        _ => "conversation",
+    }
+}
+
 impl AgentModel for HostModel {
     fn complete(&self, request: &ModelRequest) -> Result<ModelReply, String> {
         let mut prompt = String::new();
@@ -370,11 +380,7 @@ impl AgentModel for HostModel {
             prompt.truncate(3500);
         }
         // Per-agent model preference: provider routing roles on Device A.
-        let role = match request.agent_id.as_str() {
-            "planning" | "research" | "reflection" => "reasoning",
-            "knowledge_graph" | "productivity" | "workflow" | "monitoring" => "tools",
-            _ => "conversation",
-        };
+        let role = agent_role(&request.agent_id);
         let answer = self.complete_prompt(
             &prompt,
             request.permissions.model.allow_cloud,
@@ -1446,6 +1452,19 @@ pub fn proactive_categories() -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_specific_model_overrides_map_to_provider_roles() {
+        for agent in ["planning", "research", "reflection"] {
+            assert_eq!(agent_role(agent), "reasoning");
+        }
+        for agent in ["knowledge_graph", "productivity", "workflow", "monitoring"] {
+            assert_eq!(agent_role(agent), "tools");
+        }
+        for agent in ["memory", "unknown-agent"] {
+            assert_eq!(agent_role(agent), "conversation");
+        }
+    }
 
     #[test]
     fn reply_parser_accepts_actions_finals_and_clarifications() {
