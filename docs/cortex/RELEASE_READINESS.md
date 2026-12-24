@@ -17,9 +17,13 @@ unverified device or external-provider items.
 
 - Base release-candidate commit before this pass: `9abcec4`
   (`Merge remote main into production readiness pass`).
-- This pass adds a local checkpoint commit on the branch (parent `9abcec4`).
-  The report itself is committed in a small follow-up commit so it can name
-  the checkpoint hash. See `git log --oneline -3`; no push was done.
+- Exact code/final-pass checkpoint commit: `388b5feeddece9a791e0f0681c89047930e85b40`
+  (`Finish Android release candidates, real R1 verification and final checks`),
+  parent `9abcec4`. All code changes, the new `r1_live` test, updated reports
+  and docs are in this commit.
+- `BENCHMARK_RESULTS.md` (completed 100k run) and this commit-hash entry are
+  committed in a docs-only follow-up commit on top of `388b5fe`; the tested
+  code is unchanged by it. No push was done.
 
 ## Feature status
 
