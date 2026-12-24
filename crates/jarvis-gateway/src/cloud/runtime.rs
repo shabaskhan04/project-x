@@ -1059,6 +1059,44 @@ mod live_tests {
     }
 
     #[test]
+    fn automatic_never_falls_back_to_an_explicit_paid_provider() {
+        let (path, conn) = temp_db("auto-paid");
+        let (url_free, rx_free, handle_free) = server(vec![400]);
+        let (url_paid, rx_paid, handle_paid) = server(vec![200]);
+        add_provider(
+            &conn,
+            "free-one",
+            &url_free,
+            "free-model",
+            "key-free",
+            "free",
+            true,
+        );
+        add_provider(
+            &conn,
+            "paid-one",
+            &url_paid,
+            "paid-model",
+            "key-paid",
+            "paid",
+            true,
+        );
+        providers::set_routing(&conn, &json!({"mode":"automatic"})).unwrap();
+        let db = Store::open(":memory:").unwrap();
+        db.set_cloud(true).unwrap();
+        db.queue_question("work", 1).unwrap();
+        let mut w = worker(&path);
+        w.tick(&db, &Time::new(), &online()).unwrap();
+        assert!(rx_free.try_recv().is_ok());
+        // The free provider was tried and failed. The explicitly paid provider
+        // is unauthorized for automatic mode and must not be called.
+        assert!(rx_paid.try_recv().is_err());
+        handle_free.join().unwrap();
+        drop(handle_paid);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn manual_mode_never_uses_another_provider() {
         let (path, conn) = temp_db("manual");
         let (url_a, rx_a, handle_a) = server(vec![400]);

@@ -144,6 +144,18 @@ fn safe_text(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
 }
 
+/// A role assignment is a provider name, an installed model name, or
+/// `provider:model` / `local:model`.
+fn safe_role_value(v: &str) -> bool {
+    if safe_name(v) {
+        return true;
+    }
+    match v.split_once(':') {
+        Some((provider, model)) => safe_name(provider) && safe_text(model, 256),
+        None => false,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ProviderRow {
     pub name: String,
@@ -363,7 +375,7 @@ pub fn load_routing(conn: &Connection) -> Result<(String, BTreeMap<String, Strin
     if parsed.len() > 16
         || parsed
             .iter()
-            .any(|(k, v)| !ROLES.contains(&k.as_str()) || !safe_name(v))
+            .any(|(k, v)| !ROLES.contains(&k.as_str()) || !safe_role_value(v))
     {
         return Err(BAD);
     }
@@ -382,7 +394,7 @@ pub fn set_routing(conn: &Connection, v: &Value) -> Result<Value> {
     if roles.len() > 16
         || roles
             .iter()
-            .any(|(k, val)| !ROLES.contains(&k.as_str()) || !safe_name(val))
+            .any(|(k, val)| !ROLES.contains(&k.as_str()) || !safe_role_value(val))
     {
         return Err(BAD);
     }
@@ -1756,6 +1768,136 @@ mod tests {
         .is_err());
         assert!(remove_provider(&state, "groq").unwrap());
         assert!(provider_key(&state, "groq").unwrap().is_none());
+    }
+
+    #[test]
+    fn byok_policy_free_paid_unknown_models_and_persistence() {
+        let path = std::env::temp_dir().join(format!(
+            "jarvis-byok-policy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        {
+            let state = Connection::open(&path).unwrap();
+            state.execute_batch(include_str!("state.sql")).unwrap();
+            // Free-only mode is optional: the default is cloud-first automatic.
+            assert_eq!(load_routing(&state).unwrap().0, "automatic");
+            // Every cloud kind defaults to unknown cost. The owner must
+            // classify it after checking the account.
+            let unknown = upsert_provider(
+                &state,
+                &json!({"name":"unknown","kind":"groq","model":"unknown-model","api_key":"key-u","enabled":true}),
+                1,
+            )
+            .unwrap();
+            assert_eq!(unknown["cost"], "unknown");
+            // Owners can select free providers.
+            let free = upsert_provider(
+                &state,
+                &json!({"name":"free","kind":"groq","model":"free-model","cost":"free","api_key":"key-f","enabled":true}),
+                1,
+            )
+            .unwrap();
+            assert_eq!(free["cost"], "free");
+            // Owners can select explicitly authorized paid providers, but
+            // automatic still never routes to them.
+            upsert_provider(
+                &state,
+                &json!({"name":"paid","kind":"openai","model":"paid-model","cost":"paid","api_key":"key-p","enabled":true}),
+                1,
+            )
+            .unwrap();
+            let (mode, roles) = load_routing(&state).unwrap();
+            let providers = provider_rows(&state).unwrap();
+            let chain = choose_chain(&mode, "conversation", &roles, &providers, &[], true, false);
+            assert_eq!(
+                chain
+                    .iter()
+                    .map(|t| t.provider.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["free", "unknown"]
+            );
+            // free_only is an explicit choice; it skips unknown and paid.
+            let frozen = choose_chain(
+                "free_only",
+                "conversation",
+                &roles,
+                &providers,
+                &[],
+                true,
+                false,
+            );
+            assert_eq!(
+                frozen
+                    .iter()
+                    .map(|t| t.provider.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["free"]
+            );
+            // Unknown cost requires owner authorization: a disabled unknown
+            // provider is never chosen, not even in automatic mode.
+            upsert_provider(
+                &state,
+                &json!({"name":"unknown","kind":"groq","model":"unknown-model","enabled":false}),
+                2,
+            )
+            .unwrap();
+            assert!(provider_rows(&state)
+                .unwrap()
+                .iter()
+                .all(|p| p.name != "unknown"));
+            // Model selection persists.
+            upsert_provider(
+                &state,
+                &json!({"name":"free","kind":"groq","model":"free-model-v2","cost":"free","enabled":true}),
+                2,
+            )
+            .unwrap();
+        }
+        {
+            let state = Connection::open(&path).unwrap();
+            assert_eq!(
+                find_provider(&state, "free").unwrap().unwrap().model,
+                "free-model-v2"
+            );
+            assert_eq!(
+                find_provider(&state, "unknown").unwrap().unwrap().cost,
+                "unknown"
+            );
+            // A stored role override names an exact provider and model. The
+            // unknown provider is re-enabled only by an explicit owner edit.
+            upsert_provider(
+                &state,
+                &json!({"name":"unknown","kind":"groq","model":"unknown-model","enabled":true}),
+                3,
+            )
+            .unwrap();
+            set_routing(
+                &state,
+                &json!({"mode":"manual","roles":{"conversation":"paid:paid-model","reasoning":"free:free-reasoner","coding":"unknown"}}),
+            )
+            .unwrap();
+        }
+        {
+            let state = Connection::open(&path).unwrap();
+            let (mode, roles) = load_routing(&state).unwrap();
+            assert_eq!(mode, "manual");
+            assert_eq!(roles.get("reasoning").unwrap(), "free:free-reasoner");
+            let sel = cloud_providers(&state, "conversation").unwrap();
+            assert_eq!(sel.len(), 1);
+            assert_eq!(sel[0].0.name, "paid");
+            assert_eq!(sel[0].0.model, "paid-model");
+            let sel = cloud_providers(&state, "reasoning").unwrap();
+            assert_eq!(sel[0].0.name, "free");
+            assert_eq!(sel[0].0.model, "free-reasoner");
+            let sel = cloud_providers(&state, "coding").unwrap();
+            assert_eq!(sel[0].0.name, "unknown");
+            assert_eq!(sel[0].0.model, "unknown-model");
+        }
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
