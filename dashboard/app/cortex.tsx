@@ -89,7 +89,7 @@ export default function Cortex({ token, page }: { token: string; page: string })
   if (page === "Knowledge graph") return <GraphExplorer token={token} />;
   if (page === "Agents") return <Agents token={token} />;
   if (page === "Workflows") return <Workflows token={token} />;
-  if (page === "Proactive") return <Proactive token={token} />;
+  if (page === "Proactive" || page === "Notifications") return <Proactive token={token} />;
   return <CortexOverview token={token} />;
 }
 

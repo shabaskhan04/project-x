@@ -9,7 +9,7 @@
 #   xcore dashboard         start or stop the local dashboard
 #
 # Setup asks for the cloud provider key (Groq by default; Gemini, OpenRouter,
-# Cerebras, OpenAI or a custom endpoint with XCORE_CLOUD_KIND), Telegram bot
+# Cerebras, OpenAI, Anthropic, xAI or a custom endpoint with XCORE_CLOUD_KIND), Telegram bot
 # token and Supabase dashboard settings. No local model file is required.
 # Press Enter to stay offline and add services later with xcore setup.
 # Settings and the API key live outside the repository, in a private file.
@@ -392,8 +392,8 @@ ask_key() {
   local key="" model="" tmp="" code="" label="Groq" profile="groq"
   local kind="${XCORE_CLOUD_KIND:-${CLOUD_KIND:-${JARVIS_CLOUD_PROFILE:-groq}}}"
   case "$kind" in google|"gemini") kind="gemini";; esac
-  case "$kind" in groq|"gemini"|openrouter|cerebras|openai|custom) ;; *)
-    say "Unknown cloud provider kind: $kind. Supported: groq, gemini, openrouter, cerebras, openai, custom."
+  case "$kind" in groq|"gemini"|openrouter|cerebras|openai|anthropic|xai|custom) ;; *)
+    say "Unknown cloud provider kind: $kind. Supported: groq, gemini, openrouter, cerebras, openai, anthropic, xai, custom."
     kind="groq"
     ;;
   esac
@@ -405,6 +405,8 @@ ask_key() {
     openrouter) label="OpenRouter"; profile="openrouter"; models_url="https://openrouter.ai/api/v1/models" ;;
     cerebras) label="Cerebras"; profile="cerebras"; models_url="https://api.cerebras.ai/v1/models"; default_model="gpt-oss-120b" ;;
     openai) label="OpenAI"; profile="openai"; models_url="https://api.openai.com/v1/models" ;;
+    anthropic) label="Anthropic"; profile="anthropic"; models_url="https://api.anthropic.com/v1/models" ;;
+    xai) label="xAI"; profile="xai"; models_url="https://api.x.ai/v1/models" ;;
     custom) label="Custom"; profile="custom"
       if [ -z "$custom_url" ]; then
         say "Custom provider needs XCORE_CLOUD_URL (https://.../v1/chat/completions)."
@@ -455,11 +457,17 @@ ask_key() {
       continue
     fi
     tmp=$(mktemp)
-    code=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
-      curl -sS --max-time 15 -K - -o "$tmp" -w '%{http_code}' \
-        "$models_url" 2>/dev/null || true)
+    if [ "$kind" = "anthropic" ]; then
+      code=$(printf 'header = "x-api-key: %s"\nheader = "anthropic-version: 2023-06-01"\n' "$key" |
+        curl -sS --max-time 15 -K - -o "$tmp" -w '%{http_code}' \
+          "$models_url" 2>/dev/null || true)
+    else
+      code=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
+        curl -sS --max-time 15 -K - -o "$tmp" -w '%{http_code}' \
+          "$models_url" 2>/dev/null || true)
+    fi
     if [ "$code" = "200" ]; then
-      if [ "$kind" = "groq" ]; then
+      if [ "$kind" = "groq" ] || [ "$kind" = "openai" ] || [ "$kind" = "xai" ] || [ "$kind" = "anthropic" ] || [ "$kind" = "openrouter" ] || [ "$kind" = "cerebras" ]; then
         model=$(pick_model "$tmp")
       fi
       if [ -z "$model" ] && [ -n "$current_model" ]; then model="$current_model"; fi
@@ -1129,6 +1137,8 @@ cloud_label() {
     openrouter) printf 'OpenRouter' ;;
     cerebras) printf 'Cerebras' ;;
     openai) printf 'OpenAI' ;;
+    anthropic) printf 'Anthropic' ;;
+    xai) printf 'xAI' ;;
     custom) printf 'custom provider' ;;
     *) printf 'Groq' ;;
   esac
@@ -1478,7 +1488,7 @@ load_env() {
     case "${JARVIS_CLOUD_PROFILE:-groq}" in
       google|"gemini") CLOUD_KIND="gemini"; CLOUD_PROFILE="google" ;;
       groq) CLOUD_KIND="groq"; CLOUD_PROFILE="groq" ;;
-      openrouter|cerebras|openai|custom) CLOUD_KIND="${JARVIS_CLOUD_PROFILE}"; CLOUD_PROFILE="${JARVIS_CLOUD_PROFILE}" ;;
+      openrouter|cerebras|openai|anthropic|xai|custom) CLOUD_KIND="${JARVIS_CLOUD_PROFILE}"; CLOUD_PROFILE="${JARVIS_CLOUD_PROFILE}" ;;
       *) CLOUD_KIND="groq"; CLOUD_PROFILE="groq" ;;
     esac
     CLOUD_URL="${JARVIS_CLOUD_URL:-}"
@@ -1818,7 +1828,7 @@ setup() {
   say "Project-X setup"
   say "Cloud-first assistant: an authorized cloud provider answers open questions, planning and agents."
   say "Without a provider, X runs offline with rules, memory, reminders, search and the deferred queue."
-  say "Cloud kinds: groq, gemini, openrouter, cerebras, openai or custom (XCORE_CLOUD_KIND)."
+  say "Cloud kinds: groq, gemini, openrouter, cerebras, openai, anthropic, xai or custom (XCORE_CLOUD_KIND)."
   say "Required: cloud, dashboard, Telegram, MCP tools and morning brief,"
   say "Google accounts, backup and sync, encrypted relay, LAN HTTP, laptop tools and the second A10."
   say "Optional: embeddings, voice, local chat model (R1) and Linux coding worker. No GGUF is required."
@@ -2152,6 +2162,23 @@ case "${1:-}" in
     load_env
     (cd "$DATA_DIR" && "$JARVIS" doctor)
     ;;
+  verify-cloud)
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    if needs_build; then
+      build_jarvis
+    fi
+    load_env
+    shift
+    (cd "$DATA_DIR" && "$JARVIS" verify-cloud "$@")
+    ;;
+  check)
+    [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
+    if needs_build; then
+      build_jarvis
+    fi
+    load_env
+    (cd "$DATA_DIR" && "$JARVIS" check)
+    ;;
   backup)
     [ -f "$ENV_FILE" ] || die "Not set up yet. Run: xcore configure"
     if needs_build; then
@@ -2248,8 +2275,21 @@ case "${1:-}" in
     fi
     load_env
     case "${1:-}" in
-      status | doctor | tasks | reminders | nodes | jobs)
+      status | doctor | tasks | reminders | nodes | jobs | providers)
+        if [ "${1:-}" = nodes ] && [ "${2:-}" = test ]; then
+          show_cli nodes test
+        else
+          show_cli "$@"
+        fi
+        ;;
+      nodes)
         show_cli "$@"
+        ;;
+      models | agents | workflows)
+        show_cli "$@"
+        ;;
+      sync)
+        if [ "${2:-}" = status ]; then show_cli "$@"; else (cd "$DATA_DIR" && "$JARVIS" "$@"); fi
         ;;
       google)
         if [ "${2:-}" = "accounts" ]; then show_cli "$@"; else (cd "$DATA_DIR" && "$JARVIS" "$@"); fi

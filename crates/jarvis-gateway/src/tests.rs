@@ -3006,3 +3006,56 @@ fn recent_context_is_opt_in_and_never_sends_assistant_turns() {
     let _ = std::fs::remove_file(dbp);
     let _ = std::fs::remove_file(sp);
 }
+
+#[tokio::test]
+async fn chat_stream_route_authenticates_and_emits_events() {
+    let g = setup();
+    let t = g.lock().unwrap().issue("chat,status").unwrap();
+    let (code, _) = request(
+        &g,
+        "POST",
+        "/v1/chat/stream",
+        "bad",
+        r#"{"text":"calculate 24 * 7"}"#,
+    )
+    .await;
+    assert_eq!(code, 401);
+    let (code, body) = request(
+        &g,
+        "POST",
+        "/v1/chat/stream",
+        t.expose(),
+        r#"{"text":"calculate 24 * 7"}"#,
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert!(body.contains("\"type\":\"done\""), "{body}");
+    assert!(body.contains("168"), "{body}");
+}
+
+#[tokio::test]
+async fn devices_route_lists_both_devices_and_renames() {
+    let g = setup();
+    let t = g.lock().unwrap().issue("status,admin").unwrap();
+    let (code, body) = request(&g, "GET", "/v1/devices", t.expose(), "").await;
+    assert_eq!(code, 200);
+    assert!(body.contains("\"id\":\"x-core\""), "{body}");
+    assert!(body.contains("\"id\":\"x-cortex\""), "{body}");
+    assert!(body.contains("\"process_rss_mb\""), "{body}");
+    let rename = r#"{"action":"rename","target":"core","name":"Studio Core"}"#;
+    let (code, body) = request(&g, "POST", "/v1/devices", t.expose(), rename).await;
+    assert_eq!(code, 200, "{body}");
+    let (_, body) = request(&g, "GET", "/v1/devices", t.expose(), "").await;
+    assert!(body.contains("Studio Core"), "{body}");
+    let pause = r#"{"action":"pause_workloads","target":"core"}"#;
+    let (code, _) = request(&g, "POST", "/v1/devices", t.expose(), pause).await;
+    assert_eq!(code, 200);
+    let resume = r#"{"action":"resume_workloads","target":"core"}"#;
+    let (code, _) = request(&g, "POST", "/v1/devices", t.expose(), resume).await;
+    assert_eq!(code, 200);
+    let logs = r#"{"action":"logs","target":"core"}"#;
+    let (code, body) = request(&g, "POST", "/v1/devices", t.expose(), logs).await;
+    assert_eq!(code, 200);
+    assert!(body.contains("\"ok\":true"), "{body}");
+    assert!(body.contains("\"available\""), "{body}");
+}

@@ -8,6 +8,15 @@ pub fn cli(args: &[&str]) -> Result<Command> {
     let post = |p: &str, v| Ok(("POST".into(), p.to_string(), v));
     match args {
         ["status" | "doctor" | "jobs" | "nodes"] => get(&format!("/v1/{}", args[0])),
+        ["nodes", "status"] => get("/v1/devices"),
+        ["nodes", "test"] => post(
+            "/v1/devices",
+            json!({"action":"diagnostics","target":"cortex"}),
+        ),
+        ["agents"] | ["agents", "list"] => get("/v1/cortex/agents"),
+        ["workflows"] | ["workflows", "list"] => get("/v1/cortex/workflows"),
+        ["sync", "status"] => get("/v1/cortex/status"),
+        ["check"] => get("/local/selftest"),
         ["device", rest @ ..] if !rest.is_empty() => post(
             "/v1/chat",
             json!({"text":format!("device {}",rest.join(" "))}),
@@ -252,6 +261,7 @@ pub fn cli(args: &[&str]) -> Result<Command> {
             Ok(("PUT".into(), "/v1/embedding".into(), body))
         }
         ["sync"] | ["sync", "now"] => post("/v1/admin/sync", json!({})),
+        ["sync", "cortex"] => post("/v1/cortex/sync", json!({})),
         ["export"] => post("/local/export", json!({})),
         ["migrate-export"] => post("/local/migrate/export", json!({})),
         ["migrate-import", path] => {
@@ -373,6 +383,9 @@ pub async fn run(args: &[&str]) -> Result<()> {
     }
     if let ["cloud", rest @ ..] = args {
         return super::cloud::control(rest);
+    }
+    if let ["verify-cloud", rest @ ..] = args {
+        return super::cloud::verify(rest);
     }
     if args == ["serve"] {
         return serve().await;

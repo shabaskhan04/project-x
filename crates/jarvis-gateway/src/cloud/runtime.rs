@@ -194,6 +194,47 @@ impl Provider for Managed {
             .ok_or(Failure::Paused)?;
         target.send(body, timeout)
     }
+    fn stream_send(
+        &self,
+        body: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+        emit: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Reply, Failure> {
+        for attempt in 0..2 {
+            let targets = self.load();
+            let target = self
+                .selected(&targets)
+                .map(|c| c.http.clone())
+                .ok_or(Failure::Paused)?;
+            let mut emitted = false;
+            let result = target.stream(body, timeout, cancelled, &mut |chunk| {
+                let ok = emit(chunk);
+                if ok {
+                    emitted = true;
+                }
+                ok
+            });
+            match result {
+                Ok(r) => return Ok(r),
+                Err(e) => {
+                    // Rotate only before any text reached the client, and only
+                    // for definite non-execution failures. Unknown failures
+                    // are never repeated.
+                    let retry = !emitted
+                        && attempt == 0
+                        && matches!(e, Failure::Rate | Failure::Invalid | Failure::Budget)
+                        && self.has_fallback();
+                    if retry {
+                        self.rotate();
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Err(Failure::Invalid)
+    }
     fn target(&self) -> Option<TargetInfo> {
         let targets = self.load();
         self.selected(&targets).map(|c| TargetInfo {
@@ -242,6 +283,18 @@ impl Provider for Backend {
         match self {
             Self::Managed(p) => p.send(body, timeout),
             Self::Http(p) => p.send(body, timeout),
+        }
+    }
+    fn stream_send(
+        &self,
+        body: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+        emit: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Reply, Failure> {
+        match self {
+            Self::Managed(p) => p.stream_send(body, timeout, cancelled, emit),
+            Self::Http(p) => p.stream_send(body, timeout, cancelled, emit),
         }
     }
     fn target(&self) -> Option<TargetInfo> {
@@ -409,10 +462,15 @@ fn configured_for(role: &str) -> crate::Result<Option<ConfiguredWorker>> {
         Some(url) => url,
         None => profile.ok_or(BAD)?.1.to_string(),
     };
+    let role_model = optional(&format!(
+        "MODEL_{}",
+        role.to_ascii_uppercase().replace('-', "_")
+    ))
+    .filter(|s| s.len() <= 256 && !s.chars().any(char::is_control));
     let http = Http {
         api,
         url,
-        model: get("MODEL")?,
+        model: role_model.unwrap_or(get("MODEL")?),
         key: Secret::new(get("KEY")?),
     };
     if targets[0] == targets[1]
@@ -584,6 +642,71 @@ pub(crate) fn answer_with_context_role(
         Err(Failure::Budget) => DirectAnswer::Retryable(R::Budget),
         Err(Failure::Unknown) => DirectAnswer::Failed,
         Err(Failure::Invalid) => DirectAnswer::Failed,
+    }
+}
+
+/// Incremental streaming answer for conversational chat. Uses the same
+/// preflight, authorization, redaction, quota and secret checks as
+/// `answer_with_context_role`. Returns `(outcome, first_token_ms, streamed)`.
+pub(crate) fn answer_with_context_stream(
+    db: &Store,
+    text: &str,
+    context: Option<&str>,
+    role: &str,
+    cancelled: &dyn Fn() -> bool,
+    emit: &mut dyn FnMut(&str) -> bool,
+) -> (DirectAnswer, Option<u64>, bool) {
+    use super::CloudReason as R;
+    if text.trim().is_empty()
+        || text.len() > 4096
+        || text.to_ascii_lowercase().contains("[private]")
+        || db.contains_secret(text).unwrap_or(true)
+        || jarvis_storage::looks_secret(text)
+    {
+        return (DirectAnswer::Unavailable(R::ProviderError), None, false);
+    }
+    let reason = preflight(db);
+    if reason != R::Ready {
+        return (DirectAnswer::Unavailable(reason), None, false);
+    }
+    let Ok(Some((mut worker, _))) = configured_for(role) else {
+        return (DirectAnswer::Unavailable(R::NotConfigured), None, false);
+    };
+    if !worker.ready() {
+        return (DirectAnswer::Unavailable(R::NotConfigured), None, false);
+    }
+    let mut prompt = text.to_string();
+    if let Some(ctx) = context.filter(|c| !c.trim().is_empty()) {
+        let candidate = format!("Recent safe user turns:\n{ctx}\nQuestion: {text}");
+        if candidate.len() <= 3500
+            && !db.contains_secret(&candidate).unwrap_or(true)
+            && !jarvis_storage::looks_secret(&candidate)
+        {
+            prompt = candidate;
+        }
+    }
+    let mut streamed = false;
+    let result = worker.respond_stream(db, &system(), &prompt, cancelled, &mut |chunk| {
+        let ok = emit(chunk);
+        if ok {
+            streamed = true;
+        }
+        ok
+    });
+    match result {
+        Ok((s, first)) => (DirectAnswer::Answered(s), first, streamed),
+        Err(Failure::Paused) => (
+            DirectAnswer::Unavailable(match reason {
+                R::Ready => R::Disabled,
+                other => other,
+            }),
+            None,
+            streamed,
+        ),
+        Err(Failure::Rate) => (DirectAnswer::Retryable(R::Quota), None, streamed),
+        Err(Failure::Budget) => (DirectAnswer::Retryable(R::Budget), None, streamed),
+        Err(Failure::Unknown) => (DirectAnswer::Failed, None, streamed),
+        Err(Failure::Invalid) => (DirectAnswer::Failed, None, streamed),
     }
 }
 

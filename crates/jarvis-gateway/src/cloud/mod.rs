@@ -1,7 +1,7 @@
 mod runtime;
 pub(crate) use runtime::{
-    answer_with_context, answer_with_context_role, control, preflight, service_reachability, start,
-    DirectAnswer,
+    answer_with_context, answer_with_context_role, answer_with_context_stream, control, preflight,
+    service_reachability, start, DirectAnswer,
 };
 #[cfg(test)]
 pub(crate) use runtime::{test_cloud_calls, test_set_cloud, TestCloudDecision};
@@ -9,6 +9,7 @@ mod agent;
 mod http;
 #[cfg(test)]
 mod tests;
+mod verify;
 pub use agent::AgentRunner;
 #[cfg(test)]
 use agent::Directory;
@@ -19,6 +20,7 @@ use jarvis_storage::{looks_secret, Store};
 pub use jarvis_voice::{Stt, Tts};
 use serde_json::{json, Value};
 use std::time::Duration;
+pub(crate) use verify::verify;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CloudReason {
@@ -125,6 +127,27 @@ pub trait Provider {
     fn endpoint(&self) -> Option<String> {
         None
     }
+    /// Stream a conversational answer. Providers that support server-sent
+    /// events override this. Returning `false` from `emit` means the caller
+    /// cancelled or disconnected; the request stops and is never repeated.
+    fn stream_send(
+        &self,
+        body: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+        emit: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Reply, Failure> {
+        if cancelled() {
+            return Err(Failure::Unknown);
+        }
+        let reply = self.send(body, timeout)?;
+        if let Reply::Answer(s) = &reply {
+            if cancelled() || !emit(s) {
+                return Err(Failure::Unknown);
+            }
+        }
+        Ok(reply)
+    }
 }
 #[derive(PartialEq, Default)]
 pub enum Policy {
@@ -220,6 +243,14 @@ pub struct Worker<P> {
     config: Config,
     failures: u8,
     blocked_until: u128,
+}
+/// A zero limit means the owner left that limit optional (unlimited).
+fn cap_value(value: i64) -> i64 {
+    if value <= 0 {
+        i64::MAX / 4
+    } else {
+        value
+    }
 }
 impl<P: Provider> Worker<P> {
     pub fn new(provider: P, config: Config) -> Self {
@@ -357,6 +388,256 @@ impl<P: Provider> Worker<P> {
                 Err(Failure::Invalid)
             }
         }
+    }
+    /// Incremental streaming answer under the same authorization, redaction,
+    /// budget, quota and health controls as `respond`. Emits only text deltas;
+    /// tools are never executed from a stream. Returns the full reply and the
+    /// first-token latency in milliseconds when available.
+    pub(crate) fn respond_stream(
+        &mut self,
+        db: &Store,
+        c: &impl Clock,
+        text: &str,
+        cancelled: &dyn Fn() -> bool,
+        emit: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<(String, Option<u64>), Failure> {
+        if text.trim().is_empty()
+            || text.len() > 4096
+            || db.contains_secret(text).unwrap_or(true)
+            || looks_secret(text)
+            || self.config.policy != Policy::Always
+        {
+            return Err(Failure::Paused);
+        }
+        let now = c.unix_seconds().ok_or(Failure::Invalid)?;
+        if let Some(health) = db.provider_health().map_err(|_| Failure::Invalid)? {
+            if health.state == "quota" {
+                if let Some(until) = health.retry_at.filter(|until| *until > now) {
+                    let remaining = u128::try_from(until - now)
+                        .unwrap_or(0)
+                        .saturating_mul(1000);
+                    self.blocked_until = self
+                        .blocked_until
+                        .max(c.elapsed_ms().saturating_add(remaining));
+                }
+            }
+        }
+        if self.blocked_until > c.elapsed_ms() {
+            return Err(Failure::Paused);
+        }
+        let (enabled, _) = db.cloud_control().map_err(|_| Failure::Invalid)?;
+        if !enabled {
+            return Err(Failure::Paused);
+        }
+        if !self.provider.ready() {
+            return Err(Failure::Paused);
+        }
+        if !self.provider.permitted(db, text)
+            || db.contains_secret(text).unwrap_or(true)
+            || looks_secret(text)
+        {
+            return Err(Failure::Invalid);
+        }
+        if cancelled() {
+            return Err(Failure::Unknown);
+        }
+        let mut masks = Masks::default();
+        let clean = masks.redact(text, &self.config.private)?;
+        if db.contains_secret(&clean).unwrap_or(true) || looks_secret(&clean) {
+            return Err(Failure::Invalid);
+        }
+        let provider_name = self
+            .provider
+            .target()
+            .map(|t| t.provider)
+            .unwrap_or_else(|| self.config.provider.clone());
+        let mut last = Failure::Invalid;
+        for attempt in 0..3u8 {
+            if !self.provider.ready() {
+                return Err(Failure::Paused);
+            }
+            let body = self.provider.prepare(&clean, false);
+            if body.len() > 12288
+                || db.contains_secret(&body).unwrap_or(true)
+                || looks_secret(&body)
+            {
+                return Err(Failure::Invalid);
+            }
+            let tokens = body.len() as i64 + 1024;
+            let target = self.provider.target();
+            let timeout_ms = target
+                .as_ref()
+                .map(|t| {
+                    if t.limits.3 > 0 {
+                        t.limits.3 as u64
+                    } else {
+                        self.config.timeout_ms
+                    }
+                })
+                .unwrap_or(self.config.timeout_ms);
+            let max_call = cap_value(
+                target
+                    .as_ref()
+                    .map(|t| t.limits.2)
+                    .unwrap_or(self.config.max_call_micros),
+            );
+            let daily_tokens = cap_value(
+                target
+                    .as_ref()
+                    .map(|t| t.limits.0)
+                    .unwrap_or(self.config.daily_tokens),
+            );
+            let daily_micros = cap_value(
+                target
+                    .as_ref()
+                    .map(|t| t.limits.1)
+                    .unwrap_or(self.config.daily_micros),
+            );
+            let day = now.div_euclid(86400);
+            if !db
+                .reserve_cloud(day, tokens, max_call, daily_tokens, daily_micros)
+                .map_err(|_| Failure::Invalid)?
+            {
+                if self.provider.has_fallback() && attempt == 0 {
+                    self.provider.rotate();
+                    last = Failure::Budget;
+                    continue;
+                }
+                return Err(Failure::Budget);
+            }
+            let started = c.elapsed_ms();
+            let mut first: Option<u64> = None;
+            let mut total = 0usize;
+            let mut emitted = false;
+            let no_masks = clean == text;
+            let result = if no_masks {
+                let mut sink = |chunk: &str| -> bool {
+                    if cancelled() || total.saturating_add(chunk.len()) > 4096 {
+                        return false;
+                    }
+                    if db.contains_secret(chunk).unwrap_or(true) || looks_secret(chunk) {
+                        return false;
+                    }
+                    total += chunk.len();
+                    if first.is_none() {
+                        first = Some(c.elapsed_ms().saturating_sub(started) as u64);
+                    }
+                    emitted = true;
+                    emit(chunk)
+                };
+                self.provider.stream_send(
+                    &body,
+                    Duration::from_millis(timeout_ms.max(1)),
+                    cancelled,
+                    &mut sink,
+                )
+            } else {
+                match self
+                    .provider
+                    .send(&body, Duration::from_millis(timeout_ms.max(1)))
+                {
+                    Ok(Reply::Answer(s)) => match masks.restore(&s) {
+                        Ok(restored) if !restored.is_empty() && restored.len() <= 4096 => {
+                            first = Some(c.elapsed_ms().saturating_sub(started) as u64);
+                            if emit(&restored) {
+                                Ok(Reply::Answer(restored))
+                            } else {
+                                Err(Failure::Unknown)
+                            }
+                        }
+                        _ => Err(Failure::Invalid),
+                    },
+                    Ok(_) => Err(Failure::Invalid),
+                    Err(e) => Err(e),
+                }
+            };
+            match result {
+                Ok(Reply::Answer(out)) => {
+                    if out.is_empty()
+                        || out.len() > 4096
+                        || db.contains_secret(&out).map_err(|_| Failure::Invalid)?
+                        || looks_secret(&out)
+                    {
+                        let _ = db.record_provider_health(
+                            &provider_name,
+                            "error",
+                            "invalid provider reply",
+                            now,
+                            None,
+                            false,
+                        );
+                        return Err(Failure::Invalid);
+                    }
+                    db.record_provider_health(&provider_name, "ok", "", now, None, false)
+                        .map_err(|_| Failure::Invalid)?;
+                    return Ok((out, first));
+                }
+                Ok(Reply::Tool(_, _)) => return Err(Failure::Invalid),
+                Err(e) => {
+                    let now_ms = c.elapsed_ms();
+                    match e {
+                        Failure::Rate => {
+                            let wait: i64 = 300;
+                            self.blocked_until = now_ms.saturating_add((wait as u128) * 1000);
+                            let _ = db.record_provider_health(
+                                &provider_name,
+                                "quota",
+                                "rate limit or quota reached",
+                                now,
+                                Some(now.saturating_add(wait)),
+                                true,
+                            );
+                        }
+                        Failure::Budget => {
+                            let _ = db.record_provider_health(
+                                &provider_name,
+                                "budget",
+                                "daily budget reached",
+                                now,
+                                None,
+                                false,
+                            );
+                        }
+                        Failure::Unknown => {
+                            let _ = db.record_provider_health(
+                                &provider_name,
+                                "degraded",
+                                "unknown provider result",
+                                now,
+                                None,
+                                false,
+                            );
+                        }
+                        Failure::Invalid => {
+                            let _ = db.record_provider_health(
+                                &provider_name,
+                                "error",
+                                "provider rejected the request",
+                                now,
+                                None,
+                                false,
+                            );
+                        }
+                        Failure::Paused => return Err(Failure::Paused),
+                    }
+                    last = e;
+                    // A stream that already emitted text, or an uncertain
+                    // network result, is never repeated or rotated.
+                    if emitted || matches!(e, Failure::Unknown) {
+                        return Err(e);
+                    }
+                    if matches!(e, Failure::Rate | Failure::Invalid | Failure::Budget)
+                        && self.provider.has_fallback()
+                        && attempt < 2
+                    {
+                        self.provider.rotate();
+                        continue;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Err(last)
     }
     pub fn tick(
         &mut self,
@@ -548,20 +829,32 @@ impl<P: Provider> Worker<P> {
                 let target = self.provider.target();
                 let timeout_ms = target
                     .as_ref()
-                    .map(|t| t.limits.3.max(1) as u64)
+                    .map(|t| {
+                        if t.limits.3 > 0 {
+                            t.limits.3 as u64
+                        } else {
+                            self.config.timeout_ms
+                        }
+                    })
                     .unwrap_or(self.config.timeout_ms);
-                let max_call = target
-                    .as_ref()
-                    .map(|t| t.limits.2)
-                    .unwrap_or(self.config.max_call_micros);
-                let daily_tokens = target
-                    .as_ref()
-                    .map(|t| t.limits.0)
-                    .unwrap_or(self.config.daily_tokens);
-                let daily_micros = target
-                    .as_ref()
-                    .map(|t| t.limits.1)
-                    .unwrap_or(self.config.daily_micros);
+                let max_call = cap_value(
+                    target
+                        .as_ref()
+                        .map(|t| t.limits.2)
+                        .unwrap_or(self.config.max_call_micros),
+                );
+                let daily_tokens = cap_value(
+                    target
+                        .as_ref()
+                        .map(|t| t.limits.0)
+                        .unwrap_or(self.config.daily_tokens),
+                );
+                let daily_micros = cap_value(
+                    target
+                        .as_ref()
+                        .map(|t| t.limits.1)
+                        .unwrap_or(self.config.daily_micros),
+                );
                 // Revalidate authorization immediately before the outbound
                 // request. A revoked key or disabled provider stops here.
                 if !self.provider.permitted(db, prompt)

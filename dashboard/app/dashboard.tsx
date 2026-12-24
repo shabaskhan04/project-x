@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
@@ -49,6 +49,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { derive, openBox, seal } from "./crypto";
 import Cortex from "./cortex";
+import Devices from "./devices";
 import Vault from "./vault";
 import Overview from "./overview";
 import Telemetry from "./telemetry";
@@ -73,26 +74,58 @@ type Mail = {
 };
 type Snapshot = { revision: number; ts: string; full_snapshot: boolean };
 type Report = Record<string, string[]>;
+type Any = Record<string, any>;
 type Api = (path: string, body?: unknown) => Promise<any>;
 
 const pageGroups: { label: string; pages: string[] }[] = [
   {
-    label: "Workspace",
-    pages: ["Overview", "Chat", "Conversations", "Tasks", "Approvals", "Progress"],
-  },
-  { label: "Memory", pages: ["Memory", "Decisions", "Reminders"] },
-  {
-    label: "Cortex",
-    pages: ["Cortex", "Knowledge graph", "Agents", "Workflows", "Proactive"],
-  },
-  { label: "Models", pages: ["Providers", "Routing", "Local models", "Embeddings"] },
-  {
-    label: "Integrations",
-    pages: ["Google", "MCP", "Telegram", "Voice", "Queue", "Workers", "Patches"],
+    label: "Overview",
+    pages: ["Overview", "Telemetry"],
   },
   {
-    label: "System",
-    pages: ["Telemetry", "Backup", "Device", "Privacy", "Vault"],
+    label: "Assistant",
+    pages: [
+      "Chat",
+      "Conversations",
+      "Voice",
+      "Tasks",
+      "Reminders",
+      "Approvals",
+      "Notifications",
+      "Progress",
+    ],
+  },
+  {
+    label: "Intelligence",
+    pages: ["Memory", "Knowledge graph", "Decisions"],
+  },
+  { label: "Agents", pages: ["Agents"] },
+  { label: "Automation", pages: ["Workflows", "Proactive"] },
+  {
+    label: "Infrastructure",
+    pages: [
+      "Devices",
+      "Cortex",
+      "Queue",
+      "Workers",
+      "MCP",
+      "Patches",
+      "Backup",
+      "Device",
+    ],
+  },
+  {
+    label: "Settings",
+    pages: [
+      "Providers",
+      "Routing",
+      "Local models",
+      "Embeddings",
+      "Google",
+      "Telegram",
+      "Privacy",
+      "Vault",
+    ],
   },
 ];
 
@@ -119,6 +152,8 @@ const pageIcons: Record<string, LucideIcon> = {
   Patches: FileDiff,
   Telemetry: RadioTower,
   Backup: Archive,
+  Devices: Smartphone,
+  Notifications: Bell,
   Device: Smartphone,
   Privacy: ShieldAlert,
   Vault: VaultIcon,
@@ -132,6 +167,10 @@ const pageIcons: Record<string, LucideIcon> = {
 const pageDescriptions: Record<string, string> = {
   Overview:
     "Live status, task activity and recent work from the phone gateway.",
+  Devices:
+    "X Core and X Cortex telemetry, health and authorized management actions.",
+  Notifications:
+    "Owner notifications and proactive delivery controls from the gateway.",
   Chat: "Talk to X. Replies come from the gateway; vault values stay out of requests.",
   Conversations: "Durable turns from every channel with route, memory source and job badges.",
   Tasks: "Durable task list from the gateway. Approve, cancel or resume work.",
@@ -839,6 +878,7 @@ function Room({
               />
             )}
             {page === "Backup" && <Backup token={token} />}
+            {page === "Devices" && <Devices token={token} />}
             {page === "Device" && (
               <div className="space-y-4">
                 <Direct token={token} path="/v1/status" />
@@ -859,6 +899,7 @@ function Room({
               page === "Knowledge graph" ||
               page === "Agents" ||
               page === "Workflows" ||
+              page === "Notifications" ||
               page === "Proactive") && <Cortex token={token} page={page} />}
 
             {page === "Chat" && (
@@ -1788,39 +1829,97 @@ function Chat({
       setDirect((known) => known ?? false);
     }
   }
+  const cancelRef = useRef<AbortController | null>(null);
   async function ask(text: string): Promise<boolean> {
     tell("");
     wait(true);
+    if (!direct) {
+      try {
+        return await relay("ask", text);
+      } finally {
+        wait(false);
+      }
+    }
+    const controller = new AbortController();
+    cancelRef.current = controller;
+    setMeta(null);
+    let reply = "";
+    let done = false;
     try {
-      if (!direct) return await relay("ask", text);
-      const response = await fetch("/api/direct", {
+      const response = await fetch("/api/chat/stream", {
         method: "POST",
         headers: {
           Authorization: "Bearer " + token,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ path: "/v1/chat", text }),
+        body: JSON.stringify({ text }),
         cache: "no-store",
-        // Cloud replies through the phone tunnel can take longer than a
-        // pure local rule answer. Vercel allows up to 30s for this route.
-        signal: AbortSignal.timeout(30000),
+        signal: controller.signal,
       });
-      if (!response.ok) throw Error();
-      const data = await response.json();
-      tell(String(data.reply ?? "No reply"));
-      setMeta({
-        route: data.route,
-        job_id: data.job_id,
-        memory_ids: data.memory_ids,
-        cloud_reason: data.cloud_reason,
-        context_sent: data.context_sent,
-      });
+      if (response.status === 503) {
+        setDirect(false);
+        return await relay("ask", text);
+      }
+      if (!response.ok || !response.body) throw Error();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const handle = (block: string) => {
+        const payload = block
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trim())
+          .join("\n");
+        if (!payload) return;
+        let event: Any;
+        try {
+          event = JSON.parse(payload);
+        } catch {
+          return;
+        }
+        if (event.type === "chunk" && typeof event.text === "string") {
+          reply += event.text;
+          tell(reply);
+        } else if (event.type === "done") {
+          done = true;
+          if (typeof event.reply === "string" && !reply) tell(event.reply);
+          setMeta({
+            route: event.route,
+            job_id: event.job_id,
+            memory_ids: event.memory_ids,
+            cloud_reason: event.cloud_reason,
+            context_sent: event.context_sent,
+            first_token_ms: event.first_token_ms,
+            elapsed_ms: event.elapsed_ms,
+          });
+        } else if (event.type === "error") {
+          throw new Error(String(event.error ?? "Stream failed"));
+        }
+      };
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) break;
+        buffer += decoder.decode(value, { stream: true });
+        let cut = buffer.indexOf("\n\n");
+        while (cut >= 0) {
+          handle(buffer.slice(0, cut));
+          buffer = buffer.slice(cut + 2);
+          cut = buffer.indexOf("\n\n");
+        }
+      }
+      if (buffer.trim()) handle(buffer);
+      if (!done) tell(reply ? reply + "\n[stream interrupted]" : "Stream ended early.");
       await load();
       return true;
     } catch {
+      if (controller.signal.aborted) {
+        tell((reply ? reply + "\n" : "") + "[cancelled]");
+        return false;
+      }
       tell("Request failed.");
       return false;
     } finally {
+      cancelRef.current = null;
       wait(false);
     }
   }
@@ -1874,13 +1973,25 @@ function Chat({
             <p className="text-xs text-muted-foreground">
               Keep vault values and credentials out of requests.
             </p>
-            <Button
-              type="submit"
-              disabled={busy || (!direct && !canRelay)}
-              className="rounded-full px-5"
-            >
-              Send
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="submit"
+                disabled={busy || (!direct && !canRelay)}
+                className="rounded-full px-5"
+              >
+                Send
+              </Button>
+              {busy && direct === true && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="rounded-full px-5"
+                  onClick={() => cancelRef.current?.abort()}
+                >
+                  Cancel stream
+                </Button>
+              )}
+            </div>
           </form>
           {meta && (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -1901,6 +2012,11 @@ function Chat({
               )}
               {meta.context_sent === true && (
                 <Badge variant="outline">context sent</Badge>
+              )}
+              {typeof meta.first_token_ms === "number" && (
+                <Badge variant="outline">
+                  first token {meta.first_token_ms} ms
+                </Badge>
               )}
             </div>
           )}

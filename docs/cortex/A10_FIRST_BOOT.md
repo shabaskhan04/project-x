@@ -209,3 +209,25 @@ Agents are cloud-first through Device A by default and fall back to
 deterministic tools if no provider is ready. Set `CORTEX_AGENT_MODE=deterministic`
 for fully offline agents. Full details:
 [CLOUD_FIRST_ARCHITECTURE.md](CLOUD_FIRST_ARCHITECTURE.md).
+
+## 9. V1 final pass (2026-12-24)
+
+- Start first-time setup with the role-first wizard:
+  `sh setup-wizard.sh` (in the installed package or repository). It offers
+  `1) X Core - Primary` and `2) X Cortex - Secondary`. The unified installer
+  `sh unified-install.sh` asks the same role question when `--role` is absent,
+  selects the ARM64 (`aarch64`) or ARMv7 (`armv7`) archive from the device ABI,
+  and verifies `SHA256SUMS` when present.
+- Primary installs use `release/install.sh`; rollback switches the `current`
+  symlink to the previous `release-*` directory. Cortex installs keep the
+  previous binary as `cortexd.prev` for rollback.
+- Dashboard chat now streams incrementally over `/api/chat/stream` with a
+  Cancel button; the Devices page shows both devices with stale/offline labels
+  and authorized management actions. See [DEVICE_MANAGEMENT.md](DEVICE_MANAGEMENT.md)
+  and [UNIFIED_DASHBOARD.md](UNIFIED_DASHBOARD.md).
+- Cloud verification: `xcore verify-cloud` (non-billable checks) and
+  `xcore verify-cloud --authorize` (explicit synthetic inference checks).
+- Android archives were **not** rebuilt in the final VM pass because the
+  Android NDK, Rust Android targets and native engine outputs were absent.
+  No new package hashes are claimed for that pass; see
+  [FINAL_RELEASE_REPORT.md](FINAL_RELEASE_REPORT.md).

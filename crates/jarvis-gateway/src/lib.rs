@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 mod accounts;
 mod agents_local;
 mod brief;
@@ -5,6 +6,7 @@ mod cli;
 pub mod cloud;
 mod context;
 mod cortex;
+mod devices;
 pub mod evaluation;
 mod google;
 mod intents;
@@ -128,6 +130,9 @@ const LARGE: Code = Code::PAYLOAD_TOO_LARGE;
 const CONFLICT: Code = Code::CONFLICT;
 const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/v1/chat", "chat"),
+    ("POST", "/v1/chat/stream", "chat"),
+    ("GET", "/v1/devices", "status"),
+    ("POST", "/v1/devices", "admin"),
     ("POST", "/v1/voice/say", "voice"),
     ("POST", "/v1/voice/listen", "voice"),
     ("GET", "/v1/memory/search", "memory:read"),
@@ -243,7 +248,7 @@ pub fn schema() -> String {
             op["parameters"] =
                 json!([{"in":"query","name":"q","required":true,"schema":{"type":"string"}}])
         }
-        if p.ends_with("chat") {
+        if p.ends_with("chat") || p.ends_with("chat/stream") {
             op["responses"]["200"]["content"]["text/event-stream"] = json!({})
         }
         if p.ends_with("restore") {
@@ -253,7 +258,9 @@ pub fn schema() -> String {
             let fields: &[&str] = match (m, p) {
                 ("DELETE", "/v1/reminders" | "/v1/schedules") => &["id"],
                 ("POST", "/v1/reminders" | "/v1/schedules") => &["text", "when"],
-                (_, "/v1/chat" | "/v1/memory/add" | "/v1/voice/say") => &["text"],
+                (_, "/v1/chat" | "/v1/chat/stream" | "/v1/memory/add" | "/v1/voice/say") => {
+                    &["text"]
+                }
                 ("POST", "/v1/tasks") => &["title"],
                 ("POST", "/v1/context/packet") => &["query", "provider"],
                 ("POST", "/v1/providers") => &["name", "kind", "model"],
@@ -1370,6 +1377,19 @@ impl Gateway {
         confirmed: bool,
         ts: i64,
     ) -> Result<TurnResult> {
+        self.answer_turn_stream(text, channel, channel_name, reply_to, confirmed, ts, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn answer_turn_stream(
+        &mut self,
+        text: &str,
+        channel: Channel,
+        channel_name: &str,
+        reply_to: Option<&str>,
+        confirmed: bool,
+        ts: i64,
+        mut stream: Option<&mut dyn FnMut(&str) -> bool>,
+    ) -> Result<TurnResult> {
         let started = self.platform.elapsed_ms();
         let raw = text.trim();
         if raw.is_empty() || text.len() > 1024 || text.chars().any(char::is_control) {
@@ -1506,15 +1526,36 @@ impl Gateway {
                     }
                     cloud_reason = Some(preflight.as_str().into());
                 } else {
-                    let (r, reply, id, sent, reason) = self.cloud_or_queue(
-                        &resolved,
-                        ts,
-                        channel_name,
-                        reply_to,
-                        preflight,
-                        question,
-                        threshold_ok,
-                    )?;
+                    let (r, reply, id, sent, reason) = match stream.as_mut() {
+                        Some(s) => {
+                            let mut f = |c: &str| s(c);
+                            self.cloud_or_queue(
+                                &resolved,
+                                ts,
+                                channel_name,
+                                reply_to,
+                                preflight,
+                                question,
+                                threshold_ok,
+                                &mut f,
+                                true,
+                            )?
+                        }
+                        None => {
+                            let mut f = |_: &str| true;
+                            self.cloud_or_queue(
+                                &resolved,
+                                ts,
+                                channel_name,
+                                reply_to,
+                                preflight,
+                                question,
+                                threshold_ok,
+                                &mut f,
+                                false,
+                            )?
+                        }
+                    };
                     route = r;
                     final_reply = reply;
                     job_id = id;
@@ -1530,15 +1571,36 @@ impl Gateway {
                     final_reply = ans.reply;
                     cortex_meta = Some(ans.meta);
                 } else if !personal && question && threshold_ok {
-                    let (r, reply, id, sent, reason) = self.cloud_or_queue(
-                        &resolved,
-                        ts,
-                        channel_name,
-                        reply_to,
-                        preflight,
-                        question,
-                        threshold_ok,
-                    )?;
+                    let (r, reply, id, sent, reason) = match stream.as_mut() {
+                        Some(s) => {
+                            let mut f = |c: &str| s(c);
+                            self.cloud_or_queue(
+                                &resolved,
+                                ts,
+                                channel_name,
+                                reply_to,
+                                preflight,
+                                question,
+                                threshold_ok,
+                                &mut f,
+                                true,
+                            )?
+                        }
+                        None => {
+                            let mut f = |_: &str| true;
+                            self.cloud_or_queue(
+                                &resolved,
+                                ts,
+                                channel_name,
+                                reply_to,
+                                preflight,
+                                question,
+                                threshold_ok,
+                                &mut f,
+                                false,
+                            )?
+                        }
+                    };
                     route = r;
                     final_reply = reply;
                     job_id = id;
@@ -1616,6 +1678,8 @@ impl Gateway {
         preflight: cloud::CloudReason,
         question: bool,
         threshold_ok: bool,
+        stream: &mut dyn FnMut(&str) -> bool,
+        streaming: bool,
     ) -> Result<(&'static str, String, Option<i64>, bool, String)> {
         let use_recent = std::env::var("JARVIS_CLOUD_CONTEXT").as_deref() == Ok("recent");
         let context = if use_recent && question {
@@ -1625,7 +1689,20 @@ impl Gateway {
         };
         if preflight == cloud::CloudReason::Ready {
             let sent = context.is_some();
-            return Ok(match cloud::answer_with_context(&self.db, resolved, context.as_deref()) {
+            let answer = if streaming {
+                cloud::answer_with_context_stream(
+                    &self.db,
+                    resolved,
+                    context.as_deref(),
+                    "conversation",
+                    &|| false,
+                    stream,
+                )
+                .0
+            } else {
+                cloud::answer_with_context(&self.db, resolved, context.as_deref())
+            };
+            return Ok(match answer {
                 cloud::DirectAnswer::Answered(answer) => {
                     if !answer.is_empty()
                         && answer.len() <= 16384
@@ -2203,6 +2280,79 @@ impl Gateway {
         }
         Ok(processed)
     }
+    /// Streamed chat session: validates the token and text, runs the same turn
+    /// pipeline as `/v1/chat`, and emits `chunk`, `done` or `error` events. If
+    /// the client disconnects, the sink returns false and the outbound stream
+    /// stops without retrying the potentially billable request.
+    fn chat_stream(
+        &mut self,
+        auth: Option<&str>,
+        data: &[u8],
+        local: bool,
+        tx: tokio::sync::mpsc::UnboundedSender<Value>,
+    ) -> Result<()> {
+        let ts = now()?;
+        let v: Value = serde_json::from_slice(data).map_err(|_| BAD)?;
+        if !v.is_object() {
+            return Err(BAD);
+        }
+        let s = field(&v, "text")?;
+        let scopes = if local {
+            String::new()
+        } else {
+            let token = auth.and_then(|h| h.strip_prefix("Bearer ")).ok_or(AUTH)?;
+            self.authorize(token, "chat", ts)?
+        };
+        Self::allow_chat(s, local, &scopes)?;
+        let started = self.platform.elapsed_ms();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel2 = cancel.clone();
+        let tx2 = tx.clone();
+        let sys = system();
+        let mut first_ms: Option<u64> = None;
+        let mut sink = |chunk: &str| -> bool {
+            if cancel2.load(Ordering::Relaxed) {
+                return false;
+            }
+            if first_ms.is_none() {
+                first_ms = Some(sys.elapsed_ms().saturating_sub(started) as u64);
+            }
+            tx2.send(json!({"type":"chunk","text":chunk})).is_ok()
+        };
+        let title = if store(self.db.contains_secret(s))? || jarvis_storage::looks_secret(s) {
+            "[redacted]"
+        } else {
+            s
+        };
+        let id = store(self.db.task_create("chat", title, "api", ts))?;
+        match self.answer_turn_stream(s, Channel::Api, "api", None, false, ts, Some(&mut sink)) {
+            Ok(turn) => {
+                if !store(self.db.task_update(id, "done", Some(&turn.reply), None, ts))? {
+                    return Err(DOWN);
+                }
+                let _ = tx.send(json!({
+                    "type": "done",
+                    "id": id,
+                    "task": id,
+                    "reply": turn.reply,
+                    "route": turn.route,
+                    "job_id": turn.job_id,
+                    "memory_ids": turn.memory_ids,
+                    "cloud_reason": turn.cloud_reason,
+                    "context_sent": turn.context_sent,
+                    "first_token_ms": first_ms,
+                    "elapsed_ms": self.platform.elapsed_ms().saturating_sub(started),
+                }));
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self
+                    .db
+                    .task_update(id, "failed", None, Some("retry the request"), ts);
+                Err(e)
+            }
+        }
+    }
     #[allow(clippy::too_many_arguments)]
     fn task_turn_confirmed(
         &mut self,
@@ -2381,6 +2531,61 @@ async fn handle(State((g, local)): State<(Shared, bool)>, req: Request) -> Respo
             .await
             .map_err(|_| Code::REQUEST_TIMEOUT)?
             .map_err(|_| LARGE)?;
+        if parts.method == axum::http::Method::POST && parts.uri.path() == "/v1/chat/stream" {
+            let auth = parts
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            if !local {
+                let token = auth.as_deref().and_then(|h| h.strip_prefix("Bearer "));
+                let checked = token.map(|t| {
+                    g.lock()
+                        .map_err(|_| DOWN)
+                        .and_then(|gate| gate.authorize(t, "chat", now().unwrap_or(0)))
+                });
+                match checked {
+                    Some(Ok(_)) => {}
+                    Some(Err(code)) if code == AUTH => {
+                        return Ok((AUTH, Json(json!({"error": "unauthorized"}))).into_response());
+                    }
+                    Some(Err(_)) => {
+                        return Ok(
+                            (Code::FORBIDDEN, Json(json!({"error": "forbidden"}))).into_response()
+                        );
+                    }
+                    None => {
+                        return Ok((AUTH, Json(json!({"error": "unauthorized"}))).into_response());
+                    }
+                }
+            }
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+            let err_tx = tx.clone();
+            let stream_gate = g.clone();
+            tokio::task::spawn_blocking(move || {
+                let result = if let Ok(mut session) = stream_gate.detached() {
+                    session.chat_stream(auth.as_deref(), &data, local, tx)
+                } else if let Ok(mut guard) = stream_gate.lock() {
+                    guard.chat_stream(auth.as_deref(), &data, local, tx)
+                } else {
+                    Err(DOWN)
+                };
+                if let Err(code) = result {
+                    let _ = err_tx.send(json!({
+                        "type": "error",
+                        "status": code.as_u16(),
+                        "error": code.canonical_reason()
+                    }));
+                }
+            });
+            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                let value = rx.recv().await?;
+                let kind = value["type"].as_str().unwrap_or("message").to_string();
+                let event = Event::default().event(kind).json_data(&value).ok()?;
+                Some((Ok::<Event, std::convert::Infallible>(event), rx))
+            });
+            return Ok(Sse::new(stream).into_response());
+        }
         let mcp = parts.uri.path() == "/v1/mcp";
         let event = parts
             .headers
@@ -3138,6 +3343,8 @@ impl Gateway {
                     Err(MISS)
                 }
             }
+            ("GET", "/v1/devices") => self.devices_json(ts, local),
+            ("POST", "/v1/devices") => self.devices_action(&v, ts, local),
             ("GET", "/v1/settings") => {
                 let (cloud, _) = store(self.db.cloud_control())?;
                 let providers = providers::list_providers(&self.state)?.len();

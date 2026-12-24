@@ -161,6 +161,28 @@ fn storage() -> Value {
     json!({"free_mb": free_mb, "total_mb": total_mb})
 }
 
+fn process(fs: &System) -> Value {
+    let status = read(fs, "/proc/self/status").unwrap_or_default();
+    let kb_value = |key: &str| -> Option<u64> {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(key))?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    };
+    let cmdline = read(fs, "/proc/self/cmdline")
+        .map(|s| s.replace('\0', " ").trim().to_string())
+        .filter(|s| !s.is_empty());
+    json!({
+        "rss_mb": kb_value("VmRSS:").map(mb),
+        "peak_rss_mb": kb_value("VmHWM:").map(mb),
+        "threads": kb_value("Threads:"),
+        "command": cmdline,
+    })
+}
+
 fn uptime(fs: &System) -> Option<u64> {
     read(fs, "/proc/uptime")?
         .split_whitespace()
@@ -227,6 +249,7 @@ pub fn sample(fs: &System, db: &Store, state: &Connection, ts: i64, local: bool)
             "memory": memory(fs),
             "storage": storage(),
             "uptime_s": uptime(fs),
+            "process": process(fs),
         },
         "api": api(db, state, ts),
         "service_reachability": local.then(crate::cloud::service_reachability),

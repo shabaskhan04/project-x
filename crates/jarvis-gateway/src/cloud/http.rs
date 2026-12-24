@@ -1,4 +1,5 @@
 use super::*;
+use std::io::BufRead;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Api {
     OpenAi,
@@ -139,7 +140,170 @@ impl Http {
         }
     }
 }
+impl Http {
+    /// Incremental server-sent-events reader for conversational answers.
+    /// Only complete text deltas are emitted. Tool-call deltas are never
+    /// executed. If a provider answers a stream request with plain JSON, that
+    /// single response is used as the non-streaming fallback. A failure after
+    /// the request was sent is never repeated (it could be billable).
+    pub(crate) fn stream(
+        &self,
+        body: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+        emit: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Reply, Failure> {
+        if !valid_endpoint(&self.url) || self.key.expose().is_empty() {
+            return Err(Failure::Invalid);
+        }
+        let mut v: Value = serde_json::from_str(body).map_err(|_| Failure::Invalid)?;
+        v["stream"] = json!(true);
+        let req = agent(timeout)
+            .post(&self.url)
+            .header("content-type", "application/json");
+        let req = match self.api {
+            Api::OpenAi => req.header("authorization", format!("Bearer {}", self.key.expose())),
+            Api::Anthropic => req
+                .header("x-api-key", self.key.expose())
+                .header("anthropic-version", "2023-06-01"),
+        };
+        let mut res = req
+            .send(v.to_string().as_bytes())
+            .map_err(|_| Failure::Unknown)?;
+        match res.status().as_u16() {
+            429 => return Err(Failure::Rate),
+            200 => {}
+            400..=407 | 409..=428 | 430..=499 => return Err(Failure::Invalid),
+            _ => return Err(Failure::Unknown),
+        }
+        let sse = res
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|h| h.to_ascii_lowercase().contains("text/event-stream"));
+        if !sse {
+            // Non-streaming fallback on the same request (never a second one).
+            let bytes = res
+                .body_mut()
+                .with_config()
+                .limit(32768)
+                .read_to_vec()
+                .map_err(|_| Failure::Unknown)?;
+            let parsed =
+                self.parse(&serde_json::from_slice(&bytes).map_err(|_| Failure::Unknown)?)?;
+            if let Reply::Answer(text) = &parsed {
+                if cancelled() || text.len() > 16384 || !emit(text) {
+                    return Err(Failure::Unknown);
+                }
+            }
+            return Ok(parsed);
+        }
+        let mut reader =
+            std::io::BufReader::new(res.body_mut().with_config().limit(65536).reader());
+        let mut line = String::new();
+        let mut out = String::new();
+        let mut emitted = false;
+        let mut tool = false;
+        loop {
+            if cancelled() {
+                return Err(Failure::Unknown);
+            }
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(|_| Failure::Unknown)?;
+            if n == 0 {
+                break;
+            }
+            if line.len() > 16384 || out.len() > 16384 {
+                return Err(Failure::Invalid);
+            }
+            let trimmed = line.trim();
+            let Some(data) = trimmed.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() {
+                continue;
+            }
+            if data == "[DONE]" {
+                break;
+            }
+            let Ok(event) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            let mut delta: Option<&str> = None;
+            match self.api {
+                Api::OpenAi => {
+                    let choice = &event["choices"][0];
+                    let d = &choice["delta"];
+                    if d["tool_calls"].as_array().is_some_and(|a| !a.is_empty()) {
+                        tool = true;
+                    }
+                    if let Some(s) = d["content"].as_str() {
+                        delta = Some(s);
+                    } else if let Some(s) = choice["message"]["content"].as_str() {
+                        delta = Some(s);
+                    }
+                    if choice["finish_reason"].is_string()
+                        && choice["finish_reason"].as_str() != Some("stop")
+                        && choice["finish_reason"].as_str() != Some("length")
+                    {
+                        tool = true;
+                    }
+                }
+                Api::Anthropic => match event["type"].as_str() {
+                    Some("content_block_delta") => {
+                        delta = event["delta"]["text"].as_str();
+                    }
+                    Some("content_block_start")
+                        if event["content_block"]["type"].as_str() == Some("tool_use") =>
+                    {
+                        tool = true;
+                    }
+                    Some("message_stop") => break,
+                    Some("error") => {
+                        return Err(if emitted {
+                            Failure::Unknown
+                        } else {
+                            Failure::Invalid
+                        });
+                    }
+                    _ => {}
+                },
+            }
+            if let Some(chunk) = delta.filter(|s| !s.is_empty()) {
+                if out.len().saturating_add(chunk.len()) > 16384 {
+                    return Err(Failure::Invalid);
+                }
+                out.push_str(chunk);
+                if !emit(chunk) {
+                    return Err(Failure::Unknown);
+                }
+                emitted = true;
+            }
+        }
+        if tool {
+            return Err(if emitted {
+                Failure::Unknown
+            } else {
+                Failure::Invalid
+            });
+        }
+        if !emitted || out.is_empty() {
+            return Err(Failure::Invalid);
+        }
+        Ok(Reply::Answer(out))
+    }
+}
 impl Provider for Http {
+    fn stream_send(
+        &self,
+        body: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+        emit: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Reply, Failure> {
+        self.stream(body, timeout, cancelled, emit)
+    }
     fn permitted(&self, db: &Store, prompt: &str) -> bool {
         let key = self.key.expose();
         !key.is_empty()
