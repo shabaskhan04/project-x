@@ -435,6 +435,26 @@ impl CortexRuntime {
                     "edges": edges,
                 }))
             }
+            "graph.rebuild" => {
+                // Clear derived graph state so the paired primary can replay
+                // every canonical change from cursor zero. Canonical data is
+                // never stored here and is never touched.
+                self.graph.clear().map_err(|e| ErrCode {
+                    code: "unavailable",
+                    message: format!("graph {e:?}"),
+                })?;
+                self.db.set_meta("sync.cursor", "0").map_err(|m| ErrCode {
+                    code: "unavailable",
+                    message: m,
+                })?;
+                self.db
+                    .set_meta("sync.rebuilt_at", &now.to_string())
+                    .map_err(|m| ErrCode {
+                        code: "unavailable",
+                        message: m,
+                    })?;
+                Ok(json!({"rebuilt": true, "cursor": 0}))
+            }
             "graph.sync" => {
                 if let Some(records) = p.get("records").and_then(|v| v.as_array()) {
                     let mut parsed = Vec::with_capacity(records.len());

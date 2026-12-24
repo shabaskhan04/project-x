@@ -189,6 +189,15 @@ impl CortexBridge {
         self.call_with("cluster.health", json!({}), 2)
     }
 
+    /// Clear the circuit breaker after the owner explicitly reconnects.
+    pub fn reset_circuit(&self) {
+        self.failures.store(0, Ordering::Relaxed);
+        self.open_until_ms.store(0, Ordering::Relaxed);
+        if let Ok(mut e) = self.last_error.lock() {
+            *e = None;
+        }
+    }
+
     pub fn capabilities(&self) -> std::result::Result<Value, String> {
         if let Some(c) = self.caps.lock().ok().and_then(|c| c.clone()) {
             return Ok(c);

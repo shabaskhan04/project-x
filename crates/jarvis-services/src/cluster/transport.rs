@@ -128,6 +128,7 @@ pub const CORTEX_OPS: &[&str] = &[
     "graph.query",
     "graph.expand",
     "graph.sync",
+    "graph.rebuild",
     "memory.extract",
     "memory.enrich",
     "embedding.generate",

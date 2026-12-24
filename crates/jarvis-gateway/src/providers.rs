@@ -95,11 +95,11 @@ pub fn capabilities(kind: &str) -> Value {
         "structured_outputs": true,
         "json_mode": kind != "local",
         "tool_calling": kind != "local",
-        // Providers support streaming, but this gateway adapter uses bounded
-        // non-streaming requests so redaction, budgets and JSON validation
-        // finish before any reply is shown or stored.
-        "streaming": false,
-        "provider_streaming": kind != "local",
+        // Conversational answers stream incrementally over server-sent events
+        // through POST /v1/chat/stream. Agent and tool jobs stay non-streaming
+        // so complete structured actions validate before execution.
+        "streaming": true,
+        "provider_streaming": true,
         "embeddings": kind != "anthropic",
         "audio": false,
         "context_tokens": if kind == "local" { 2048 } else { 8192 }
@@ -245,7 +245,8 @@ pub fn upsert_provider(conn: &Connection, v: &Value, ts: i64) -> Result<Value> {
     let limit = |key: &str, default: i64, max: i64| -> Result<i64> {
         match v.get(key) {
             None => Ok(default),
-            Some(x) => x.as_i64().filter(|n| (1..=max).contains(n)).ok_or(BAD),
+            // 0 leaves the limit optional (no limit); usage accounting still runs.
+            Some(x) => x.as_i64().filter(|n| (0..=max).contains(n)).ok_or(BAD),
         }
     };
     let daily_tokens = limit("daily_tokens", 50000, 1_000_000_000)?;

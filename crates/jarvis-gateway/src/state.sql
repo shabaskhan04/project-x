@@ -84,6 +84,10 @@ create table if not exists providers(
   updated_at integer not null default 0
 );
 create table if not exists provider_keys(name text primary key, key blob not null);
+-- Owner-editable device registry names and background workload state.
+create table if not exists device_meta(k text primary key, v text not null);
+-- Outbound Cortex sync cursor (same table cortex.rs creates lazily).
+create table if not exists cortex_client(id integer primary key check(id=1), cursor integer not null default 0, updated_at integer not null default 0);
 create table if not exists routing(
   id integer primary key check(id=1),
   mode text not null default 'automatic',

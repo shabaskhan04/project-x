@@ -202,3 +202,46 @@ limits:
   on the host only; physical Galaxy A10 boot/install and phone memory without
   `llama-server` remain unverified. `cortex-bench` memory numbers without
   `llama-server` are host numbers.
+
+## V1 final pass notes (2026-12-24)
+
+- **Real incremental streaming is now implemented** for conversational chat on
+  providers that support SSE: gateway `POST /v1/chat/stream`, dashboard
+  `/api/chat/stream`, Chat incremental rendering and Cancel. Non-streaming
+  providers use a same-request JSON fallback. Agents/tool jobs stay complete
+  and validated before execution. The earlier note that streaming is not
+  consumed is superseded.
+- **Cloud credentials are sealed in the provider manager** and legacy env
+  profiles remain supported. Keys are never printed by `verify-cloud` or the
+  device routes.
+- **Monthly spending limits are not implemented.** Daily token, daily cost and
+  per-call cost limits are optional (`0` = unlimited); usage accounting still
+  runs. Monthly limits need a schema migration and budget-table extension.
+- **Android archives not rebuilt in this VM pass.** `dist/` is absent; the
+  Android NDK r26d, Rust Android targets, and native `whisper.cpp`, `espeak-ng`
+  and `llama.cpp` outputs are not present. `tools/package.py`, `ci/release.sh`
+  and the historical checksums in `RELEASE_READINESS.md` are preserved, but
+  the V1 pass produced no new archive binaries or archive checksums.
+- **Live provider verification not run.** No owner credentials were available,
+  so `verify-cloud --authorize` live conversation/JSON/tool/streaming/embedding
+  checks and real 429 handling were not executed. Host tests use fixture
+  servers and are labeled host-tested.
+- **No physical Galaxy A10 verification.** Two-device pairing, boot service,
+  telemetry accuracy, streaming latency, offline queue recovery and memory
+  benchmarks on physical devices remain owner/hardware checks.
+- **Some device actions are not exposed over the network.** Restart service,
+  change resource profile and remove trusted device return honest unsupported
+  responses and disabled UI buttons; they stay on-device operations.
+- **Setup wizard owner PIN is setup metadata.** It is stored as a SHA-256 hash
+  in the private wizard profile and is not wired into the existing Supabase
+  dashboard auth or vault PIN controls.
+- **Dashboard reuses existing screens.** Visual workflow editing, separate
+  entity-explorer/timeline/contradiction routes and a few brief sub-screens
+  remain inside existing components or are follow-up UI work; existing
+  functionality is preserved rather than duplicated.
+- **Playwright browser tests** require Chromium at `/usr/bin/chromium` and a
+  Supabase fixture (`.env.fixture`); they were not run in this VM.
+- **Cargo deny/audit binaries** are not installed in this VM, so those two
+  checks could not run in this pass. `cargo fmt`, `cargo clippy -- -D warnings`,
+  the full workspace tests and the host CI shell tests passed as recorded in
+  [FINAL_RELEASE_REPORT.md](FINAL_RELEASE_REPORT.md).
