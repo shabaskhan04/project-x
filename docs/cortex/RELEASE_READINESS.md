@@ -284,4 +284,5 @@ The final archive hashes are in `dist/android-SHA256SUMS` and the table below
 
 - Base: `8108230` (docs/release follow-up on branch
   `freebuff/c21b5b1e858ef4dbc3e69af7`).
-- Code/docs commit and docs-only hash follow-up: `PENDING` (see `git log`).
+- Exact cloud-first code/docs checkpoint commit: `bce0597` (`Make Project X cloud-first with optional local inference`), parent `8108230`. All code, docs, provider tests and release notes are in it.
+- This commit-hash entry is a docs-only follow-up on top of `bce0597`; tested code is unchanged. No push was done.
