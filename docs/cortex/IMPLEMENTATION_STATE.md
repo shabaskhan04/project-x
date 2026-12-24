@@ -1,7 +1,7 @@
 # Cortex implementation state
 
-Updated: 2026-12-22, production readiness pass (Phases 0–10) on branch
-`freebuff/c21b5b1e858ef4dbc3e69af7`. Changes are committed locally as
+Updated: 2026-12-23, final software verification and Android release pass on
+branch `freebuff/c21b5b1e858ef4dbc3e69af7`. Changes are committed locally as
 checkpoints; nothing was pushed, deployed, published or installed on a phone.
 
 See also: [RELEASE_READINESS.md](RELEASE_READINESS.md),
@@ -46,22 +46,36 @@ See also: [RELEASE_READINESS.md](RELEASE_READINESS.md),
 - **Dashboard:** five live Cortex pages plus a notification inbox with
   acknowledge on the Proactive screen; `/v1/cortex/peer` and notification
   routes allowlisted; OpenAPI regenerated; `npx tsc --noEmit` passes.
-- **Evaluation:** `cortex-eval` runs 200 deterministic scenarios — 200 passed,
-  0 failed (routing 40, agents 40, memory 40, safety 40, notifications 40).
+- **Evaluation:** `cortex-eval` runs 238 deterministic scenarios — 232 passed,
+  6 failed (original 200/200 plus 38/48 held-out; failures in paraphrase routing
+  and temporal-correction extraction). `cortex-eval --live` through real R1:
+  4/20 passed, reported separately.
+- **Android release candidates:** engines (llama.cpp, whisper.cpp, espeak-ng)
+  and Rust binaries (`jarvis`, `jarvisd`, `cortexd`, `cortex-bench`) built for
+  `aarch64-linux-android` and `armv7-linux-androideabi` with NDK r26d. Primary
+  and Cortex archives built with checksums; `ci/release.sh` passes.
+- **Real model + Device B:** `r1_live` ran real R1 chat/embedding through a
+  separate Device B process over mTLS; all 8 agents ran model mode on Device B
+  (R1 emitted `{"tool":…}` instead of the agent protocol, so tools_called was
+  empty).
+- **Dashboard:** `direct.spec.ts` passed in Playwright with Ubuntu libs/fonts
+  extracted to `/tmp/chromium-libs`; desktop Overview screenshot inspected.
 
 ## Still open / unverified
 
-- Android NDK build of `cortexd`/gateway artifacts in this VM (NDK and
-  `aarch64-linux-android-clang` missing); CI workflow defined but not run here.
 - Physical Galaxy A10 first boot, boot survival, SELinux, mTLS on phone,
-  battery/thermal, 24-hour soak and phone benchmarks.
-- Live model/provider call, live embedding, live Telegram delivery, live web
-  search provider; peer inference/embedding covered by unit tests only.
-- Browser interaction tests (Chromium missing `libglib-2.0.so.0`); dashboard
-  not viewed in a browser.
-- Full `scripts/check.sh` not run end to end. `cargo audit` ran: exit 0, no
-  vulnerabilities, 9 allowed transitive warnings (see `TEST_RESULTS.md`).
+  battery/thermal, 24-hour soak and phone benchmarks (Android archives exist
+  but were not executed on a device).
+- CI run of the GitHub Actions Android workflow (file validated locally; not
+  executed in CI).
+- Live cloud/provider calls, live Telegram delivery, live web search provider;
+  live R1 local inference/embedding and host two-process Device B were run.
+- Mobile dashboard layout screenshot inspection; R1 strict tool-JSON protocol
+  compliance (R1 returns `{"tool":…}`; no scoped tool called in model mode);
+  ignored `stage14_router` expected-JSON test fails against R1.
 - Drag-and-drop workflow canvas, UTC-only schedules, Android client polling UI.
+- `cargo audit`: exit 0, no vulnerabilities, 9 allowed `heapless` warnings via
+  `faster-hex`, reviewed individually.
 
 ## Completed stages (host)
 
@@ -128,3 +142,28 @@ See also: [RELEASE_READINESS.md](RELEASE_READINESS.md),
 - `cargo audit`: exit 0, no vulnerabilities, 9 allowed transitive warnings.
 - `cargo deny check`: passed.
 - Dashboard `npx tsc --noEmit`: passed.
+
+## Cloud-first update (2026-12-24)
+
+- Cloud-first provider routing implemented in `providers.rs`: Gemini endpoint
+  kind, `cost` defaults to `unknown`, `automatic`/`cost_optimized` order
+  cloud-first (free, unknown, local) and exclude explicit paid, `free_only`
+  selects only explicit free/loopback. Role-aware provider config and
+  `answer_with_context_role` added; peer `inference.request` accepts validated
+  `role`; all eight agents allow cloud + auto routing with role mapping.
+- Device B agents are cloud-first through Device A by default, with deterministic
+  fallback; local Device B chat endpoints require `CORTEX_LOCAL_AGENT=1` or
+  `CORTEX_AGENT_MODE=local`. Device A cloud agent attempts are default with
+  deterministic fallback; `JARVIS_CORTEX_AGENT_MODE=model|cloud` is strict and
+  `JARVIS_CORTEX_AGENT_CONFIRM=0` opts out. Reply parsers accept
+  `{tool,arguments}` as an action alias.
+- Setup/packaging/dashboard/docs updated: setup provider kinds (Groq default,
+  Gemini, OpenRouter, Cerebras, OpenAI, custom), optional embeddings/voice,
+  Primary without llama binaries/profiles, separate optional local inference
+  add-on, dashboard provider cost class and Gemini kind, `ci/release.sh`
+  validation, env examples.
+- Verified: 230 workspace tests, clippy/fmt, provider/peer/cortex parser tests,
+  two-process `cortex_e2e` with fixture model, `ci/xcore-setup-test.sh`,
+  dashboard typecheck/build, Android builds/archives, `ci/release.sh`, and
+  no-llama-server memory profiles. Not verified: live cloud calls, physical
+  phones, streaming, real R1 re-run on the cloud-first host.

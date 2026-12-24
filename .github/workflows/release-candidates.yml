@@ -60,9 +60,10 @@ jobs:
           export CC_armv7_linux_androideabi="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi28-clang"
           export AR_armv7_linux_androideabi="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
           export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CC_armv7_linux_androideabi"
-          cargo build --release --locked --target aarch64-linux-android -p jarvis-gateway -p jarvis-services --bin jarvis --bin jarvisd
-          cargo build --release --locked --target armv7-linux-androideabi -p jarvis-gateway -p jarvis-services --bin jarvis --bin jarvisd
+          cargo build --release --locked --target aarch64-linux-android -p jarvis-gateway -p jarvis-services -p jarvis-cortex --bin jarvis --bin jarvisd --bin cortexd --bin cortex-bench
+          cargo build --release --locked --target armv7-linux-androideabi -p jarvis-gateway -p jarvis-services -p jarvis-cortex --bin jarvis --bin jarvisd --bin cortexd --bin cortex-bench
           python3 tools/package.py
+          bash ci/release.sh
           cd dist && sha256sum jarvis-*-aarch64.tar.zst jarvis-*-armv7.tar.zst | tee android-SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
@@ -71,4 +72,5 @@ jobs:
             dist/jarvis-*-aarch64.tar.zst
             dist/jarvis-*-armv7.tar.zst
             dist/android-SHA256SUMS
+            dist/*-SHA256SUMS
           if-no-files-found: error

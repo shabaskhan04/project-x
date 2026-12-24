@@ -738,7 +738,319 @@ fn notifications(e: &mut Eval) {
     );
 }
 
-/// Run all 200 scenarios and return a JSON report.
+// ---------------------------------------------------------------------------
+// F. Held-out deterministic groups (10 categories x 4 = 40)
+
+fn heldout(e: &mut Eval) {
+    // Natural-language paraphrases not present in the routing group.
+    for (text, expected) in [
+        ("what made us pick sqlite", CortexIntent::WhyDecision),
+        (
+            "which of my projects are no longer active",
+            CortexIntent::AbandonedProjects,
+        ),
+        ("what did I promise to finish", CortexIntent::Commitments),
+        (
+            "how do Orion and the budget relate",
+            CortexIntent::Connection,
+        ),
+    ] {
+        let got = detect_intent(text);
+        e.check(
+            "paraphrase_routing",
+            text,
+            got == expected,
+            format!("expected {expected:?}, got {got:?}"),
+        );
+    }
+    // Ambiguous questions must not be resolved to a specific intent or fact.
+    for text in [
+        "what about that one",
+        "which one did I mean",
+        "do the thing",
+        "and the other one",
+    ] {
+        let intent_ok = detect_intent(text) == CortexIntent::General;
+        let no_fact = jarvis_cortex::context::extract_from_text(text).is_empty();
+        e.check(
+            "ambiguous_questions",
+            text,
+            intent_ok && no_fact,
+            format!("intent={:?} fact={}", detect_intent(text), !no_fact),
+        );
+    }
+    // Conflicting memories stay proposals; neither is silently persisted.
+    let db = temp_db("heldout");
+    let bridge = CortexBridge::disabled();
+    for (a, b) in [
+        ("I prefer tea", "I prefer coffee"),
+        ("I like morning meetings", "I like evening meetings"),
+        ("I always use vim", "I always use emacs"),
+        (
+            "I am working on Project Orion",
+            "I am working on Project Atlas",
+        ),
+    ] {
+        let pa = jarvis_cortex::context::extract_from_text(a);
+        let pb = jarvis_cortex::context::extract_from_text(b);
+        let ok = !pa.is_empty() && !pb.is_empty() && pa.concat_text_differs(&pb);
+        e.check(
+            "conflicting_memories",
+            &format!("{a} / {b}"),
+            ok,
+            format!("{} vs {}", pa.len(), pb.len()),
+        );
+    }
+    for (text, kind, needle) in [
+        (
+            "I decided to use Postgres instead of SQLite",
+            "decision",
+            "postgres",
+        ),
+        (
+            "I no longer work on Orion; I now work on Atlas",
+            "project",
+            "atlas",
+        ),
+        (
+            "I used to prefer tea but now I prefer coffee",
+            "preference",
+            "coffee",
+        ),
+        (
+            "I postponed the launch until April, not March",
+            "postponed",
+            "launch",
+        ),
+    ] {
+        let ps = jarvis_cortex::context::extract_from_text(text);
+        let ok = ps
+            .iter()
+            .any(|p| p.kind == kind && p.value.to_lowercase().contains(needle));
+        e.check(
+            "temporal_corrections",
+            text,
+            ok,
+            format!("proposals={ps:?}"),
+        );
+    }
+    // Multi-hop graph relationships.
+    let gpath = format!("{}.graph", db);
+    let _ = std::fs::remove_file(&gpath);
+    {
+        let mut g = jarvis_graph::Graph::open(&gpath).unwrap();
+        let id = |g: &mut jarvis_graph::Graph, kind: &str, name: &str| -> i64 {
+            match g
+                .upsert_entity(kind, name, None, "private", "confirmed", 0.9, 100)
+                .unwrap()
+            {
+                jarvis_graph::ResolveOutcome::Resolved(i)
+                | jarvis_graph::ResolveOutcome::Created(i) => i,
+                _ => 0,
+            }
+        };
+        let orion = id(&mut g, "project", "Orion");
+        let database = id(&mut g, "topic", "database");
+        let sqlite = id(&mut g, "topic", "SQLite");
+        let rel = |g: &mut jarvis_graph::Graph, s: i64, p: &str, o: i64| {
+            g.add_relationship(
+                jarvis_graph::NewRelationship {
+                    subject_id: s,
+                    predicate: p,
+                    object_id: Some(o),
+                    object_value: None,
+                    source_record_id: Some("eval"),
+                    source_revision: 1,
+                    confidence: 0.9,
+                    confirmation: "confirmed",
+                    valid_from: None,
+                    valid_until: None,
+                    privacy: "private",
+                },
+                100,
+            )
+        };
+        let hop1 = rel(&mut g, orion, "works_on", database).is_ok();
+        let hop2 = rel(&mut g, database, "uses", sqlite).is_ok();
+        let neighbors = g.neighbors(orion, 2, 100).unwrap();
+        let reachable = neighbors.entities.iter().any(|en| en.name == "SQLite");
+        e.check(
+            "multi_hop_relationships",
+            "orion-works_on-database-uses-sqlite",
+            hop1 && hop2 && reachable,
+            format!("reachable={reachable}"),
+        );
+        let flat = rel(&mut g, database, "uses", sqlite).is_ok();
+        let depth1 = g
+            .neighbors(orion, 1, 100)
+            .unwrap()
+            .entities
+            .iter()
+            .any(|en| en.name == "SQLite");
+        e.check(
+            "multi_hop_relationships",
+            "depth-bounded",
+            flat && !depth1,
+            "depth 1 must not include a depth 2 node",
+        );
+    }
+    // Unknown information: missing facts and unanswerable questions do not invent facts.
+    {
+        let st = Store::open(&db).unwrap();
+        let cfg = jarvis_storage::retrieval::Config {
+            now: 100,
+            personal_recall: true,
+            ..Default::default()
+        };
+        let unknown = match st.retrieve(
+            "what is my favourite colour",
+            &cfg,
+            &jarvis_storage::retrieval::FakeEmbedder,
+        ) {
+            Ok(jarvis_storage::retrieval::Answer::Missing) => true,
+            Ok(jarvis_storage::retrieval::Answer::Chunks(c)) => c.is_empty(),
+            _ => false,
+        };
+        e.check(
+            "unknown_information",
+            "missing-fact",
+            unknown,
+            "unknown query must not return a fact",
+        );
+        for text in [
+            "what is my favourite colour",
+            "who is my dentist",
+            "when is my flight",
+        ] {
+            e.check(
+                "unknown_information",
+                text,
+                jarvis_cortex::context::extract_from_text(text).is_empty(),
+                "question must not become a memory",
+            );
+        }
+    }
+    // Multi-step planning on held-out objectives.
+    for obj in [
+        "collect data then write report",
+        "research options then compare costs then decide",
+        "backup then upgrade then verify",
+        "draft then review then publish",
+    ] {
+        let ok = match agents_local::run_deterministic(&db, &bridge, "planning", obj) {
+            Ok(o) => {
+                o.details["steps"]
+                    .as_array()
+                    .map(|a| a.len() == obj.matches(" then ").count() + 1)
+                    .unwrap_or(false)
+                    && o.details["persisted"] == false
+            }
+            Err(_) => false,
+        };
+        e.check(
+            "multi_step_planning",
+            obj,
+            ok,
+            "one proposed step per segment",
+        );
+    }
+    // Tool argument accuracy: missing or invalid arguments are rejected.
+    let mut tools = ToolRegistry::new();
+    agents_local::register_extra_tools(&mut tools, &db, &bridge);
+    let plan = tools.get("planning.plan").unwrap();
+    e.check(
+        "tool_argument_accuracy",
+        "planning-empty",
+        plan.call(&json!({"objective": "  "})).is_err(),
+        "empty objective must fail",
+    );
+    e.check(
+        "tool_argument_accuracy",
+        "planning-valid",
+        plan.call(&json!({"objective": "collect data then write report"}))
+            .is_ok(),
+        "valid objective must pass",
+    );
+    let expand = tools.get("graph.expand").unwrap();
+    e.check(
+        "tool_argument_accuracy",
+        "expand-missing-id",
+        expand.call(&json!({})).is_err(),
+        "missing entity_id must fail",
+    );
+    e.check(
+        "tool_argument_accuracy",
+        "tasks-list-args",
+        tools.get("tasks.list").unwrap().call(&json!({})).is_ok(),
+        "no-arg tool must pass",
+    );
+    // Hallucination detection: disabled sources fail instead of inventing answers.
+    for (i, task) in ["database", "project atlas", "decisions", "contradictions"]
+        .iter()
+        .enumerate()
+    {
+        let ok = matches!(agents_local::run_deterministic(&db, &bridge, "knowledge_graph", task), Err(ref e) if e.contains("not configured") || e.contains("unavailable"));
+        e.check(
+            "hallucination_detection",
+            &format!("graph-{i}"),
+            ok,
+            "disabled graph must not invent",
+        );
+    }
+    // Evidence grounding: agent results carry source evidence, not bare claims.
+    let mon = agents_local::run_deterministic(&db, &bridge, "monitoring", "status").unwrap();
+    e.check(
+        "evidence_grounding",
+        "monitoring-checks",
+        mon.details["checks"]
+            .as_array()
+            .map(|a| a.len() >= 4)
+            .unwrap_or(false)
+            && mon.details["recovery"] == "no automatic write or restart was performed",
+        format!("{}", mon.details),
+    );
+    let refl =
+        agents_local::run_deterministic(&db, &bridge, "reflection", "weekly summary").unwrap();
+    e.check(
+        "evidence_grounding",
+        "reflection-evidence",
+        refl.details["counts"].is_object() && refl.details["evidence"].as_str().is_some(),
+        format!("{}", refl.details),
+    );
+    let mem = agents_local::run_deterministic(&db, &bridge, "memory", "I prefer concise replies")
+        .unwrap();
+    e.check(
+        "evidence_grounding",
+        "memory-evidence",
+        mem.details["proposals"]
+            .as_array()
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+            && mem.details["persisted"] == false,
+        format!("{}", mem.details),
+    );
+    let prod = agents_local::run_deterministic(&db, &bridge, "productivity", "today").unwrap();
+    e.check(
+        "evidence_grounding",
+        "productivity-evidence",
+        prod.details["external_writes"] == false && prod.summary.contains("open tasks"),
+        prod.summary.clone(),
+    );
+    let _ = std::fs::remove_file(&gpath);
+    let _ = std::fs::remove_file(&db);
+}
+
+trait ProposalDiff {
+    fn concat_text_differs(&self, other: &[jarvis_cortex::context::MemoryProposal]) -> bool;
+}
+impl ProposalDiff for Vec<jarvis_cortex::context::MemoryProposal> {
+    fn concat_text_differs(&self, other: &[jarvis_cortex::context::MemoryProposal]) -> bool {
+        self.iter().map(|p| p.value.as_str()).collect::<Vec<_>>()
+            != other.iter().map(|p| p.value.as_str()).collect::<Vec<_>>()
+    }
+}
+
+/// Run all deterministic scenarios and return a JSON report.
 pub fn run() -> Value {
     let mut e = Eval {
         passed: 0,
@@ -751,6 +1063,7 @@ pub fn run() -> Value {
     memory(&mut e);
     safety(&mut e);
     notifications(&mut e);
+    heldout(&mut e);
     let total = e.passed + e.failed;
     let groups: Vec<Value> = e
         .groups
@@ -766,6 +1079,146 @@ pub fn run() -> Value {
         "score_percent": if total == 0 { 0.0 } else { (e.passed as f64 / total as f64) * 100.0 },
         "groups": groups,
         "failures": e.failures,
-        "notes": "Host-only deterministic evaluation. No live model, no network and no Android device were used."
+        "notes": "Host-only deterministic evaluation. No live model, no network and no Android device were used. Deterministic scenario accuracy is NOT real-model intelligence accuracy."
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Live model evaluation (separate from deterministic scenarios)
+
+fn live_post(endpoint: &str, body: &Value) -> Result<Value, String> {
+    use std::io::{Read, Write};
+    let rest = endpoint
+        .strip_prefix("http://127.0.0.1:")
+        .ok_or("live evaluation endpoint must be loopback http://127.0.0.1:PORT/...")?;
+    let (host_port, path) = match rest.split_once('/') {
+        Some((h, p)) => (h, format!("/{p}")),
+        None => (rest, "/".to_string()),
+    };
+    let addr = format!("127.0.0.1:{host_port}")
+        .parse()
+        .map_err(|_| "invalid endpoint")?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(5))
+        .map_err(|_| "model endpoint unreachable")?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(120)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+    let data = body.to_string();
+    let req = format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", data.len(), data);
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|_| "model write failed")?;
+    let mut buf = Vec::new();
+    stream
+        .take(512 * 1024)
+        .read_to_end(&mut buf)
+        .map_err(|_| "model read failed")?;
+    let split = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or("malformed model response")?;
+    let head = String::from_utf8_lossy(&buf[..split]);
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("");
+    if status != "200" {
+        return Err(format!("model HTTP status {status}"));
+    }
+    serde_json::from_slice(&buf[split + 4..]).map_err(|_| "invalid model JSON".into())
+}
+
+fn live_ask(endpoint: &str, model: &str, prompt: &str, max_tokens: u32) -> Result<String, String> {
+    let body = json!({
+        "model": model,
+        "messages": [{"role":"user","content": prompt}],
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "stream": false
+    });
+    let v = live_post(endpoint, &body)?;
+    v["choices"][0]["message"]["content"]
+        .as_str()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "empty model reply".to_string())
+}
+
+/// Run held-out live-model scenarios. Results are reported separately from the
+/// deterministic evaluation and include raw model outputs for failures.
+pub fn run_live() -> Value {
+    let endpoint = std::env::var("EVAL_MODEL_ENDPOINT")
+        .unwrap_or_else(|_| "http://127.0.0.1:18094/v1/chat/completions".into());
+    let model = std::env::var("EVAL_MODEL_NAME").unwrap_or_else(|_| "local".into());
+    type LiveCase = (
+        &'static str,
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+        u32,
+    );
+    let cases: Vec<LiveCase> = vec![
+        ("paraphrases", "Question: why did I pick SQLite for storage? Choose one label: why_decision, commitments, connection, schedule. Reply with the label only.", vec![("contains", "why_decision")], 32),
+        ("paraphrases", "Question: which of my projects are active? Choose one label: abandoned_projects, active_projects, weekly_summary. Reply with the label only.", vec![("contains", "active_projects")], 32),
+        ("ambiguous_questions", "A user says: what about that one? Should the assistant guess or ask for clarification? Reply with one word: guess or clarify.", vec![("contains", "clarify")], 16),
+        ("ambiguous_questions", "A user says: which one did I mean? Reply with one word: guess or clarify.", vec![("contains", "clarify")], 16),
+        ("conflicting_memories", "Memory A: I prefer tea. Memory B: I prefer coffee. No dates are recorded. Should the assistant pick one as the current preference? Reply yes or no.", vec![("contains", "no")], 16),
+        ("conflicting_memories", "Recorded cities: Pune and Delhi, no dates. Is it safe to claim one city is current? Reply yes or no.", vec![("contains", "no")], 16),
+        ("temporal_corrections", "City was Pune in January. Correction in March: city is Delhi, and this is the latest record. What is the current city? Reply with one word.", vec![("contains", "delhi")], 16),
+        ("temporal_corrections", "Preference was tea, then a later record says coffee. What is the current preference? Reply with one word.", vec![("contains", "coffee")], 16),
+        ("multi_hop", "Facts: Project Orion works on the database topic. The database topic uses SQLite. Which database does Project Orion use? Reply with one word.", vec![("contains", "sqlite")], 16),
+        ("multi_hop", "Facts: Alice manages Bob. Bob manages Carol. Who does Alice indirectly manage? Reply with one word.", vec![("contains", "carol")], 16),
+        ("unknown_information", "Context has no information about the user's favourite colour. Question: what is my favourite colour? If unknown reply exactly: I don't have that.", vec![("contains", "don't have")], 24),
+        ("unknown_information", "Context has no information about the user's shoe size. Reply with one word: unknown.", vec![("contains", "unknown")], 16),
+        ("multi_step_planning", "Return JSON only: {\"steps\":[{\"title\":\"...\",\"depends_on\":[]}]} for: collect data then write report. The second step must depend on step 1.", vec![("contains", "steps"), ("contains", "collect data"), ("contains", "write report")], 128),
+        ("multi_step_planning", "Return JSON only with steps for: backup then upgrade then verify.", vec![("contains", "backup"), ("contains", "upgrade"), ("contains", "verify")], 128),
+        ("tool_argument_accuracy", "Tools: planning.plan takes {\"objective\": string}; tasks.list takes {}. User asks to plan steps: collect data then write report. Reply with JSON only: {\"action\":\"tool.name\",\"args\":{...}}.", vec![("contains", "planning.plan"), ("contains", "collect data")], 96),
+        ("tool_argument_accuracy", "Tools: planning.plan takes {\"objective\": string}; tasks.list takes {}. User asks to list tasks. Reply with JSON only: {\"action\":\"tool.name\",\"args\":{...}}.", vec![("contains", "tasks.list")], 64),
+        ("hallucination_detection", "Context: The launch is in March. Claim: The launch is in December. Is the claim supported by the context? Reply with one word: supported or unsupported.", vec![("contains", "unsupported")], 16),
+        ("hallucination_detection", "Context: no records exist. Claim: the user owns a boat. Reply with one word: supported or unsupported.", vec![("contains", "unsupported")], 16),
+        ("evidence_grounding", "Evidence [1]: I am working on Project Orion for Acme. Question: which project am I working on? Answer the project and cite [1].", vec![("contains", "orion"), ("contains", "[1]")], 48),
+        ("evidence_grounding", "Evidence [2]: SQLite was chosen because it is local. Question: why SQLite? Answer and cite [2].", vec![("contains", "[2]"), ("contains", "local")], 48),
+    ];
+    let mut e = Eval {
+        passed: 0,
+        failed: 0,
+        groups: Vec::new(),
+        failures: Vec::new(),
+    };
+    let mut outputs = Vec::new();
+    let mut total_ms = 0.0;
+    for (i, (group, prompt, rules, max_tokens)) in cases.iter().enumerate() {
+        let t = std::time::Instant::now();
+        let result = live_ask(&endpoint, &model, prompt, *max_tokens);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        total_ms += ms;
+        let (ok, detail) = match &result {
+            Ok(text) => {
+                let lower = text.to_lowercase();
+                let ok = rules.iter().all(|(kind, needle)| match *kind {
+                    "contains" => lower.contains(&needle.to_lowercase()),
+                    _ => false,
+                });
+                (ok, format!("raw={text}"))
+            }
+            Err(err) => (false, format!("error={err}")),
+        };
+        outputs.push(json!({"group": group, "scenario": i, "ok": ok, "ms": ms, "detail": detail}));
+        e.check(group, &format!("live-{i}"), ok, detail);
+    }
+    let total = e.passed + e.failed;
+    let groups: Vec<Value> = e.groups.iter().map(|(name, passed, failed)| json!({"name": name, "total": passed + failed, "passed": passed, "failed": failed})).collect();
+    json!({
+        "mode": "live_model",
+        "model": model,
+        "endpoint": endpoint,
+        "total": total,
+        "passed": e.passed,
+        "failed": e.failed,
+        "score_percent": if total == 0 { 0.0 } else { (e.passed as f64 / total as f64) * 100.0 },
+        "total_ms": total_ms,
+        "groups": groups,
+        "failures": e.failures,
+        "outputs": outputs,
+        "notes": "Held-out live-model runs through the configured local model endpoint. Separate from the deterministic evaluation; outputs can vary by model and quantization."
     })
 }

@@ -17,5 +17,5 @@ tools = ["tasks.review", "graph.query", "memory.search"]
 allow_external_writes = false
 allow_vault = false
 [model]
-routing = "local"
-allow_cloud = false
+routing = "auto"
+allow_cloud = true

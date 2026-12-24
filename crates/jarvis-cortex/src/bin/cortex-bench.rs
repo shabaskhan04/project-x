@@ -1,9 +1,13 @@
 //! Honest host benchmark for the Cortex runtime.
 //!
-//! Usage: cortex-bench [--records 1000] [--records 10000] ...
+//! Usage:
+//!   cortex-bench [--records 1000] [--records 10000] ...
+//!   cortex-bench --profile idle|sync|embeddings|agent|model|combined
+//!
 //! Synthetic data only. Host numbers are not Android numbers.
 
 use jarvis_cortex::context::ContextPacket;
+use jarvis_cortex::host::RuntimeHost;
 use jarvis_cortex::protocol::{CortexHost, CortexRuntime};
 use jarvis_graph::{Graph, ResolveOutcome};
 use jarvis_storage::retrieval::FakeEmbedder;
@@ -20,18 +24,25 @@ impl CortexHost for Host {
     }
 }
 
-fn rss_kb() -> u64 {
+fn status_kb(key: &str) -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
             s.lines()
-                .find(|l| l.starts_with("VmRSS:"))?
+                .find(|l| l.starts_with(key))?
                 .split_whitespace()
                 .nth(1)?
                 .parse()
                 .ok()
         })
         .unwrap_or(0)
+}
+fn rss_kb() -> u64 {
+    status_kb("VmRSS:")
+}
+/// Peak resident set size (VmHWM) for this process lifetime.
+fn peak_rss_kb() -> u64 {
+    status_kb("VmHWM:")
 }
 fn mem_available_kb() -> u64 {
     std::fs::read_to_string("/proc/meminfo")
@@ -67,20 +78,7 @@ fn timestamp() -> u128 {
         .unwrap_or(0)
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut sizes = vec![1000usize];
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--records" {
-            if let Some(n) = args.get(i + 1).and_then(|v| v.parse().ok()) {
-                sizes.push(n);
-            }
-            i += 1;
-        }
-        i += 1;
-    }
-    sizes.remove(0);
+fn record_benchmark(sizes: Vec<usize>) {
     println!("# Cortex host benchmark (synthetic data, host CPU; NOT an Android measurement)");
     println!("# host_mem_available_kb: {}", mem_available_kb());
     println!("# idle_rss_kb: {}", rss_kb());
@@ -104,10 +102,12 @@ fn main() {
         let t = Instant::now();
         let mut rt = CortexRuntime::open(cdb.to_str().unwrap(), gdb.to_str().unwrap()).unwrap();
         let startup_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let idle_after_open_kb = rss_kb();
         let t = Instant::now();
         let report =
             jarvis_cortex::sync::sync_all(&store, &mut rt.graph, &rt.db, now, 500).unwrap();
         let sync_secs = t.elapsed().as_secs_f64();
+        let hwm_after_sync_kb = peak_rss_kb();
         // Graph query latency (search), sampled for percentiles.
         let mut search_samples = vec![];
         for i in 0..20 {
@@ -119,7 +119,6 @@ fn main() {
             );
             search_samples.push(t.elapsed().as_secs_f64() * 1000.0);
         }
-        let search_ms = search_samples[0];
         // Keyword retrieval latency over the canonical store.
         let cfg = jarvis_storage::retrieval::Config {
             now,
@@ -139,18 +138,20 @@ fn main() {
             let _ = store.retrieve(&format!("semantic probe {}", i), &cfg, &FakeEmbedder);
             semantic_samples.push(t.elapsed().as_secs_f64() * 1000.0);
         }
-        // Traversal latency from the user entity.
-        let t = Instant::now();
+        // Traversal latency from the user entity, sampled for percentiles.
         let user = match rt.graph.resolve_entity("person", "entity0") {
             Ok(ResolveOutcome::Resolved(id)) => Some(id),
             Ok(ResolveOutcome::Created(id)) => Some(id),
             _ => None,
         };
-        let nodes = user
-            .and_then(|u| rt.graph.neighbors(u, 2, now).ok())
-            .map(|p| p.entities.len())
-            .unwrap_or(0);
-        let traverse_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let mut traverse_samples = vec![];
+        let mut nodes = 0usize;
+        for _ in 0..20 {
+            let t = Instant::now();
+            let path = user.and_then(|u| rt.graph.neighbors(u, 2, now).ok());
+            traverse_samples.push(t.elapsed().as_secs_f64() * 1000.0);
+            nodes = path.map(|p| p.entities.len()).unwrap_or(0);
+        }
         // End-to-end context packet build (local provider).
         let t = Instant::now();
         let packet = ContextPacket::build(
@@ -192,6 +193,14 @@ fn main() {
         let t = Instant::now();
         let _ = rt.dispatch(Some(&store), &raw, &mut host);
         let health_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let (embedding_vectors, embedding_bytes) = store.index_storage().unwrap_or((0, 0));
+        let graph_stats = rt.graph.stats().unwrap_or(jarvis_graph::Stats {
+            entities: 0,
+            relationships: 0,
+            decisions: 0,
+            open_conflicts: 0,
+            last_change_seq: 0,
+        });
         println!(
             "{}",
             json!({
@@ -204,20 +213,23 @@ fn main() {
                 "main_db_bytes": file_size(&main),
                 "cortex_db_bytes": file_size(&cdb),
                 "graph_db_bytes": file_size(&gdb),
+                "embedding_index_vectors": embedding_vectors,
+                "embedding_index_bytes": embedding_bytes,
                 "search_ms_stats": stats(search_samples),
                 "keyword_retrieval_ms_stats": stats(keyword_samples),
                 "semantic_path_ms_stats": stats(semantic_samples),
+                "traversal_ms_stats": stats(traverse_samples),
+                "traversal_entities": nodes,
                 "applied": report.applied,
                 "complete": report.complete,
-                "graph_entities": rt.graph.stats().unwrap().entities,
-                "graph_relationships": rt.graph.stats().unwrap().relationships,
-                "search_ms": search_ms,
-                "traversal_ms": traverse_ms,
-                "traversal_entities": nodes,
+                "graph_entities": graph_stats.entities,
+                "graph_relationships": graph_stats.relationships,
                 "context_packet_ms": packet_ms,
                 "context_packet_items": packet_ok,
                 "health_dispatch_ms": health_ms,
-                "peak_rss_kb_after_run": rss_kb(),
+                "idle_rss_kb": idle_after_open_kb,
+                "peak_rss_kb_after_sync": hwm_after_sync_kb,
+                "peak_rss_kb_after_run": peak_rss_kb(),
             })
         );
         let _ = Graph::open(":memory:");
@@ -225,4 +237,168 @@ fn main() {
         drop(store);
         let _ = std::fs::remove_dir_all(&base);
     }
+}
+
+/// Separate memory profiles. Each profile starts from a fresh process so
+/// `VmHWM` (peak RSS) reflects only that workload phase.
+fn profile(which: &str) {
+    let now = 1_800_000_000i64;
+    let base = std::env::temp_dir().join(format!("cortex-profile-{which}-{}", timestamp()));
+    let main = base.join("main.db");
+    let cdb = base.join("cortex.db");
+    let gdb = base.join("graph.db");
+    std::fs::create_dir_all(&base).unwrap();
+    let mut store = Store::open(main.to_str().unwrap()).unwrap();
+    let mut rt = CortexRuntime::open(cdb.to_str().unwrap(), gdb.to_str().unwrap()).unwrap();
+    let idle = rss_kb();
+    let mut detail = json!({});
+    match which {
+        "idle" => {}
+        "sync" => {
+            for k in 0..5000 {
+                let _ = store.fact(
+                    &format!("entity{}", k % 500),
+                    &format!("fact{}", k % 50),
+                    &format!("value-{k}"),
+                    now + k as i64,
+                    0.9,
+                );
+            }
+            let t = Instant::now();
+            let r = jarvis_cortex::sync::sync_all(&store, &mut rt.graph, &rt.db, now, 500).unwrap();
+            detail = json!({"applied": r.applied, "sync_seconds": t.elapsed().as_secs_f64()});
+        }
+        "embeddings" => {
+            let cfg = jarvis_storage::retrieval::Config {
+                now,
+                personal_recall: true,
+                ..Default::default()
+            };
+            for i in 0..100 {
+                let _ = store.fact(
+                    &format!("entity{}", i),
+                    "note",
+                    &format!("value-{i}"),
+                    now + i as i64,
+                    0.9,
+                );
+            }
+            let t = Instant::now();
+            for i in 0..50 {
+                let _ = store.retrieve(&format!("semantic probe {i}"), &cfg, &FakeEmbedder);
+            }
+            let (v, b) = store.index_storage().unwrap_or((0, 0));
+            detail = json!({"retrieval_calls": 50, "embedding_vectors": v, "embedding_bytes": b, "seconds": t.elapsed().as_secs_f64()});
+        }
+        "agent" => {
+            let mut host = RuntimeHost::from_env(
+                now,
+                gdb.to_str().unwrap(),
+                cdb.to_str().unwrap(),
+                Some(main.to_str().unwrap()),
+            );
+            let t = Instant::now();
+            let out = host
+                .run_agent("planning", "collect data then write report")
+                .unwrap();
+            detail = json!({"mode": out["mode"], "status": out["status"], "seconds": t.elapsed().as_secs_f64()});
+        }
+        "model" => {
+            let mut host = RuntimeHost::from_env(
+                now,
+                gdb.to_str().unwrap(),
+                cdb.to_str().unwrap(),
+                Some(main.to_str().unwrap()),
+            );
+            std::env::set_var("CORTEX_AGENT_MODE", "model");
+            let t = Instant::now();
+            let out = host.run_agent("planning", "collect data then write report");
+            detail = json!({
+                "configured": host.local_model.is_some(),
+                "result": out.as_ref().map(|o| json!({"mode": o["mode"], "status": o["status"], "model_used": o["model_used"], "fallback": o["fallback"]})).unwrap_or_else(|e| json!({"error": e})),
+                "seconds": t.elapsed().as_secs_f64()
+            });
+        }
+        "combined" => {
+            for k in 0..2000 {
+                let _ = store.fact(
+                    &format!("entity{}", k % 200),
+                    &format!("fact{}", k % 20),
+                    &format!("value-{k}"),
+                    now + k as i64,
+                    0.9,
+                );
+            }
+            let t = Instant::now();
+            let r = jarvis_cortex::sync::sync_all(&store, &mut rt.graph, &rt.db, now, 500).unwrap();
+            let cfg = jarvis_storage::retrieval::Config {
+                now,
+                personal_recall: true,
+                ..Default::default()
+            };
+            let _ = store.retrieve("value 42", &cfg, &FakeEmbedder);
+            let _ = ContextPacket::build(
+                &store,
+                &rt.graph,
+                "value 42",
+                "local",
+                now,
+                &FakeEmbedder,
+                4000,
+            );
+            let mut host = RuntimeHost::from_env(
+                now,
+                gdb.to_str().unwrap(),
+                cdb.to_str().unwrap(),
+                Some(main.to_str().unwrap()),
+            );
+            let out = host
+                .run_agent("planning", "collect data then write report")
+                .unwrap();
+            detail = json!({"applied": r.applied, "agent_mode": out["mode"], "seconds": t.elapsed().as_secs_f64()});
+        }
+        other => {
+            eprintln!("unknown profile: {other}");
+            std::process::exit(2);
+        }
+    }
+    println!(
+        "{}",
+        json!({
+            "profile": which,
+            "host_mem_available_kb": mem_available_kb(),
+            "idle_rss_kb": idle,
+            "rss_kb": rss_kb(),
+            "peak_rss_kb": peak_rss_kb(),
+            "detail": detail,
+            "note": "Host process measurement only; NOT an Android device measurement."
+        })
+    );
+    drop(rt);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pos) = args.iter().position(|a| a == "--profile") {
+        let which = args.get(pos + 1).map(String::as_str).unwrap_or("idle");
+        profile(which);
+        return;
+    }
+    let mut sizes = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--records" {
+            if let Some(n) = args.get(i + 1).and_then(|v| v.parse().ok()) {
+                sizes.push(n);
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    if sizes.is_empty() {
+        sizes.push(1000);
+    }
+    record_benchmark(sizes);
 }

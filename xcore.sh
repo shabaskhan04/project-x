@@ -8,9 +8,10 @@
 #   xcore stop | restart    stop or restart the background gateway
 #   xcore dashboard         start or stop the local dashboard
 #
-# Setup asks for the required services: Groq cloud key, Telegram bot token
-# and Supabase dashboard settings. Press Enter to stay offline and add them
-# later with xcore setup.
+# Setup asks for the cloud provider key (Groq by default; Gemini, OpenRouter,
+# Cerebras, OpenAI or a custom endpoint with XCORE_CLOUD_KIND), Telegram bot
+# token and Supabase dashboard settings. No local model file is required.
+# Press Enter to stay offline and add services later with xcore setup.
 # Settings and the API key live outside the repository, in a private file.
 set -euo pipefail
 umask 077
@@ -40,6 +41,9 @@ else
 fi
 GROQ_KEY=""
 GROQ_MODEL=""
+CLOUD_KIND="groq"
+CLOUD_PROFILE="groq"
+CLOUD_URL=""
 BOT_TOKEN=""
 SUPABASE_URL=""
 SUPABASE_ANON_KEY=""
@@ -385,16 +389,40 @@ voice_tools_ok() {
 }
 
 ask_key() {
-  local key="" model="" tmp="" code=""
-  local current="${JARVIS_CLOUD_KEY:-}" current_model="${JARVIS_CLOUD_MODEL:-$DEFAULT_MODEL}"
+  local key="" model="" tmp="" code="" label="Groq" profile="groq"
+  local kind="${XCORE_CLOUD_KIND:-${CLOUD_KIND:-${JARVIS_CLOUD_PROFILE:-groq}}}"
+  case "$kind" in google|"gemini") kind="gemini";; esac
+  case "$kind" in groq|"gemini"|openrouter|cerebras|openai|custom) ;; *)
+    say "Unknown cloud provider kind: $kind. Supported: groq, gemini, openrouter, cerebras, openai, custom."
+    kind="groq"
+    ;;
+  esac
+  local current="${JARVIS_CLOUD_KEY:-}" current_model="${JARVIS_CLOUD_MODEL:-}"
+  local models_url="" default_model="" custom_url="${XCORE_CLOUD_URL:-${CLOUD_URL:-}}"
+  case "$kind" in
+    groq) label="Groq"; profile="groq"; models_url="https://api.groq.com/openai/v1/models"; default_model="$DEFAULT_MODEL" ;;
+    gemini) label="Gemini"; profile="google"; models_url="https://generativelanguage.googleapis.com/v1beta/openai/models" ;;
+    openrouter) label="OpenRouter"; profile="openrouter"; models_url="https://openrouter.ai/api/v1/models" ;;
+    cerebras) label="Cerebras"; profile="cerebras"; models_url="https://api.cerebras.ai/v1/models"; default_model="gpt-oss-120b" ;;
+    openai) label="OpenAI"; profile="openai"; models_url="https://api.openai.com/v1/models" ;;
+    custom) label="Custom"; profile="custom"
+      if [ -z "$custom_url" ]; then
+        say "Custom provider needs XCORE_CLOUD_URL (https://.../v1/chat/completions)."
+        GROQ_KEY=""; GROQ_MODEL=""; return 0
+      fi
+      models_url="${custom_url%/chat/completions}/models" ;;
+  esac
+  if [ -n "${XCORE_CLOUD_MODEL:-}" ]; then default_model="${XCORE_CLOUD_MODEL}"; fi
   while true; do
-    if [ -n "${XCORE_GROQ_KEY:-}" ]; then
+    if [ -n "${XCORE_CLOUD_KEY:-}" ]; then
+      key="$XCORE_CLOUD_KEY"
+    elif [ -n "${XCORE_GROQ_KEY:-}" ]; then
       key="$XCORE_GROQ_KEY"
     elif [ -t 0 ]; then
       if [ -n "$current" ]; then
-        read -r -s -p "Groq API key (required; hidden, Enter keeps saved key, type 'off' to disable): " key
+        read -r -s -p "$label API key (hidden, Enter keeps saved key, type 'off' to disable): " key
       else
-        read -r -s -p "Groq API key (required; hidden, press Enter to stay offline): " key
+        read -r -s -p "$label API key (hidden, press Enter to stay offline): " key
       fi
       echo
     else
@@ -403,57 +431,70 @@ ask_key() {
     key=${key//[[:space:]]/}
     if [ -z "$key" ] && [ -n "$current" ]; then
       GROQ_KEY="$current"
-      GROQ_MODEL="$current_model"
-      say "Keeping the saved Groq key. Model: $GROQ_MODEL"
+      GROQ_MODEL="${current_model:-$default_model}"
+      CLOUD_KIND="$kind"; CLOUD_PROFILE="$profile"; CLOUD_URL="$custom_url"
+      say "Keeping the saved $label key. Model: $GROQ_MODEL"
       return 0
     fi
-    if [ "$key" = "off" ] || [ "$key" = "OFF" ] || [ "$key" = "none" ]; then
+    if [ "$key" = "off" ] || [ "$key" = "OFF" ] || [ "$key" = none ]; then
       key=""
     fi
     if [ -z "$key" ]; then
       GROQ_KEY=""
       GROQ_MODEL=""
+      CLOUD_KIND="$kind"; CLOUD_PROFILE="$profile"; CLOUD_URL="$custom_url"
       say "Cloud not set up (required). Local rules, memory, reminders and the queue still work offline."
       return 0
     fi
-    if ! [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]]; then
-      say "That key has unexpected characters. Paste only the Groq key."
+    if ! [[ "$key" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+      say "That key has unexpected characters. Paste only the $label API key."
       key=""
-      if [ ! -t 0 ] || [ -n "${XCORE_GROQ_KEY:-}" ]; then
-        GROQ_KEY=""
-        GROQ_MODEL=""
-        return 0
+      if [ ! -t 0 ] || [ -n "${XCORE_CLOUD_KEY:-}${XCORE_GROQ_KEY:-}" ]; then
+        GROQ_KEY=""; GROQ_MODEL=""; return 0
       fi
       continue
     fi
     tmp=$(mktemp)
     code=$(printf 'header = "Authorization: Bearer %s"\n' "$key" |
       curl -sS --max-time 15 -K - -o "$tmp" -w '%{http_code}' \
-        https://api.groq.com/openai/v1/models 2>/dev/null || true)
+        "$models_url" 2>/dev/null || true)
     if [ "$code" = "200" ]; then
-      model=$(pick_model "$tmp")
-      [ -n "$model" ] || model="$DEFAULT_MODEL"
+      if [ "$kind" = "groq" ]; then
+        model=$(pick_model "$tmp")
+      fi
+      if [ -z "$model" ] && [ -n "$current_model" ]; then model="$current_model"; fi
+      if [ -z "$model" ] && [ -n "${XCORE_CLOUD_MODEL:-}" ]; then model="$XCORE_CLOUD_MODEL"; fi
+      if [ -z "$model" ]; then model="$default_model"; fi
+      if [ -z "$model" ] && [ -t 0 ]; then
+        read -r -p "$label model ID (for example a current chat model): " model || true
+        model=${model//[[:space:]]/}
+      fi
       rm -f "$tmp"
+      if [ -z "$model" ]; then
+        say "$label key accepted, but no model is selected. Set XCORE_CLOUD_MODEL and run setup again."
+        GROQ_KEY=""; GROQ_MODEL=""; CLOUD_KIND="$kind"; CLOUD_PROFILE="$profile"; CLOUD_URL="$custom_url"
+        return 0
+      fi
       GROQ_KEY="$key"
       GROQ_MODEL="$model"
-      say "Groq key accepted. Model: $model"
+      CLOUD_KIND="$kind"; CLOUD_PROFILE="$profile"; CLOUD_URL="$custom_url"
+      say "$label key accepted. Model: $model"
       return 0
     fi
     rm -f "$tmp"
     if [ "$code" = "401" ] || [ "$code" = "403" ]; then
-      say "Groq rejected that key (HTTP $code)."
+      say "$label rejected that key (HTTP $code)."
       key=""
-      if [ ! -t 0 ] || [ -n "${XCORE_GROQ_KEY:-}" ]; then
-        GROQ_KEY=""
-        GROQ_MODEL=""
-        return 0
+      if [ ! -t 0 ] || [ -n "${XCORE_CLOUD_KEY:-}${XCORE_GROQ_KEY:-}" ]; then
+        GROQ_KEY=""; GROQ_MODEL=""; return 0
       fi
       continue
     fi
-    model="${XCORE_GROQ_MODEL:-$DEFAULT_MODEL}"
-    say "Could not verify the key now (HTTP ${code:-no response}). Keeping it with model $model."
+    model="${XCORE_CLOUD_MODEL:-${current_model:-$default_model}}"
+    say "Could not verify the key now (HTTP ${code:-no response}). Keeping it with model ${model:-unset}."
     GROQ_KEY="$key"
     GROQ_MODEL="$model"
+    CLOUD_KIND="$kind"; CLOUD_PROFILE="$profile"; CLOUD_URL="$custom_url"
     return 0
   done
 }
@@ -626,15 +667,15 @@ ask_embedding() {
     EMBED_MODEL=""
     EMBED_PORT="$current_port"
     EMBED_URL="http://127.0.0.1:$EMBED_PORT/v1/embeddings"
-    say "Embeddings: using the running local server on port $EMBED_PORT (required)."
+    say "Embeddings: using the running local server on port $EMBED_PORT (optional)."
     return 0
   fi
-  say "Embeddings (required): use a local llama.cpp embedding model such as bge-small-en-v1.5 Q8."
+  say "Embeddings (optional): use a local llama.cpp embedding model such as bge-small-en-v1.5 Q8, or a loopback embedding URL. Keyword search works without embeddings."
   while true; do
-    read -r -p "Embedding GGUF path or loopback URL (required; Enter stays offline): " input || true
+    read -r -p "Embedding GGUF path or loopback URL (optional; Enter uses keyword search): " input || true
     input=${input//[[:space:]]/}
     if [ -z "$input" ]; then
-      say "Embeddings not set up (required). Local text search stays available."
+      say "Embeddings not set up (optional). Local keyword search stays available."
       return 0
     fi
     if [ "$input" = "off" ] || [ "$input" = "OFF" ] || [ "$input" = none ]; then
@@ -727,8 +768,7 @@ ask_voice() {
     say "Voice needs these tools on PATH:$missing_bins"
   fi
   if [ -z "$VOICE_MODEL" ] || [ -n "$missing_bins" ]; then
-    say "Voice not fully set up (required)."
-    add_missing "voice"
+    say "Voice not fully set up (optional; local rules and text chat still work)."
   else
     say "Voice: Whisper model and tools are set."
   fi
@@ -976,8 +1016,7 @@ verify_voice() {
     fi
   fi
   if [ -n "$fail" ]; then
-    say "Voice not verified: $fail (required)."
-    add_missing "voice"
+    say "Voice not verified: $fail (optional)."
   else
     say "Voice: Whisper model, tools and gateway voice status verified."
   fi
@@ -1084,12 +1123,23 @@ stop_embedder() {
   fi
 }
 
+cloud_label() {
+  case "${CLOUD_KIND:-${JARVIS_CLOUD_PROFILE:-groq}}" in
+    google|"gemini") printf 'Gemini' ;;
+    openrouter) printf 'OpenRouter' ;;
+    cerebras) printf 'Cerebras' ;;
+    openai) printf 'OpenAI' ;;
+    custom) printf 'custom provider' ;;
+    *) printf 'Groq' ;;
+  esac
+}
+
 configure_after_start() {
   local out=""
   if [ -n "${GROQ_KEY:-}" ]; then
     if (cd "$DATA_DIR" && "$JARVIS" cloud on >/dev/null 2>&1); then
-      say "Cloud: on with Groq (policy always). Settings: $ENV_FILE (mode 600)."
-      say "Open questions go to Groq. Vault values never leave this machine."
+      say "Cloud: on with $(cloud_label) (policy always). Settings: $ENV_FILE (mode 600)."
+      say "Open questions go to $(cloud_label). Vault values never leave this machine."
     else
       say "Cloud: key saved, but the cloud switch did not turn on (required)."
       add_missing "cloud"
@@ -1119,26 +1169,22 @@ configure_after_start() {
       start_embedder >/dev/null 2>&1 || true
     fi
     if [ -n "${EMBED_MODEL:-}" ] && ! embedder_healthy; then
-      say "Embedding server is not running (required). See $DATA_DIR/embedder.log"
-      add_missing "embeddings"
+      say "Embedding server is not running (optional). See $DATA_DIR/embedder.log"
     else
       (cd "$DATA_DIR" && "$JARVIS" indexing step >/dev/null 2>&1) || true
       if (cd "$DATA_DIR" && "$JARVIS" embedding 2>/dev/null) | grep -q '"enabled":true'; then
         say "Embeddings: on with $EMBED_MODEL_NAME at $EMBED_URL."
       else
-        say "Embeddings could not be enabled (required)."
-        add_missing "embeddings"
+        say "Embeddings could not be enabled (optional). Keyword search works."
       fi
     fi
   else
     if (cd "$DATA_DIR" && "$JARVIS" embedding 2>/dev/null) | grep -q '"enabled":true' && embedder_healthy; then
       say "Embeddings: on (saved configuration)."
     elif [ -n "${EMBED_URL:-}" ]; then
-      say "Embedding server is not running (required). See $DATA_DIR/embedder.log"
-      add_missing "embeddings"
+      say "Embedding server is not running (optional). See $DATA_DIR/embedder.log"
     else
-      say "Embeddings not set up (required)."
-      add_missing "embeddings"
+      say "Embeddings not set up (optional). Keyword search works."
     fi
   fi
   if [ -n "${GOOGLE_ID:-}" ]; then
@@ -1172,7 +1218,7 @@ finish_setup_summary() {
   else
     say "  All required services are set up."
   fi
-  say "Optional: local chat model (not needed); Linux coding worker (can be set up later)."
+  say "Optional: local chat model (R1, add-on), embeddings, voice and Linux coding worker."
 }
 
 ask_supabase() {
@@ -1303,16 +1349,19 @@ ask_supabase() {
 }
 
 write_env() {
-  local tmp="$DATA_DIR/.env.sh.tmp" extras=""
+  local tmp="$DATA_DIR/.env.sh.tmp" extras="" profile="${CLOUD_PROFILE:-groq}"
   if [ -f "$ENV_FILE" ]; then
-    extras=$(grep -vE '^export (JARVIS_CLOUD_(PROFILE|KEY|MODEL|POLICY|PROBE_A|PROBE_B|TIMEOUT_MS|TOKENS|MICROS|CALL_MICROS)|JARVIS_BOT_TOKEN|JARVIS_PORT|JARVIS_DASHBOARD_PORT|JARVIS_LAN|XCORE_EMBED_MODEL|XCORE_EMBED_PORT|XCORE_EMBED_URL|XCORE_EMBED_MODEL_NAME|WHISPER_MODEL|JARVIS_VOICE_REPLY|JARVIS_INPUT|JARVIS_MIC|JARVIS_KEY|JARVIS_BUTTON|JARVIS_PIPER|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|SUPABASE_URL|SUPABASE_ANON_KEY|SUPABASE_TOKEN|JARVIS_DEVICE|JARVIS_RECOVERY|JARVIS_MAIL_KEY)=' "$ENV_FILE" 2>/dev/null |
+    extras=$(grep -vE '^export (JARVIS_CLOUD_(PROFILE|URL|KEY|MODEL|POLICY|PROBE_A|PROBE_B|TIMEOUT_MS|TOKENS|MICROS|CALL_MICROS)|JARVIS_BOT_TOKEN|JARVIS_PORT|JARVIS_DASHBOARD_PORT|JARVIS_LAN|XCORE_EMBED_MODEL|XCORE_EMBED_PORT|XCORE_EMBED_URL|XCORE_EMBED_MODEL_NAME|WHISPER_MODEL|JARVIS_VOICE_REPLY|JARVIS_INPUT|JARVIS_MIC|JARVIS_KEY|JARVIS_BUTTON|JARVIS_PIPER|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|SUPABASE_URL|SUPABASE_ANON_KEY|SUPABASE_TOKEN|JARVIS_DEVICE|JARVIS_RECOVERY|JARVIS_MAIL_KEY)=' "$ENV_FILE" 2>/dev/null |
       grep -v -e '^# Project-X local settings' -e '^# Edit limits below' || true)
   fi
   {
     say "# Project-X local settings. Private: do not commit or share."
     say "# Edit limits below, then run: xcore restart"
     if [ -n "$GROQ_KEY" ]; then
-      printf 'export JARVIS_CLOUD_PROFILE=groq\n'
+      printf 'export JARVIS_CLOUD_PROFILE=%s\n' "$profile"
+      if [ -n "${CLOUD_URL:-}" ]; then
+        printf 'export JARVIS_CLOUD_URL=%q\n' "$CLOUD_URL"
+      fi
       printf 'export JARVIS_CLOUD_KEY=%q\n' "$GROQ_KEY"
       printf 'export JARVIS_CLOUD_MODEL=%q\n' "$GROQ_MODEL"
       printf 'export JARVIS_CLOUD_POLICY=always\n'
@@ -1415,7 +1464,7 @@ load_env() {
       XCORE_EMBED_URL XCORE_EMBED_MODEL_NAME WHISPER_MODEL JARVIS_VOICE_REPLY \
       JARVIS_INPUT JARVIS_MIC JARVIS_KEY JARVIS_BUTTON JARVIS_PIPER \
       GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET SUPABASE_URL SUPABASE_ANON_KEY \
-      SUPABASE_TOKEN JARVIS_DEVICE JARVIS_RECOVERY JARVIS_MAIL_KEY
+      SUPABASE_TOKEN JARVIS_DEVICE JARVIS_RECOVERY JARVIS_MAIL_KEY JARVIS_CLOUD_URL
     set -a
     # shellcheck disable=SC1090
     . "$ENV_FILE"
@@ -1426,6 +1475,13 @@ load_env() {
     if [ "$_load_bot_set" = "1" ]; then
       export JARVIS_BOT_TOKEN="$_load_bot"
     fi
+    case "${JARVIS_CLOUD_PROFILE:-groq}" in
+      google|"gemini") CLOUD_KIND="gemini"; CLOUD_PROFILE="google" ;;
+      groq) CLOUD_KIND="groq"; CLOUD_PROFILE="groq" ;;
+      openrouter|cerebras|openai|custom) CLOUD_KIND="${JARVIS_CLOUD_PROFILE}"; CLOUD_PROFILE="${JARVIS_CLOUD_PROFILE}" ;;
+      *) CLOUD_KIND="groq"; CLOUD_PROFILE="groq" ;;
+    esac
+    CLOUD_URL="${JARVIS_CLOUD_URL:-}"
   fi
 }
 
@@ -1760,10 +1816,12 @@ start_dashboard() {
 
 setup() {
   say "Project-X setup"
-  say "X answers offline for rules, memory and reminders. Groq answers open questions when cloud is on."
-  say "Required: cloud, embeddings, dashboard, Telegram, voice, MCP tools and morning brief,"
+  say "Cloud-first assistant: an authorized cloud provider answers open questions, planning and agents."
+  say "Without a provider, X runs offline with rules, memory, reminders, search and the deferred queue."
+  say "Cloud kinds: groq, gemini, openrouter, cerebras, openai or custom (XCORE_CLOUD_KIND)."
+  say "Required: cloud, dashboard, Telegram, MCP tools and morning brief,"
   say "Google accounts, backup and sync, encrypted relay, LAN HTTP, laptop tools and the second A10."
-  say "Optional: local chat model (not needed) and Linux coding worker (can be set up later)."
+  say "Optional: embeddings, voice, local chat model (R1) and Linux coding worker. No GGUF is required."
   say "Press Enter at a prompt to stay offline and add the service later with: $LAUNCHER setup"
   say ""
   load_env

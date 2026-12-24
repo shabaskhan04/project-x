@@ -1609,3 +1609,14 @@ Host checks: `cargo test --workspace --no-fail-fast` 211 passed, 0 failed
 Not done: gateway chat routes, dashboard views, real model host adapter,
 Android builds, phone tests. Details and state:
 `docs/cortex/IMPLEMENTATION_STATE.md`, `docs/cortex/FINAL_REPORT.md`.
+
+## 2026-12-24 — Cloud-first architecture change
+
+The owner changed Project X to cloud-first intelligence with an offline
+deterministic core. R1/local inference is preserved as an optional disabled
+add-on. Provider routing, role-aware peer inference, agent configs,
+setup/packaging, dashboard provider controls, docs and tests were updated and
+verified on host (230 tests, E2E, setup test, Android archives, dashboard
+build). Live cloud calls and physical phones are unverified. See
+`docs/cortex/CLOUD_FIRST_ARCHITECTURE.md` and
+`docs/cortex/RELEASE_READINESS.md`.

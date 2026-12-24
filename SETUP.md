@@ -4,14 +4,21 @@
 
 The sections below cover the source and rooted-device installations.
 
-**Required services in the full setup:** cloud provider, embeddings, dashboard,
-Telegram, voice, MCP tools and morning brief, Google accounts and OAuth,
-Supabase backup and sync, encrypted relay, LAN HTTP access and laptop tools.
-The full setup also requires a second A10 compute node. Its pairing is
-host-tested only and is not wired into chat yet. **Optional:** a local chat
-model (R1/Qwen) is not needed, and the Linux coding worker can be set up later.
-Press Enter at a setup prompt to stay offline and add the service later with
-`xcore setup`.
+**Architecture:** cloud-first assistant with an offline-capable deterministic
+core. Device A (X Core) owns provider credentials, routing, identity, memory,
+Telegram, voice and device control. Device B (X Cortex) runs the eight agents
+and graph and sends model requests through Device A over mTLS; it never holds
+provider keys. **No local conversational model is required, downloaded or
+started by default.** R1/llama.cpp is an optional add-on with explicit config.
+
+**Required services in the full setup:** cloud provider, dashboard, Telegram,
+MCP tools and morning brief, Google accounts and OAuth, Supabase backup and
+sync, encrypted relay, LAN HTTP access and laptop tools. The full setup also
+requires a second A10 compute node. Its pairing is host-tested only and is not
+wired into chat yet. **Optional:** embeddings, voice (Whisper), the R1 local
+add-on and the Linux coding worker. Press Enter at a setup prompt to stay
+offline and add a service later with `xcore setup`. Without a provider, rules,
+memory, reminders, search and the deferred queue still work.
 
 - **Part A: Linux** — a laptop or desktop. This is the development machine and
   the optional heavy worker.
@@ -55,7 +62,7 @@ the script can. Input is hidden where a value is private. Press Enter to stay
 offline and add a part later, or type `off` to clear a saved value. Setup
 writes the values to the private `env.sh` (mode 600).
 
-- **Cloud:** Groq key. Setup sets policy `always` and runs `jarvis cloud on`. If the switch does not turn on, setup reports cloud as missing.
+- **Cloud:** provider kind (`XCORE_CLOUD_KIND`; default `groq`, also `gemini`, `openrouter`, `cerebras`, `openai`, `custom`) and API key. Setup verifies the key against the provider model endpoint, sets policy `always` and runs `jarvis cloud on`. If the switch does not turn on, setup reports cloud as missing. Providers added later default to cost `unknown`; mark `cost: free` only after verifying entitlement. Device B never stores this key.
 - **Telegram:** bot token. After the gateway starts, setup calls the Telegram
   `getMe` endpoint. It reports Telegram as set up only when Telegram accepts
   the token. Pair after setup with `xcore pair`.
@@ -73,15 +80,13 @@ writes the values to the private `env.sh` (mode 600).
   as set up only when Supabase returns the owner UUID. It reports the encrypted
   relay as set up only when the mail key is saved and this Supabase check
   passes.
-- **Embeddings:** path to a local GGUF model (for example bge-small-en-v1.5 Q8)
-  or a loopback URL. Setup starts `llama-server --embedding`, sets the
-  embedding endpoint, restarts the gateway if needed, and activates the index.
-- **Voice:** Whisper model path, tool check (`whisper-cli`, `ffmpeg`,
-  `espeak-ng`) and optional button input settings. Setup sets voice reply on.
-  After start, setup runs the tools with `--help` or `-version` and calls
-  `jarvis voice status`. It reports voice as set up only when the model file is
-  readable and non-empty, the tools run, any saved input device exists, and the
-  gateway reports the voice button as configured.
+- **Embeddings (optional):** path to a local embedding GGUF or loopback URL,
+  or skip with Enter to use keyword-only search. Cloud embeddings are configured
+  separately in the provider manager. Setup never requires an embedding model.
+- **Voice (optional):** Whisper model path, tool check (`whisper-cli`, `ffmpeg`,
+  `espeak-ng`) and optional button input settings. Setup sets voice reply on
+  when a model is provided. Missing voice is reported as optional, not a
+  blocker for text operation.
 - **MCP tools:** path to `mcp.json`. Setup copies it into the private data
   directory and checks that at least one enabled server has an approved tool
   and a usable transport (an `https://` URL with an `https://` probe, or an
@@ -116,9 +121,14 @@ print plain text, not raw JSON. The same `/status`, `/help`, `/tasks`,
 `/reminders`, `/nodes`, `/jobs`, `/remind` and `/schedule` commands also work in
 dashboard chat.
 
-- **Groq cloud:** API key. With a key, it sets `JARVIS_CLOUD_PROFILE=groq`,
-  `JARVIS_CLOUD_POLICY=always`, probes and limits, and runs `jarvis cloud on`.
-  X uses Groq for open questions and keeps local rules working offline.
+- **Cloud:** provider kind (default `groq`; `gemini`, `openrouter`, `cerebras`,
+  `openai` or `custom` via `XCORE_CLOUD_KIND`, with optional
+  `XCORE_CLOUD_MODEL`/`XCORE_CLOUD_URL`) and API key. With a key, setup writes
+  the matching profile endpoint and `JARVIS_CLOUD_POLICY=always`, probes the
+  provider's model endpoint, and runs `jarvis cloud on`. Automatic routing is
+  cloud-first and never silently uses paid models; mark a provider `free` only
+  after verifying entitlement. X keeps local rules and the queue working
+  offline.
 - **Telegram:** bot token from `@BotFather`. Setup saves `JARVIS_BOT_TOKEN` in
   `env.sh`. Pair your phone after setup with `xcore pair`.
 - **Dashboard:** Supabase project URL, the public anon key and the owner Auth
@@ -299,16 +309,22 @@ paused, so resume it during setup:
 "$bin" brief pause
 ```
 
-### A7. Cloud providers (required; current code default is off)
+### A7. Cloud providers (recommended; cloud-first architecture)
 
-A cloud provider is required in the full setup. Offline rules, memory,
-reminders and the offline queue still work without network. Zero-cost mode is
-the current default. A fresh database starts with cloud off and policy `never`.
-A profile fills only the API format and HTTPS URL. See
-[docs/providers.md](docs/providers.md) for the five profiles.
+An authorized cloud provider supplies the assistant's cloud-first intelligence.
+Without one, offline rules, memory, reminders, keyword search and the deferred
+queue still work (deterministic mode). A fresh database starts with cloud off
+and policy `never`. Supported kinds: `groq`, `gemini`/`google`, `openrouter`,
+`cerebras`, `openai`, `anthropic`, `xai`, `custom` and `local`; set
+`XCORE_CLOUD_KIND` during `xcore setup` or add providers with
+`jarvis providers add`. All cloud providers default to cost `unknown`;
+`automatic` routing is cloud-first (free, then unknown, never explicitly paid)
+and `free_only` routes only to providers explicitly marked free. No provider is
+assumed free without verified configuration. Device B never stores these keys.
+See [docs/providers.md](docs/providers.md).
 
 ```bash
-export JARVIS_CLOUD_PROFILE=groq
+export JARVIS_CLOUD_PROFILE=groq     # google for Gemini
 export JARVIS_CLOUD_KEY=...        # keep private, not in history
 export JARVIS_CLOUD_MODEL=...
 export JARVIS_CLOUD_POLICY=ask
@@ -328,7 +344,11 @@ Start the gateway with those variables set, then use the local CLI:
 Read [docs/stage-08.md](docs/stage-08.md) for probes, limits and masking.
 An API key does not prove that use is free. Confirm a free entitlement with no
 metered overage before you enable it. No profile upgrades automatically or
-falls back to a paid model.
+falls back to a paid model. A provider marked free at `unknown` is skipped in
+`free_only` mode; verify entitlement first. The gateway uses bounded
+non-streaming requests (redaction, budgets and JSON validation finish before
+delivery); provider SSE capability is reported but not consumed. Live cloud
+calling requires owner credentials and was not exercised in this pass.
 
 ### A8. Telegram (required)
 
@@ -339,7 +359,7 @@ Commands include `/status`, `/help`, `/tasks`, `/approve ID`, `/resume ID`,
 access for sensitive use. Full rules are in
 [docs/stage-06.md](docs/stage-06.md).
 
-### A9. Voice (required)
+### A9. Voice (optional; independent of cloud inference)
 
 Install `ffmpeg` with `libopus`, `whisper-cli` from whisper.cpp and
 `espeak-ng`. Set `WHISPER_MODEL` to a local tiny model. Set
@@ -506,10 +526,13 @@ adb shell su -c 'cd /data/adb/jarvis && ./current/jarvis doctor'
 each probe. `AMBER` means unverified or degraded; check the line and the hint.
 Record real phone output only.
 
-### B5. Add models (embedding is required; local chat model is optional)
+### B5. Add models (all model files are optional)
 
-Model files are not included. Download them from a source you trust. The phone
-needs `curl` and free storage. Run from the data directory:
+No model is enabled or needed by default. Cloud-first operation requires no
+GGUF. R1/llama.cpp is a separate optional add-on archive; embeddings and voice
+are independently optional. Model files are not included. Download them from a
+source you trust. The phone needs `curl` and free storage. Run from the data
+directory:
 
 ```bash
 cd /data/adb/jarvis
@@ -522,11 +545,12 @@ cd /data/adb/jarvis
 hex SHA-256. It resumes a partial `.part` file, verifies the hash and refuses a
 mismatch. The file lands in `/data/adb/jarvis/models/`.
 
-No model is enabled by default. The embedding model is required in the full
-setup. The local chat model is optional. Voice requires a Whisper model. To
-enable one, edit `/data/adb/jarvis/services.toml`. Start from `current/profiles/s1.toml`, check
-the binary path, model path, port, thread count and memory estimate for your
-phone, then restart (reboot, or stop and restart `jarvisd`). On a 2 GB phone,
+The standard Primary archive has no llama binaries and no local profile; it
+keeps voice tools and espeak data. To run a local model, unpack the optional
+`jarvis-local-inference-<version>-<arch>.tar.zst` add-on, explicitly register
+a model and set routing to `local_preferred` or `offline_only`; see
+`README-local-inference.md`. Keep the model path, port, thread count and memory
+estimate checked for your phone. On a 2 GB phone,
 run only one heavy process at a time. Values such as `rss_mb` and `warm_s` in
 the profile are estimates.
 
@@ -549,7 +573,7 @@ Common variables:
 | `JARVIS_VOICE_REPLY` | `1` adds best-effort audio replies |
 | `WHISPER_MODEL` | Local speech model for Telegram voice notes |
 | `JARVIS_INPUT`, `JARVIS_MIC`, `JARVIS_KEY`, `JARVIS_BUTTON` | Button device, microphone command, key code and tap mode |
-| `JARVIS_CLOUD_PROFILE`, `JARVIS_CLOUD_KEY`, `JARVIS_CLOUD_MODEL`, `JARVIS_CLOUD_POLICY` | Cloud provider profile and policy. Required in the full setup; current code off by default |
+| `JARVIS_CLOUD_PROFILE`, `JARVIS_CLOUD_URL`, `JARVIS_CLOUD_KEY`, `JARVIS_CLOUD_MODEL`, `JARVIS_CLOUD_POLICY` | Cloud provider profile/endpoint, model and policy. Cloud is off by default; `automatic` routing is cloud-first |
 | `JARVIS_CLOUD_TOKENS`, `JARVIS_CLOUD_MICROS`, `JARVIS_CLOUD_CALL_MICROS` | Daily and per-call limits |
 | `JARVIS_CLOUD_CONTEXT` | `recent` sends at most the last 3 safe user turns for a general question, excluding commands, blocked requests and memory captures; default none. The turn records `context_sent` |
 | `JARVIS_CLOUD_PERSONAL` | `queue` opts personal recall misses into the cloud queue; default keeps them local |
@@ -573,7 +597,7 @@ Send `/pair CODE` in a private chat with the bot within five minutes.
 
 **Voice.** Install `whisper-cli`, `ffmpeg` with `libopus`, `espeak-ng` and a
 capture/playback tool (`tinycap`/`tinyplay` or Termux). Set `WHISPER_MODEL` and
-the input variables. Voice is required in the full setup; the current code starts it off until configured. It needs about 120-160 MB
+the input variables. Voice is optional and independent of cloud inference; the current code starts it off until configured. It needs about 120-160 MB
 transient for Whisper and 10-20 MB transient for espeak. The gateway itself
 uses about 25-50 MB and the optional embedder about 60-90 MB. Check the real button events,
 gain and latency as described in [docs/stage-07.md](docs/stage-07.md) and

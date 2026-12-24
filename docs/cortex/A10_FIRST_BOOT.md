@@ -164,3 +164,48 @@ text is refused.
   from Device A to rebuild.
 - Canonical Device A data is unaffected by Cortex rollback; back up Device A
   with the existing backup path before upgrades.
+
+## 7. Release-candidate archives (2026-12-23)
+
+Local host-built archives (not committed; copy them to the phone):
+
+- Primary: `dist/jarvis-0.1.0-{aarch64,armv7}.tar.zst`
+- Cortex: `dist/jarvis-cortex-0.1.0-{aarch64,armv7}.tar.zst`
+- Checksums: `dist/android-SHA256SUMS` (see [RELEASE_READINESS.md](RELEASE_READINESS.md)
+  for the exact SHA-256 values).
+
+Install order on rooted devices:
+
+```sh
+# Device A (Primary), after unpacking the Primary archive to /data/adb/jarvis
+cd /data/adb/jarvis && sh install.sh
+# Device B (Cortex), after unpacking the Cortex archive to /data/adb/jarvis-cortex
+CORTEX_BIN=/data/adb/jarvis-cortex/cortexd sh scripts/cortex-android-install.sh
+# or start manually:
+. ./deploy/cortex/cortex.env.example   # copy to cortex.env and edit values
+sh start-cortex.sh
+```
+
+Before first start, copy the three mode-600 pairing files (`node.der`,
+`key.der`, `peer.der`) into the identity directory on each device (see
+[DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md)). No `.gguf` model is in either
+archive; copy a model separately only if local inference on the phone is wanted.
+These archives were cross-compiled and validated on the host; they were **not**
+installed on a physical Galaxy A10 in this pass.
+
+## 8. Cloud-first mode (2026-12-24)
+
+Standard Device A and Device B operation does **not** require R1, a GGUF file
+or `llama-server`. The Primary archive is lightweight (no llama binaries or
+local profile); the optional local inference add-on is a separate archive for
+owners who explicitly want on-device R1 or local embedding. Setup asks for no
+conversational model and treats embeddings/voice as optional.
+
+Device A: add a cloud provider key through `jarvis providers` or dashboard
+Providers, enable cloud, and keep `JARVIS_CORTEX_LISTEN` + `POST /v1/cortex/peer`
+(`inference_enabled`/`embedding_enabled`) as in section 3. Device B: set only
+`CORTEX_INFERENCE_PEER` and `CORTEX_INFERENCE_DIR`; never copy provider keys.
+Agents are cloud-first through Device A by default and fall back to
+deterministic tools if no provider is ready. Set `CORTEX_AGENT_MODE=deterministic`
+for fully offline agents. Full details:
+[CLOUD_FIRST_ARCHITECTURE.md](CLOUD_FIRST_ARCHITECTURE.md).

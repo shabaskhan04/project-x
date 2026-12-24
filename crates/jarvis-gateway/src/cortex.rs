@@ -961,11 +961,19 @@ fn parse_model_reply(answer: &str) -> std::result::Result<ModelReply, String> {
     };
     let v: Value = serde_json::from_str(candidate)
         .map_err(|_| "model output was not valid JSON".to_string())?;
-    if let Some(tool) = v["action"].as_str() {
+    let tool_call = v["action"].as_str().or_else(|| v["tool"].as_str());
+    if let Some(tool) = tool_call {
         if tool.is_empty() || tool.len() > 64 {
             return Err("invalid action name".into());
         }
-        Ok(ModelReply::action(tool, v["args"].clone()))
+        let args = if v.get("args").is_some() {
+            v["args"].clone()
+        } else if v.get("arguments").is_some() {
+            v["arguments"].clone()
+        } else {
+            json!({})
+        };
+        Ok(ModelReply::action(tool, args))
     } else if let Some(q) = v["clarify"].as_str() {
         Ok(ModelReply::clarify(
             &q.chars().take(500).collect::<String>(),
@@ -1012,21 +1020,33 @@ impl CortexHandle {
     }
 }
 
-/// Run one built-in agent locally on Device A. Deterministic, evidence-backed
-/// pipelines are the default. Setting `JARVIS_CORTEX_AGENT_MODE=model` selects
-/// the model-driven runtime, which requires the explicit owner opt-in
-/// `JARVIS_CORTEX_AGENT_CONFIRM=1`; without it the adapter returns a clear
-/// capability error and never silently calls a provider. External tools are
-/// never auto-approved, vault data is never in a prompt, and vault values are
-/// refused before any model call.
+/// Run one built-in agent locally on Device A. Cloud-first: when an
+/// authorized provider is ready the model-driven runtime runs first (using the
+/// shared gateway provider routing, budgets and redaction) and falls back to
+/// the deterministic evidence-backed pipeline on failure. Setting
+/// `JARVIS_CORTEX_AGENT_MODE=deterministic` disables model attempts.
+/// `JARVIS_CORTEX_AGENT_MODE=model` / `cloud` makes a model failure strict
+/// (no silent fallback). `JARVIS_CORTEX_AGENT_CONFIRM=0` opts out of cloud
+/// agent calls entirely. External tools are never auto-approved, vault data is
+/// never in a prompt, and vault values are refused before any model call.
 pub(crate) fn run_local_agent(
     db_path: &str,
     cortex: &CortexBridge,
     agent: &str,
     task: &str,
 ) -> std::result::Result<Value, String> {
-    if std::env::var("JARVIS_CORTEX_AGENT_MODE").as_deref() == Ok("model") {
-        return run_model_agent(db_path, cortex, agent, task);
+    let mode = std::env::var("JARVIS_CORTEX_AGENT_MODE").unwrap_or_default();
+    let deterministic_only = matches!(mode.as_str(), "deterministic" | "off" | "none");
+    let strict_model = matches!(mode.as_str(), "model" | "cloud" | "cloud_only");
+    let mut model_error: Option<String> = None;
+    if !deterministic_only {
+        match run_model_agent(db_path, cortex, agent, task) {
+            Ok(v) if v["status"] == "done" && v["error"].is_null() => return Ok(v),
+            Ok(v) if strict_model => return Ok(v),
+            Ok(_) => model_error = Some("model agent did not finish".into()),
+            Err(e) if strict_model => return Err(e),
+            Err(e) => model_error = Some(e),
+        }
     }
     let outcome = crate::agents_local::run_deterministic(db_path, cortex, agent, task)?;
     Ok(json!({
@@ -1036,6 +1056,8 @@ pub(crate) fn run_local_agent(
         "agent_id": agent,
         "output": outcome.summary,
         "details": outcome.details,
+        "model_error": model_error,
+        "fallback": if deterministic_only { "deterministic_default" } else { "deterministic_after_model_failure" },
         "tokens_used": 0,
         "steps": outcome.steps,
         "execution": {
@@ -1059,9 +1081,11 @@ pub(crate) fn run_model_agent(
     let Some(spec) = agents.get(agent) else {
         return Err("unknown agent".into());
     };
-    let confirm = matches!(
+    // Cloud agents are on by default under cloud-first operation; the owner
+    // can opt out with JARVIS_CORTEX_AGENT_CONFIRM=0.
+    let confirm = !matches!(
         std::env::var("JARVIS_CORTEX_AGENT_CONFIRM").as_deref(),
-        Ok("1") | Ok("yes")
+        Ok("0") | Ok("no") | Ok("never") | Ok("off")
     );
     let mut tools = ToolRegistry::new();
     let db_for_memory = db_path.to_string();

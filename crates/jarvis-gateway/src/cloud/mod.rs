@@ -1,6 +1,7 @@
 mod runtime;
 pub(crate) use runtime::{
-    answer_with_context, control, preflight, service_reachability, start, DirectAnswer,
+    answer_with_context, answer_with_context_role, control, preflight, service_reachability, start,
+    DirectAnswer,
 };
 #[cfg(test)]
 pub(crate) use runtime::{test_cloud_calls, test_set_cloud, TestCloudDecision};

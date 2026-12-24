@@ -3,9 +3,11 @@
 //! The eight built-in agents run deterministic, evidence-backed pipelines over
 //! local canonical data and the paired Cortex graph. They never invent facts,
 //! never persist model output as a fact, and return explicit errors when a
-//! required source is unavailable. A model step is optional and only runs when
-//! the owner opts in (`JARVIS_CORTEX_AGENT_MODE=model` with
-//! `JARVIS_CORTEX_AGENT_CONFIRM=1`; see `HostCloudModel`).
+//! required source is unavailable. Under cloud-first operation the gateway
+//! calls the authorized cloud provider first (see `HostCloudModel`) and falls
+//! back to these deterministic pipelines when no provider is ready or the
+//! model step fails. `JARVIS_CORTEX_AGENT_MODE=deterministic` disables model
+//! attempts; `JARVIS_CORTEX_AGENT_CONFIRM=0` opts out of cloud agent calls.
 //!
 //! Each tool registered here is scoped by the agent definition allowlist in
 //! `crates/jarvis-agents/agents/*.toml`; no agent gets unrestricted access.

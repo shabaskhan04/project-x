@@ -103,8 +103,10 @@ export function Providers({ token }: { token: string }) {
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
+        Cloud-first: providers answer open questions, planning and agents.
         Bring your own key. A key is stored sealed in the gateway database and
-        is never returned. Enabling a provider is an explicit owner action.
+        is never returned. An API key does not prove a free account: choose
+        cost &ldquo;free&rdquo; only after you verify zero-cost entitlement.
       </p>
       <ErrorNote text={error} />
       <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">
@@ -193,6 +195,7 @@ export function Providers({ token }: { token: string }) {
                 name: f.get("name"),
                 kind: f.get("kind"),
                 model: f.get("model"),
+                cost: f.get("cost"),
                 enabled: true,
               };
               if (f.get("endpoint")) body.endpoint = f.get("endpoint");
@@ -221,6 +224,7 @@ export function Providers({ token }: { token: string }) {
               >
                 {[
                   "groq",
+                  "gemini",
                   "openai",
                   "openrouter",
                   "google",
@@ -252,6 +256,19 @@ export function Providers({ token }: { token: string }) {
                 maxLength={1024}
                 className={inputClass}
               />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="provider-cost">Cost class (verify before free-only)</Label>
+              <select
+                id="provider-cost"
+                name="cost"
+                defaultValue="unknown"
+                className="h-10 w-full rounded-xl border border-input bg-background/60 px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                {["unknown", "free", "paid", "local"].map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="provider-key">API key (optional)</Label>
@@ -293,8 +310,12 @@ export function Routing({ token }: { token: string }) {
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        Routing decides which backend serves each role. Manual mode never
-        silently falls back. Offline-only never uses a cloud provider.
+        Routing decides which backend serves each role. Automatic is
+        cloud-first (free and unknown-cost providers before any local model)
+        and never selects an explicitly paid provider; free-only uses only
+        providers marked free. Manual mode never silently falls back.
+        Offline-only never uses a cloud provider. Reasoning and tools role
+        assignments also select per-agent model preferences on Device B.
       </p>
       <ErrorNote text={error} />
       {data && (
@@ -399,8 +420,10 @@ export function Models({ token }: { token: string }) {
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        One local model process at a time. The file checksum is verified before
-        it is registered. A missing model leaves the offline rules active.
+        Optional local inference add-on only. No local model is required for
+        normal cloud-first operation. One local model process at a time; the
+        file checksum is verified before it is registered. A missing model
+        leaves the deterministic offline rules active.
       </p>
       <ErrorNote text={error} />
       <Card className="rounded-2xl border-border/70 bg-card/80 py-5 shadow-none">

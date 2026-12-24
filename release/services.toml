@@ -1,1 +1,3 @@
-# No model enabled until a verified download is selected.
+# Cloud-first: no local conversational model is enabled or started by default.
+# R1/local llama.cpp is optional (separate add-on archive) and requires
+# explicit owner configuration before any model process runs.

@@ -16,6 +16,7 @@ pub const KINDS: &[&str] = &[
     "openai",
     "openrouter",
     "google",
+    "gemini",
     "anthropic",
     "xai",
     "cerebras",
@@ -43,36 +44,42 @@ pub const ROLES: &[&str] = &[
     "tts",
 ];
 
-/// Built-in API format, HTTPS endpoint and cost class per provider kind.
-/// Cost is a hint for routing only. An API key never proves a free account.
+/// Built-in API format, HTTPS endpoint and default cost class per provider
+/// kind. Every cloud kind defaults to `unknown`: an API key or a known provider
+/// name never proves a free entitlement. The owner must explicitly set
+/// `cost: "free"` after checking the account, or `free_only` mode skips it.
 pub fn default_profile(kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match kind {
         "groq" => (
             "openai",
             "https://api.groq.com/openai/v1/chat/completions",
-            "free",
+            "unknown",
         ),
         "openai" => (
             "openai",
             "https://api.openai.com/v1/chat/completions",
-            "paid",
+            "unknown",
         ),
         "openrouter" => (
             "openai",
             "https://openrouter.ai/api/v1/chat/completions",
-            "paid",
+            "unknown",
         ),
-        "google" => (
+        "google" | "gemini" => (
             "openai",
             "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            "free",
+            "unknown",
         ),
-        "anthropic" => ("anthropic", "https://api.anthropic.com/v1/messages", "paid"),
-        "xai" => ("openai", "https://api.x.ai/v1/chat/completions", "paid"),
+        "anthropic" => (
+            "anthropic",
+            "https://api.anthropic.com/v1/messages",
+            "unknown",
+        ),
+        "xai" => ("openai", "https://api.x.ai/v1/chat/completions", "unknown"),
         "cerebras" => (
             "openai",
             "https://api.cerebras.ai/v1/chat/completions",
-            "free",
+            "unknown",
         ),
         "local" => (
             "openai",
@@ -86,8 +93,13 @@ pub fn default_profile(kind: &str) -> Option<(&'static str, &'static str, &'stat
 pub fn capabilities(kind: &str) -> Value {
     json!({
         "structured_outputs": true,
+        "json_mode": kind != "local",
         "tool_calling": kind != "local",
-        "streaming": true,
+        // Providers support streaming, but this gateway adapter uses bounded
+        // non-streaming requests so redaction, budgets and JSON validation
+        // finish before any reply is shown or stored.
+        "streaming": false,
+        "provider_streaming": kind != "local",
         "embeddings": kind != "anthropic",
         "audio": false,
         "context_tokens": if kind == "local" { 2048 } else { 8192 }
@@ -393,8 +405,9 @@ fn rank_cost(cost: &str) -> u8 {
     match cost {
         "local" => 0,
         "free" => 1,
-        "paid" => 2,
-        _ => 3,
+        "unknown" => 2,
+        "paid" => 3,
+        _ => 2,
     }
 }
 
@@ -470,6 +483,11 @@ pub fn choose_chain(
     }
     let local = local_models.first().map(|n| local_target(n));
     let free_only = mode == "free_only";
+    // `automatic` and `cost_optimized` never route to an explicitly paid
+    // provider; the owner must choose cloud_preferred, quality_optimized or
+    // manual to allow paid fallback. `free_only` also skips `unknown` because
+    // an unverified account may be metered.
+    let no_paid = matches!(mode, "automatic" | "cost_optimized");
     let mut cloud: Vec<&ProviderRow> = providers
         .iter()
         .filter(|p| {
@@ -477,6 +495,7 @@ pub fn choose_chain(
                 && !sensitive
                 && (online || loopback_http(&p.endpoint))
                 && (!free_only || p.cost == "free" || loopback_http(&p.endpoint))
+                && (!no_paid || p.cost != "paid")
         })
         .collect();
     cloud.sort_by_key(|p| (rank_cost(&p.cost), p.name.clone()));
@@ -523,10 +542,14 @@ pub fn choose_chain(
             push(local_first());
         }
         "cost_optimized" | "automatic" | "free_only" => {
-            push(local_first());
+            // Cloud-first: ordered cloud targets (free, then unknown) come
+            // before any explicitly enabled local model. With no authorized
+            // provider the chain is empty unless the owner configured a local
+            // model, so the gateway stays in deterministic offline mode.
             for p in &cloud {
                 push(Some(as_target(p)));
             }
+            push(local_first());
         }
         "quality_optimized" => {
             let mut ranked = cloud.clone();
@@ -1573,7 +1596,8 @@ mod tests {
         let roles = BTreeMap::new();
         let cloud = vec![row("paid", "openai", "paid"), row("free", "groq", "free")];
         let local = vec!["qwen".to_string()];
-        // Automatic prefers local, then free, then paid.
+        // Cloud-first automatic: free cloud, then local; explicit paid is
+        // never selected without a paid-allowing mode.
         let chain = choose_chain(
             "automatic",
             "conversation",
@@ -1588,7 +1612,46 @@ mod tests {
                 .iter()
                 .map(|t| t.provider.as_str())
                 .collect::<Vec<_>>(),
-            vec!["local", "free", "paid"]
+            vec!["free", "local"]
+        );
+        // Unknown-cost providers are ordered before paid in explicit cloud
+        // modes, and free_only excludes both unknown and paid providers.
+        let mixed = vec![
+            row("paid", "openai", "paid"),
+            row("unknown", "openai", "unknown"),
+            row("free", "groq", "free"),
+        ];
+        let chain = choose_chain(
+            "cloud_preferred",
+            "conversation",
+            &roles,
+            &mixed,
+            &[],
+            true,
+            false,
+        );
+        assert_eq!(
+            chain
+                .iter()
+                .map(|t| t.provider.as_str())
+                .collect::<Vec<_>>(),
+            vec!["free", "unknown", "paid"]
+        );
+        let chain = choose_chain(
+            "free_only",
+            "conversation",
+            &roles,
+            &mixed,
+            &local,
+            true,
+            false,
+        );
+        assert_eq!(
+            chain
+                .iter()
+                .map(|t| t.provider.as_str())
+                .collect::<Vec<_>>(),
+            vec!["free", "local"]
         );
         // Cloud preferred puts every cloud target before local.
         let chain = choose_chain(
@@ -1661,7 +1724,19 @@ mod tests {
             1,
         )
         .unwrap();
+        assert_eq!(created["cost"], "unknown");
         assert!(!created.to_string().contains("CANARY"));
+        let gemini = upsert_provider(
+            &state,
+            &json!({"name":"gemini","kind":"gemini","model":"gemini-model","api_key":"key"}),
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            gemini["endpoint"],
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+        );
+        assert_eq!(gemini["cost"], "unknown");
         let listed = json!(list_providers(&state).unwrap());
         assert!(!listed.to_string().contains("CANARY"));
         assert!(listed[0]["has_key"] == true);

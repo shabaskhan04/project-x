@@ -221,3 +221,21 @@ provider requests, logs or peer sync; tool and retrieved text stay untrusted
 data; owner approvals are deterministic callbacks; no shell tool, no remote code
 execution, no self-granted permissions; private HTTP storage permissions on
 Unix (data dirs 0700, files 0600 where set by `CortexDb`).
+
+## Cloud-first update (2026-12-24)
+
+The owner changed the intelligence architecture to **cloud-first with an
+offline-capable deterministic core**. Device A owns credentials, identity,
+memory, Telegram, voice, permissions, provider routing, MCP and delivery.
+Device B owns the eight agents, graph, retrieval, workflows and reflection and
+sends all model requests through Device A over mTLS; it never holds provider
+credentials. Cloud APIs supply conversation, reasoning, planning, extraction,
+tool selection, research analysis, summarization and agent decisions.
+
+No local conversational model is required or started by default. R1/llama.cpp
+is preserved as an optional add-on archive with explicit configuration.
+`automatic` routing is now cloud-first (free then unknown cost, never
+explicitly paid); `free_only` uses only providers explicitly marked free.
+Per-agent model preference uses provider roles sent in the peer request.
+See [CLOUD_FIRST_ARCHITECTURE.md](CLOUD_FIRST_ARCHITECTURE.md) for the full
+mapping, provider verification notes and limits.
