@@ -1,0 +1,82 @@
+name: publish RC1 release assets
+# Rebuilds the tagged RC1 packages and attaches them to the existing
+# v1.0.0-rc.1 prerelease. Runs when this workflow file changes on main or on
+# manual dispatch. It never creates a new tag or a new release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/publish-release-assets.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish-assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v1.0.0-rc.1
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: "aarch64-linux-android,armv7-linux-androideabi"
+      - uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r26d
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-ndk }
+      - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config zstd
+      - name: Fetch and verify pinned engine sources
+        run: |
+          mkdir -p target/j16
+          curl -fsSL https://github.com/ggml-org/llama.cpp/archive/refs/tags/b5046.tar.gz -o target/j16/llama.cpp.tar.gz
+          curl -fsSL https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.7.5.tar.gz -o target/j16/whisper.cpp.tar.gz
+          curl -fsSL https://github.com/espeak-ng/espeak-ng/archive/refs/tags/1.52.0.tar.gz -o target/j16/espeak-ng.tar.gz
+          (cd target/j16 && sha256sum -c ../../tools/sources.sha256)
+          tar -xzf target/j16/llama.cpp.tar.gz -C target/j16 && mv target/j16/llama.cpp-b5046 target/j16/llama.cpp
+          tar -xzf target/j16/whisper.cpp.tar.gz -C target/j16 && mv target/j16/whisper.cpp-1.7.5 target/j16/whisper.cpp
+          tar -xzf target/j16/espeak-ng.tar.gz -C target/j16 && mv target/j16/espeak-ng-1.52.0 target/j16/espeak-ng
+          sed -i '/^  FetchContent_Declare(sonic-git/,/^  set(SONIC_INC/c\  set(HAVE_LIBSONIC OFF)' target/j16/espeak-ng/cmake/deps.cmake
+      - name: Build Android packages
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          bash tools/build-engines.sh target/j16
+          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang"
+          export AR_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CC_armv7_linux_androideabi="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi28-clang"
+          export AR_armv7_linux_androideabi="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CC_armv7_linux_androideabi"
+          cargo build --release --locked --target aarch64-linux-android -p jarvis-gateway -p jarvis-services -p jarvis-cortex --bin jarvis --bin jarvisd --bin cortexd --bin cortex-bench
+          cargo build --release --locked --target armv7-linux-androideabi -p jarvis-gateway -p jarvis-services -p jarvis-cortex --bin jarvis --bin jarvisd --bin cortexd --bin cortex-bench
+          python3 tools/package.py
+          bash ci/release.sh
+      - name: Build Linux package and complete release bundle
+        run: |
+          git config --global --add safe.directory "$PWD"
+          bash tools/package-release.sh v1.0.0-rc.1
+          (cd dist/release && sha256sum -c SHA256SUMS)
+      - name: Upload assets to existing prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist/release
+          gh release upload v1.0.0-rc.1 \
+            jarvis-0.1.0-linux-x86_64.tar.zst \
+            jarvis-0.1.0-aarch64.tar.zst \
+            jarvis-0.1.0-armv7.tar.zst \
+            jarvis-cortex-0.1.0-aarch64.tar.zst \
+            jarvis-cortex-0.1.0-armv7.tar.zst \
+            jarvis-local-inference-0.1.0-aarch64.tar.zst \
+            jarvis-local-inference-0.1.0-armv7.tar.zst \
+            unified-install.sh \
+            setup-wizard.sh \
+            INSTALLATION.md \
+            TESTING_GUIDE.md \
+            SHA256SUMS \
+            project-x-v1.0.0-rc.1.tar.gz \
+            --clobber
