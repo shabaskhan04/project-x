@@ -57,7 +57,11 @@ cp docs/RELEASE_NOTES_v1.0.0-rc.1.md "$OUT/RELEASE_NOTES.md"
   find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name '*.tar.gz' -printf '%f\n' \
     | sort | while IFS= read -r f; do sha256sum "$f"; done > SHA256SUMS
 )
-cp "$OUT/SHA256SUMS" "$STAGE/SHA256SUMS"
+# Bundle checksums use the bundle's own relative layout.
+( cd "$STAGE"
+  find . -type f ! -name SHA256SUMS -printf '%P\n' | sort \
+    | while IFS= read -r f; do sha256sum "$f"; done > SHA256SUMS
+)
 
 tar --sort=name --mtime=@0 --owner=0 --group=0 --mode=u+rwX,go+rX,go-w \
   -czf "$OUT/${BUNDLE}.tar.gz" -C "$OUT" "$BUNDLE"
