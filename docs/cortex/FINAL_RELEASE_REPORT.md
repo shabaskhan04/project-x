@@ -316,6 +316,23 @@ This pass is on a separate fix branch and is not merged.
 8. Negative tests added: `invalid_role_overrides_are_rejected`,
    `unauthorized_provider_fallbacks_are_never_selected` and
    `automatic_and_free_only_never_call_an_unauthorized_provider`.
+9. Cortex environment values were not propagated to the child process: the
+   generated boot script sourced `cortex.env` without exporting the values.
+   It now reads an allowlisted set of `CORTEX_*` keys, validates each value
+   (address, numbers, mode, paths, endpoints, model names), and runs
+   `export "$key=$unq"` before `exec cortexd` (no `eval`).
+   `tools/setup-wizard.sh` rejects single quotes and newlines in Cortex
+   values, validates each input, and writes every value single-quoted.
+   `ci/unified-install-test.sh` asserts that the stub child records inherited
+   `CORTEX_INFERENCE_PEER`, `CORTEX_IDENTITY_DIR`, `CORTEX_AGENT_MODE`,
+   `CORTEX_GRAPH_DEPTH`, `CORTEX_RESERVE_MB` and `CORTEX_HEAVY_CONCURRENCY`
+   after first start and after restart. A tampered injection line must be
+   rejected and must not create a marker file or start the stub.
+10. `ci/unified-install-test.sh` now runs the full lifecycle (install,
+    configure, upgrade, rollback, restart, environment propagation, data
+    preservation and uninstall) for both Primary and Cortex in isolated
+    temporary roots for both ARM64 (`arm64-v8a`/`aarch64`) and ARMv7
+    (`armeabi-v7a`/`armv7l`), with ARMv7 v2 fixture packages.
 
 ### Verification on this pass
 
@@ -328,8 +345,10 @@ This pass is on a separate fix branch and is not merged.
   grep: no leaks). `cargo audit` reported only the existing 9 allowed
   warnings in `heapless 0.8.0` (pulled by a dependency); no new advisory.
 - `sh -n` and `bash -n`: pass for all changed shell scripts.
-- `bash ci/unified-install-test.sh`: `unified install tests passed` (actual
-  lifecycle for both roles and both ABIs in isolated temp roots).
+- `sh ci/unified-install-test.sh`: `unified install tests passed` (actual
+  lifecycle for both roles and both ABIs in isolated temp roots, including
+  Cortex inherited-environment assertions on first start and restart and a
+  rejected tampered environment file).
 - `bash ci/xcore-setup-test.sh`: `xcore setup tests passed`.
 - `bash ci/release.sh`: pass on all six rebuilt archives; the release check
   now also requires `setup-wizard.sh` and `unified-install.sh` in each
@@ -340,12 +359,12 @@ This pass is on a separate fix branch and is not merged.
 Rebuilt archive checksums (`dist/SHA256SUMS`):
 
 ```text
-0cf2005cafda5d42effc20a03bbd09039f2a99590510ab5d78c4678c15f16248  jarvis-0.1.0-aarch64.tar.zst
-1b05f1e90923f28f75494c7ff67854705324d415231408951a08a7c6da4dc824  jarvis-0.1.0-armv7.tar.zst
-d708078805fff9d14726f358e4a76774034fc3df388bf6c8ca378e6c9c88bd5e  jarvis-cortex-0.1.0-aarch64.tar.zst
-fc2d4f7f0e87583ce87c214173526e75664142fd47d9686e0c9c80984b819f82  jarvis-cortex-0.1.0-armv7.tar.zst
-25d08f17abcc92f307557454b7d5131e232c794726eb846d4dbf05bd2770c9c0  jarvis-local-inference-0.1.0-aarch64.tar.zst
-c310af12837790a6eeffa7290ced3ca22cef720fb2162ddf827e57d166ecbd24  jarvis-local-inference-0.1.0-armv7.tar.zst
+0b1d40c0cd4385db74b28f492dc3ba3c1a878a1c0a5f6b7e196b0fa42faa08bb  jarvis-0.1.0-aarch64.tar.zst
+e5030d4fbe7615693d3cad13795a9029710ac6cf84c3383d5a1502cf3efcb5a2  jarvis-0.1.0-armv7.tar.zst
+659fd36b6db62fd1c4ed84d45e9a41fe55d7788b0e9ee5cae6f70dd60f4b7831  jarvis-cortex-0.1.0-aarch64.tar.zst
+ba200ecda29be73fc11937f869a2787b7a2e3405a1b4a00b43cd08762e0eb472  jarvis-cortex-0.1.0-armv7.tar.zst
+27a2563b65fa44d0456c3001b2fe9596102015b3b1a91900baa49ed73654bfe2  jarvis-local-inference-0.1.0-aarch64.tar.zst
+c717e2de185a3995dbc8741f31c9ae0c95c941deab429d644c14f0286c59395e  jarvis-local-inference-0.1.0-armv7.tar.zst
 ```
 
 ### Remaining hardware-dependent checks

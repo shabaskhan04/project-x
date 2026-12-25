@@ -606,10 +606,23 @@ secondary_setup() {
   depth=$(ask "Knowledge graph expansion depth" "2")
   agent_mode=$(ask "Agent execution mode (cloud = peer inference through X Core, deterministic = local only)" "cloud")
   tick=$(ask "Workflow and proactive tick interval in seconds" "60")
+  # Reject quotes and newlines so every value can be serialized as one safe
+  # single-quoted shell assignment that the boot loader accepts.
+  for value in "$device" "$bind" "$storage" "$identity"; do
+    case "$value" in *"'"*) die "Configuration values must not contain single quotes." ;; esac
+    case "$value" in *'
+'*) die "Configuration values must not contain newlines." ;; esac
+  done
+  case "$bind" in ''|*[!A-Za-z0-9._:-]*) die "Listen address must use letters, digits, dots, dashes or colons." ;; esac
+  case "$storage" in /*) ;; *) die "Storage directory must be an absolute path." ;; esac
+  case "$storage" in *[!A-Za-z0-9._/@,+-]*) die "Storage directory contains unsupported characters." ;; esac
+  case "$identity" in /*) ;; *) die "Identity directory must be an absolute path." ;; esac
+  case "$identity" in *[!A-Za-z0-9._/@,+-]*) die "Identity directory contains unsupported characters." ;; esac
   case "$reserve" in ''|*[!0-9]*) die "Reserve must be a number." ;; esac
   case "$heavy" in 1|2) ;; *) die "Heavy concurrency must be 1 or 2." ;; esac
   case "$depth" in ''|*[!0-9]*) die "Graph depth must be a number." ;; esac
   case "$agent_mode" in cloud|deterministic) ;; *) die "Agent mode must be cloud or deterministic." ;; esac
+  case "$tick" in ''|*[!0-9]*) die "Tick interval must be a number." ;; esac
 
   mkdir -p "$storage/state" "$identity"
   chmod 700 "$storage" "$storage/state" "$identity"
@@ -646,21 +659,21 @@ secondary_setup() {
   envfile="$storage/cortex.env"
   cat >"$envfile" <<ENV
 # Project X Cortex (Device B) environment. Mode 600. No cloud credentials.
-CORTEX_MODE=cortex
+CORTEX_MODE=$(sq cortex)
 CORTEX_DEVICE_NAME=$(sq "$device")
 CORTEX_ADDR=$(sq "$bind")
 CORTEX_DB=$(sq "$storage/state/cortex.db")
 CORTEX_GRAPH=$(sq "$storage/state/graph.db")
 CORTEX_MAIN=$(sq "$storage/state/main.db")
 CORTEX_IDENTITY_DIR=$(sq "$identity")
-CORTEX_RESERVE_MB=$reserve
-CORTEX_HEAVY_CONCURRENCY=$heavy
-CORTEX_GRAPH_DEPTH=$depth
-CORTEX_AGENT_MODE=$agent_mode
-CORTEX_TICK_SECONDS=$tick
+CORTEX_RESERVE_MB=$(sq "$reserve")
+CORTEX_HEAVY_CONCURRENCY=$(sq "$heavy")
+CORTEX_GRAPH_DEPTH=$(sq "$depth")
+CORTEX_AGENT_MODE=$(sq "$agent_mode")
+CORTEX_TICK_SECONDS=$(sq "$tick")
 ENV
   if [ -n "$primary" ]; then
-    printf 'CORTEX_INFERENCE_PEER=%s\nCORTEX_INFERENCE_DIR=%s\n' "$primary" "$(sq "$identity")" >>"$envfile"
+    printf 'CORTEX_INFERENCE_PEER=%s\nCORTEX_INFERENCE_DIR=%s\n' "$(sq "$primary")" "$(sq "$identity")" >>"$envfile"
   fi
   chmod 600 "$envfile"
   say "Cortex environment written: $envfile"

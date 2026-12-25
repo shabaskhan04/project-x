@@ -93,19 +93,76 @@ fi
 # with OpenSSL exactly as docs/stage-11.md describes and copied here mode 600.
 mkdir -p "$PREFIX/state"
 chmod 700 "$PREFIX/state"
-{
-  printf '#!/system/bin/sh\n'
-  printf '# Start X Cortex (Device B) after boot, once the network is available.\n'
-  printf '# Runs in the private Cortex directory; only the paired primary can connect.\n'
-  printf '(\n'
-  printf '  umask 077\n'
-  printf '  until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 5; done\n'
-  printf '  sleep 20\n'
-  printf '  cd "%s"\n' "$PREFIX"
-  printf '  . "%s/cortex.env"\n' "$PREFIX"
-  printf '  exec "%s/cortexd" extension --db "%s/state/cortex.db" --graph "%s/state/graph.db" --main "%s/state/main.db" "$CORTEX_ADDR" >> "%s/state/cortex.log" 2>&1\n' "$PREFIX" "$PREFIX" "$PREFIX" "$PREFIX" "$PREFIX"
-  printf ') &\n'
-} > "$BOOT_DIR/jarvis-cortex.sh.tmp"
+cat > "$BOOT_DIR/jarvis-cortex.sh.tmp" <<SVC
+#!/system/bin/sh
+# Start X Cortex (Device B) after boot, once the network is available.
+# Runs in the private Cortex directory; only the paired primary can connect.
+(
+  umask 077
+  until [ "\$(getprop sys.boot_completed)" = "1" ]; do sleep 5; done
+  sleep 20
+  cd "$PREFIX" || exit 1
+  ENV_FILE="$PREFIX/cortex.env"
+  [ -f "\$ENV_FILE" ] || { echo "cortex.env is missing: \$ENV_FILE" >&2; exit 1; }
+  # Load only allowlisted CORTEX_* keys with validated values and export
+  # each one so the cortexd child process inherits the configuration.
+  while IFS= read -r line || [ -n "\$line" ]; do
+    case "\$line" in
+      ''|'#'*) continue ;;
+    esac
+    case "\$line" in
+      *=*) key=\${line%%=*}; value=\${line#*=} ;;
+      *) echo "cortex.env: malformed line" >&2; exit 1 ;;
+    esac
+    case "\$key" in
+      CORTEX_HOME|CORTEX_ADDR|CORTEX_MODE|CORTEX_DEVICE_NAME|CORTEX_DB|CORTEX_GRAPH|CORTEX_MAIN|CORTEX_IDENTITY_DIR|CORTEX_RESERVE_MB|CORTEX_HEAVY_CONCURRENCY|CORTEX_GRAPH_DEPTH|CORTEX_AGENT_MODE|CORTEX_TICK_SECONDS|CORTEX_INFERENCE_PEER|CORTEX_INFERENCE_DIR|CORTEX_LOCAL_AGENT|CORTEX_MODEL_ENDPOINT|CORTEX_MODEL_NAME|CORTEX_EMBED_ENDPOINT|CORTEX_EMBED_MODEL) ;;
+      *) echo "cortex.env: unsupported key: \$key" >&2; exit 1 ;;
+    esac
+    q="'"
+    case "\$value" in
+      "\$q"*"\$q")
+        unq=\${value#"\$q"}
+        unq=\${unq%"\$q"}
+        case "\$unq" in
+          *"\$q"*) echo "cortex.env: invalid quoted value for \$key" >&2; exit 1 ;;
+        esac
+        ;;
+      *)
+        case "\$value" in
+          ''|*[!A-Za-z0-9._:/@,+-]*) echo "cortex.env: unsafe value for \$key" >&2; exit 1 ;;
+        esac
+        unq=\$value
+        ;;
+    esac
+    case "\$key" in
+      CORTEX_ADDR|CORTEX_INFERENCE_PEER)
+        case "\$unq" in ''|*[!A-Za-z0-9._:-]*) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+      CORTEX_RESERVE_MB|CORTEX_GRAPH_DEPTH|CORTEX_TICK_SECONDS)
+        case "\$unq" in ''|*[!0-9]*) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+      CORTEX_HEAVY_CONCURRENCY)
+        case "\$unq" in 1|2) ;; *) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+      CORTEX_AGENT_MODE)
+        case "\$unq" in cloud|deterministic) ;; *) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+      CORTEX_MODE)
+        case "\$unq" in cortex) ;; *) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+      CORTEX_LOCAL_AGENT)
+        case "\$unq" in 0|1) ;; *) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+      CORTEX_HOME|CORTEX_DB|CORTEX_GRAPH|CORTEX_MAIN|CORTEX_IDENTITY_DIR|CORTEX_INFERENCE_DIR)
+        case "\$unq" in /*) ;; *) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac
+        case "\$unq" in *[!A-Za-z0-9._/@,+-]*) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+      CORTEX_DEVICE_NAME)
+        : ;;
+      CORTEX_MODEL_ENDPOINT|CORTEX_EMBED_ENDPOINT)
+        case "\$unq" in http://*|https://*) ;; *) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac
+        case "\$unq" in *[!A-Za-z0-9._:/@?\&=%+,~-]*) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+      CORTEX_MODEL_NAME|CORTEX_EMBED_MODEL)
+        case "\$unq" in ''|*[!A-Za-z0-9._:/@,+-]*) echo "cortex.env: invalid \$key" >&2; exit 1 ;; esac ;;
+    esac
+    export "\$key=\$unq"
+  done < "\$ENV_FILE"
+  exec "$PREFIX/cortexd" extension --db "$PREFIX/state/cortex.db" --graph "$PREFIX/state/graph.db" --main "$PREFIX/state/main.db" "\${CORTEX_ADDR:-$ADDR}" >> "$PREFIX/state/cortex.log" 2>&1
+) &
+SVC
 chmod 700 "$BOOT_DIR/jarvis-cortex.sh.tmp"
 mv -f "$BOOT_DIR/jarvis-cortex.sh.tmp" "$BOOT_DIR/jarvis-cortex.sh"
 echo "Installed cortexd to $PREFIX"

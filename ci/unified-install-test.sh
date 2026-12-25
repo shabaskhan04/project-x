@@ -3,10 +3,11 @@
 # roots. Uses fixture packages (the real installer, wizard, boot and uninstall
 # scripts plus stub gateway/cortex binaries) for both roles and both ABIs.
 #
-# Covers: install, configuration through the retained setup wizard, upgrade,
-# rollback, restart through the generated boot scripts, uninstall, checksum
-# mismatch fail-closed, invalid role, missing archive and ABI selection.
-# No dry-run is used for the lifecycle tests.
+# Covers for both ARM64 and ARMv7, for both Primary and Cortex: install,
+# configuration through the retained setup wizard, upgrade, rollback, restart
+# through the generated boot scripts, Cortex child environment propagation,
+# data preservation, uninstall, checksum mismatch fail-closed, invalid role,
+# missing archive and ABI selection. No dry-run is used for lifecycle tests.
 set -eu
 cd "$(dirname "$0")/.."
 here=$(pwd)
@@ -134,8 +135,10 @@ case "\$cmd" in
   version) printf '%s\n' "\$FIXTURE_VERSION" ;;
   nodes) printf '{"ok":true}\n' ;;
   extension)
-    printf '%s %s\n' "\$FIXTURE_VERSION" "\$\$" >> extension.log
+    # Record the actual inherited environment before logging the start.
+    env | sort > "extension.env.\$\$"
     echo "\$\$" > extension.pid
+    printf '%s %s\n' "\$FIXTURE_VERSION" "\$\$" >> extension.log
     trap 'exit 0' TERM INT
     while :; do /bin/sleep 1; done ;;
   *) printf '{"ok":true}\n' ;;
@@ -154,9 +157,11 @@ SH
 make_primary_pkg "$tmp/pkg-p1" 0.1.0 arm64-v8a aarch64
 make_primary_pkg "$tmp/pkg-p2" 0.2.0 arm64-v8a aarch64
 make_primary_pkg "$tmp/pkg-p1v7" 0.1.0 armeabi-v7a armv7
+make_primary_pkg "$tmp/pkg-p2v7" 0.2.0 armeabi-v7a armv7
 make_cortex_pkg "$tmp/pkg-c1" 0.1.0 arm64-v8a aarch64
 make_cortex_pkg "$tmp/pkg-c2" 0.2.0 arm64-v8a aarch64
 make_cortex_pkg "$tmp/pkg-c1v7" 0.1.0 armeabi-v7a armv7
+make_cortex_pkg "$tmp/pkg-c2v7" 0.2.0 armeabi-v7a armv7
 (cd "$archives" && sha256sum jarvis-*.tar.zst > SHA256SUMS)
 
 run_installer() {
@@ -175,7 +180,7 @@ fail() {
 wait_for() {
   what=$1; shift
   i=0
-  while [ "$i" -lt 100 ]; do
+  while [ "$i" -lt 120 ]; do
     if eval "$1"; then return 0; fi
     /bin/sleep 0.1
     i=$((i + 1))
@@ -183,173 +188,210 @@ wait_for() {
   fail "timed out waiting for $what"
 }
 
-# ===========================================================================
-# Primary (X Core) lifecycle
-# ===========================================================================
-root="$tmp/root"
-boot="$tmp/boot"
-
-run_installer arm64-v8a aarch64 --role primary --primary-root "$root" --boot-dir "$boot" >"$tmp/install-p1.log" 2>&1 \
-  || { cat "$tmp/install-p1.log"; fail "primary install failed"; }
-[ -L "$root/current" ] || fail "primary current symlink missing"
-[ -x "$root/current/setup-wizard.sh" ] || fail "primary setup wizard not retained and executable"
-[ -x "$root/current/install.sh" ] || fail "primary install.sh missing in release"
-[ -f "$boot/jarvis.sh" ] || fail "primary boot service missing"
-[ "$(stat -c %a "$boot/jarvis.sh")" = "700" ] || fail "primary boot service mode is not 700"
-grep -q "sh $root/current/setup-wizard.sh" "$tmp/install-p1.log" || fail "installer did not print permanent wizard path"
-! grep -q "xcore-install" "$tmp/install-p1.log" || fail "installer prints temporary wizard path"
-grep -q '0.1.0' "$root/current/jarvis" || fail "primary v1 not installed"
-sh -n "$root/current/setup-wizard.sh" || fail "installed primary wizard is not valid sh"
-
-# Configuration through the installed wizard (pty input, no source checkout).
-printf '\n\n\n\n\n1\nfixture-key\n1\n\n\n\n\n\n' | script -qec "env PATH=\"$tmp/bin:$PATH\" STUB_ABI=arm64-v8a STUB_MACHINE=aarch64 XCORE_ROLE=1 XCORE_ALLOW_TEST_ROOT=1 sh '$root/current/setup-wizard.sh'" /dev/null >"$tmp/wizard-p.log" 2>&1 \
-  || { cat "$tmp/wizard-p.log"; fail "primary wizard configuration failed"; }
-[ -f "$root/wizard.env" ] || fail "primary wizard profile not written"
-[ "$(stat -c %a "$root/wizard.env")" = "600" ] || fail "primary wizard profile mode is not 600"
-grep -q "XCORE_OWNER_NAME=" "$root/wizard.env" || fail "owner profile missing"
-grep -qx 'providers' "$root/providers.args" || fail "provider was not configured through the installed gateway"
-grep -qx 'add' "$root/providers.args" || fail "providers add was not called"
-grep -qx 'groq' "$root/providers.args" || fail "provider kind not passed"
-grep -qx 'fixture-model' "$root/providers.args" || fail "discovered model not passed"
-grep -qx 'fixture-key' "$root/providers.stdin" || fail "provider key not passed on stdin"
-grep -qx 'routing' "$root/routing.args" || fail "routing was not configured"
-grep -qx 'automatic' "$root/routing.args" || fail "routing mode not configured"
-[ ! -f "$root/jarvis.sock" ] || fail "temporary setup gateway was not stopped"
-! grep -qi "xcore.sh is not present" "$tmp/wizard-p.log" || fail "packaged wizard still requires xcore.sh"
-
-# Upgrade keeps data and previous release, and retains the wizard.
-printf 'keep-me\n' > "$root/jarvis.db"
-run_installer arm64-v8a aarch64 --role primary --action upgrade --version 0.2.0 --primary-root "$root" --boot-dir "$boot" >"$tmp/upgrade-p.log" 2>&1 \
-  || { cat "$tmp/upgrade-p.log"; fail "primary upgrade failed"; }
-grep -q '0.2.0' "$root/current/jarvis" || fail "primary v2 not current after upgrade"
-[ "$(ls -d "$root"/release-* | wc -l)" = "2" ] || fail "primary previous release not kept"
-[ "$(cat "$root/jarvis.db")" = "keep-me" ] || fail "primary data lost on upgrade"
-[ -x "$root/current/setup-wizard.sh" ] || fail "primary wizard lost on upgrade"
-grep -q "sh $root/current/setup-wizard.sh" "$tmp/upgrade-p.log" || fail "upgrade did not print permanent wizard path"
-
-# Restart through the generated boot service.
-PATH="$tmp/bin:$PATH" STUB_ABI=arm64-v8a STUB_MACHINE=aarch64 setsid sh "$boot/jarvis.sh" >/dev/null 2>&1 &
-bootpid=$!
-wait_for "primary boot service" "[ -f '$root/served-version' ] && [ \"\$(cat '$root/served-version')\" = '0.2.0' ]"
-kill -TERM "-$bootpid" 2>/dev/null || true
-/bin/sleep 1.2
-rm -f "$root/jarvis.sock"
-[ "$(wc -l < "$root/served-starts")" -ge 1 ] || fail "primary boot service did not start the gateway"
-
-# Rollback switches to the previous release; restart again runs the old version.
-run_installer arm64-v8a aarch64 --role primary --action rollback --primary-root "$root" --boot-dir "$boot" >"$tmp/rollback-p.log" 2>&1 \
-  || { cat "$tmp/rollback-p.log"; fail "primary rollback failed"; }
-grep -q '0.1.0' "$root/current/jarvis" || fail "primary rollback did not restore v1"
-[ "$(cat "$root/jarvis.db")" = "keep-me" ] || fail "primary data lost on rollback"
-[ -x "$root/current/setup-wizard.sh" ] || fail "primary wizard lost on rollback"
-starts_before=$(wc -l < "$root/served-starts")
-PATH="$tmp/bin:$PATH" STUB_ABI=arm64-v8a STUB_MACHINE=aarch64 setsid sh "$boot/jarvis.sh" >/dev/null 2>&1 &
-bootpid=$!
-wait_for "primary boot service after rollback" "[ -f '$root/served-version' ] && [ \"\$(cat '$root/served-version')\" = '0.1.0' ]"
-kill -TERM "-$bootpid" 2>/dev/null || true
-/bin/sleep 1.2
-rm -f "$root/jarvis.sock"
-[ "$(wc -l < "$root/served-starts")" -gt "$starts_before" ] || fail "primary restart after rollback did not start the gateway"
-
-# Uninstall removes the service and release links, keeps personal data.
-run_installer arm64-v8a aarch64 --role primary --action uninstall --primary-root "$root" --boot-dir "$boot" >"$tmp/uninstall-p.log" 2>&1 \
-  || { cat "$tmp/uninstall-p.log"; fail "primary uninstall failed"; }
-[ ! -e "$boot/jarvis.sh" ] || fail "primary uninstall left the boot service"
-[ ! -e "$root/current" ] || fail "primary uninstall left the current link"
-[ "$(ls -d "$root"/release-* 2>/dev/null | wc -l)" = "0" ] || fail "primary uninstall left release directories"
-[ "$(cat "$root/jarvis.db")" = "keep-me" ] || fail "primary uninstall deleted personal data"
+# Assert that the launched Cortex stub received the configured values.
+assert_cortex_child_env() {
+  cenv_file=$1
+  cenv_root=$2
+  cenv_tag=$3
+  for expected in \
+    "CORTEX_INFERENCE_PEER=100.64.0.5:9844" \
+    "CORTEX_INFERENCE_DIR=$cenv_root/identity" \
+    "CORTEX_IDENTITY_DIR=$cenv_root/identity" \
+    "CORTEX_AGENT_MODE=deterministic" \
+    "CORTEX_GRAPH_DEPTH=4" \
+    "CORTEX_RESERVE_MB=420" \
+    "CORTEX_HEAVY_CONCURRENCY=2" \
+    "CORTEX_TICK_SECONDS=30" \
+    "CORTEX_ADDR=0.0.0.0:9844" \
+    "CORTEX_DB=$cenv_root/state/cortex.db" \
+    "CORTEX_MODE=cortex"; do
+    grep -qx "$expected" "$cenv_file" || fail "cortex child env missing '$expected' on $cenv_tag"
+  done
+}
 
 # ===========================================================================
-# Cortex (X Cortex) lifecycle
+# Primary (X Core) lifecycle, run for ARM64 and ARMv7
 # ===========================================================================
-cprefix="$tmp/cortex"
-cboot="$tmp/cboot"
+primary_lifecycle() {
+  p_abi=$1; p_machine=$2; p_arch=$3; p_root=$4; p_boot=$5; p_tag=$6
 
-run_installer arm64-v8a aarch64 --role cortex --cortex-prefix "$cprefix" --boot-dir "$cboot" >"$tmp/install-c1.log" 2>&1 \
-  || { cat "$tmp/install-c1.log"; fail "cortex install failed"; }
-[ -x "$cprefix/cortexd" ] || fail "cortexd not installed"
-grep -q '0.1.0' "$cprefix/cortexd" || fail "cortex v1 not installed"
-[ -f "$cprefix/cortex.env" ] || fail "cortex.env missing"
-[ "$(stat -c %a "$cprefix/cortex.env")" = "600" ] || fail "cortex.env mode is not 600"
-[ "$(stat -c %a "$cprefix")" = "700" ] || fail "cortex prefix mode is not 700"
-[ "$(stat -c %a "$cprefix/state")" = "700" ] || fail "cortex state mode is not 700"
-[ -x "$cprefix/setup-wizard.sh" ] || fail "cortex setup wizard not retained and executable"
-[ -x "$cprefix/start-cortex.sh" ] || fail "cortex start script not retained"
-[ -x "$cprefix/scripts/cortex-android-install.sh" ] || fail "cortex install script not retained"
-[ -f "$cboot/jarvis-cortex.sh" ] || fail "cortex boot service missing"
-[ "$(stat -c %a "$cboot/jarvis-cortex.sh")" = "700" ] || fail "cortex boot service mode is not 700"
-grep -q "sh $cprefix/setup-wizard.sh" "$tmp/install-c1.log" || fail "cortex install did not print permanent wizard path"
-! grep -q "xcore-install" "$tmp/install-c1.log" || fail "cortex install prints temporary wizard path"
-sh -n "$cprefix/setup-wizard.sh" || fail "installed cortex wizard is not valid sh"
+  run_installer "$p_abi" "$p_machine" --role primary --primary-root "$p_root" --boot-dir "$p_boot" >"$tmp/install-p-$p_tag.log" 2>&1 \
+    || { cat "$tmp/install-p-$p_tag.log"; fail "primary $p_tag install failed"; }
+  grep -q "jarvis-0.1.0-$p_arch.tar.zst" "$tmp/install-p-$p_tag.log" || fail "primary $p_tag archive not selected"
+  [ -L "$p_root/current" ] || fail "primary $p_tag current symlink missing"
+  [ -x "$p_root/current/setup-wizard.sh" ] || fail "primary $p_tag setup wizard not retained and executable"
+  [ -x "$p_root/current/install.sh" ] || fail "primary $p_tag install.sh missing in release"
+  [ -f "$p_boot/jarvis.sh" ] || fail "primary $p_tag boot service missing"
+  [ "$(stat -c %a "$p_boot/jarvis.sh")" = "700" ] || fail "primary $p_tag boot service mode is not 700"
+  grep -q "sh $p_root/current/setup-wizard.sh" "$tmp/install-p-$p_tag.log" || fail "primary $p_tag installer did not print permanent wizard path"
+  ! grep -q "xcore-install" "$tmp/install-p-$p_tag.log" || fail "primary $p_tag installer prints temporary wizard path"
+  grep -q '0.1.0' "$p_root/current/jarvis" || fail "primary $p_tag v1 not installed"
+  sh -n "$p_root/current/setup-wizard.sh" || fail "primary $p_tag installed wizard is not valid sh"
 
-# Configure Cortex through the retained wizard. No cloud credentials requested.
-printf '\n100.64.0.5:9844\n\n\n\n\n\n\n\n\n\n' | script -qec "env PATH=\"$tmp/bin:$PATH\" STUB_ABI=arm64-v8a STUB_MACHINE=aarch64 XCORE_ROLE=2 sh '$cprefix/setup-wizard.sh'" /dev/null >"$tmp/wizard-c.log" 2>&1 \
-  || { cat "$tmp/wizard-c.log"; fail "cortex wizard configuration failed"; }
-grep -q "CORTEX_INFERENCE_PEER=100.64.0.5:9844" "$cprefix/cortex.env" || fail "cortex wizard did not write primary address"
-grep -q "CORTEX_DB='$cprefix/state/cortex.db'" "$cprefix/cortex.env" || fail "cortex wizard did not use installed prefix"
-grep -q "CORTEX_AGENT_MODE=cloud" "$cprefix/cortex.env" || fail "cortex agent mode missing"
-[ "$(stat -c %a "$cprefix/cortex.env")" = "600" ] || fail "cortex wizard env mode is not 600"
-[ -f "$cprefix/state/node.der" ] && [ -f "$cprefix/state/key.der" ] || fail "cortex identity not generated"
-[ "$(stat -c %a "$cprefix/state/key.der")" = "600" ] || fail "cortex identity key mode is not 600"
-[ -x "$cprefix/setup-wizard.sh" ] || fail "cortex wizard lost during configuration"
+  # Configuration through the installed wizard (pty input, no source checkout).
+  printf '\n\n\n\n\n1\nfixture-key\n1\n\n\n\n\n\n' | script -qec "env PATH=\"$tmp/bin:$PATH\" STUB_ABI=$p_abi STUB_MACHINE=$p_machine XCORE_ROLE=1 XCORE_ALLOW_TEST_ROOT=1 sh '$p_root/current/setup-wizard.sh'" /dev/null >"$tmp/wizard-p-$p_tag.log" 2>&1 \
+    || { cat "$tmp/wizard-p-$p_tag.log"; fail "primary $p_tag wizard configuration failed"; }
+  [ -f "$p_root/wizard.env" ] || fail "primary $p_tag wizard profile not written"
+  [ "$(stat -c %a "$p_root/wizard.env")" = "600" ] || fail "primary $p_tag wizard profile mode is not 600"
+  grep -q "XCORE_OWNER_NAME=" "$p_root/wizard.env" || fail "primary $p_tag owner profile missing"
+  grep -qx 'providers' "$p_root/providers.args" || fail "primary $p_tag provider was not configured through the installed gateway"
+  grep -qx 'add' "$p_root/providers.args" || fail "primary $p_tag providers add was not called"
+  grep -qx 'groq' "$p_root/providers.args" || fail "primary $p_tag provider kind not passed"
+  grep -qx 'fixture-model' "$p_root/providers.args" || fail "primary $p_tag discovered model not passed"
+  grep -qx 'fixture-key' "$p_root/providers.stdin" || fail "primary $p_tag provider key not passed on stdin"
+  grep -qx 'routing' "$p_root/routing.args" || fail "primary $p_tag routing was not configured"
+  grep -qx 'automatic' "$p_root/routing.args" || fail "primary $p_tag routing mode not configured"
+  wait_for "primary $p_tag temporary setup gateway stop" "[ ! -f '$p_root/jarvis.sock' ]"
+  ! grep -qi "xcore.sh is not present" "$tmp/wizard-p-$p_tag.log" || fail "primary $p_tag packaged wizard still requires xcore.sh"
 
-# Upgrade keeps identity/state, backs up the previous binary and keeps wizard.
-printf 'derived-state\n' > "$cprefix/state/cortex.db"
-run_installer arm64-v8a aarch64 --role cortex --action upgrade --version 0.2.0 --cortex-prefix "$cprefix" --boot-dir "$cboot" >"$tmp/upgrade-c.log" 2>&1 \
-  || { cat "$tmp/upgrade-c.log"; fail "cortex upgrade failed"; }
-[ "$("$cprefix/cortexd" version)" = "0.2.0" ] || fail "cortex v2 not installed"
-[ -f "$cprefix/cortexd.prev" ] && [ "$("$cprefix/cortexd.prev" version)" = "0.1.0" ] || fail "cortex previous binary not kept"
-[ "$(cat "$cprefix/state/cortex.db")" = "derived-state" ] || fail "cortex state lost on upgrade"
-grep -q "CORTEX_INFERENCE_PEER=100.64.0.5:9844" "$cprefix/cortex.env" || fail "cortex env lost on upgrade"
-[ -x "$cprefix/setup-wizard.sh" ] || fail "cortex wizard lost on upgrade"
+  # Upgrade keeps data and previous release, and retains the wizard.
+  printf 'keep-me\n' > "$p_root/jarvis.db"
+  run_installer "$p_abi" "$p_machine" --role primary --action upgrade --version 0.2.0 --primary-root "$p_root" --boot-dir "$p_boot" >"$tmp/upgrade-p-$p_tag.log" 2>&1 \
+    || { cat "$tmp/upgrade-p-$p_tag.log"; fail "primary $p_tag upgrade failed"; }
+  grep -q '0.2.0' "$p_root/current/jarvis" || fail "primary $p_tag v2 not current after upgrade"
+  [ "$(ls -d "$p_root"/release-* | wc -l)" = "2" ] || fail "primary $p_tag previous release not kept"
+  [ "$(cat "$p_root/jarvis.db")" = "keep-me" ] || fail "primary $p_tag data lost on upgrade"
+  [ -x "$p_root/current/setup-wizard.sh" ] || fail "primary $p_tag wizard lost on upgrade"
+  grep -q "sh $p_root/current/setup-wizard.sh" "$tmp/upgrade-p-$p_tag.log" || fail "primary $p_tag upgrade did not print permanent wizard path"
 
-# Restart through the generated boot service.
-PATH="$tmp/bin:$PATH" STUB_ABI=arm64-v8a STUB_MACHINE=aarch64 sh "$cboot/jarvis-cortex.sh" >/dev/null 2>&1 || fail "cortex boot service script failed"
-wait_for "cortex first start" "[ -s '$cprefix/extension.log' ]"
-grep -q '^0.2.0 ' "$cprefix/extension.log" || fail "cortex boot service did not start v2"
-paid=$(cat "$cprefix/extension.pid")
-kill -TERM "$paid" 2>/dev/null || true
-/bin/sleep 1.2
-PATH="$tmp/bin:$PATH" STUB_ABI=arm64-v8a STUB_MACHINE=aarch64 sh "$cboot/jarvis-cortex.sh" >/dev/null 2>&1 || fail "cortex boot service script failed on restart"
-wait_for "cortex restart" "[ \"\$(wc -l < '$cprefix/extension.log')\" -ge 2 ]"
-paid=$(cat "$cprefix/extension.pid")
-kill -TERM "$paid" 2>/dev/null || true
+  # Restart through the generated boot service.
+  PATH="$tmp/bin:$PATH" STUB_ABI="$p_abi" STUB_MACHINE="$p_machine" setsid sh "$p_boot/jarvis.sh" >/dev/null 2>&1 &
+  bootpid=$!
+  wait_for "primary $p_tag boot service" "[ -f '$p_root/served-version' ] && [ \"\$(cat '$p_root/served-version')\" = '0.2.0' ]"
+  kill -TERM "-$bootpid" 2>/dev/null || true
+  /bin/sleep 1.2
+  rm -f "$p_root/jarvis.sock"
+  [ "$(wc -l < "$p_root/served-starts")" -ge 1 ] || fail "primary $p_tag boot service did not start the gateway"
 
-# Rollback restores cortexd.prev.
-run_installer arm64-v8a aarch64 --role cortex --action rollback --cortex-prefix "$cprefix" --boot-dir "$cboot" >"$tmp/rollback-c.log" 2>&1 \
-  || { cat "$tmp/rollback-c.log"; fail "cortex rollback failed"; }
-[ "$("$cprefix/cortexd" version)" = "0.1.0" ] || fail "cortex rollback did not restore v1"
-[ "$(cat "$cprefix/state/cortex.db")" = "derived-state" ] || fail "cortex state lost on rollback"
-[ -x "$cprefix/setup-wizard.sh" ] || fail "cortex wizard lost on rollback"
+  # Rollback switches to the previous release; restart again runs the old version.
+  run_installer "$p_abi" "$p_machine" --role primary --action rollback --primary-root "$p_root" --boot-dir "$p_boot" >"$tmp/rollback-p-$p_tag.log" 2>&1 \
+    || { cat "$tmp/rollback-p-$p_tag.log"; fail "primary $p_tag rollback failed"; }
+  grep -q '0.1.0' "$p_root/current/jarvis" || fail "primary $p_tag rollback did not restore v1"
+  [ "$(cat "$p_root/jarvis.db")" = "keep-me" ] || fail "primary $p_tag data lost on rollback"
+  [ -x "$p_root/current/setup-wizard.sh" ] || fail "primary $p_tag wizard lost on rollback"
+  starts_before=$(wc -l < "$p_root/served-starts")
+  PATH="$tmp/bin:$PATH" STUB_ABI="$p_abi" STUB_MACHINE="$p_machine" setsid sh "$p_boot/jarvis.sh" >/dev/null 2>&1 &
+  bootpid=$!
+  wait_for "primary $p_tag boot service after rollback" "[ -f '$p_root/served-version' ] && [ \"\$(cat '$p_root/served-version')\" = '0.1.0' ]"
+  kill -TERM "-$bootpid" 2>/dev/null || true
+  /bin/sleep 1.2
+  rm -f "$p_root/jarvis.sock"
+  [ "$(wc -l < "$p_root/served-starts")" -gt "$starts_before" ] || fail "primary $p_tag restart after rollback did not start the gateway"
 
-# Uninstall removes the prefix and boot service.
-run_installer arm64-v8a aarch64 --role cortex --action uninstall --cortex-prefix "$cprefix" --boot-dir "$cboot" >"$tmp/uninstall-c.log" 2>&1 \
-  || { cat "$tmp/uninstall-c.log"; fail "cortex uninstall failed"; }
-[ ! -e "$cprefix" ] || fail "cortex uninstall left the prefix"
-[ ! -e "$cboot/jarvis-cortex.sh" ] || fail "cortex uninstall left the boot service"
+  # Uninstall removes the service and release links, keeps personal data.
+  run_installer "$p_abi" "$p_machine" --role primary --action uninstall --primary-root "$p_root" --boot-dir "$p_boot" >"$tmp/uninstall-p-$p_tag.log" 2>&1 \
+    || { cat "$tmp/uninstall-p-$p_tag.log"; fail "primary $p_tag uninstall failed"; }
+  [ ! -e "$p_boot/jarvis.sh" ] || fail "primary $p_tag uninstall left the boot service"
+  [ ! -e "$p_root/current" ] || fail "primary $p_tag uninstall left the current link"
+  [ "$(ls -d "$p_root"/release-* 2>/dev/null | wc -l)" = "0" ] || fail "primary $p_tag uninstall left release directories"
+  [ "$(cat "$p_root/jarvis.db")" = "keep-me" ] || fail "primary $p_tag uninstall deleted personal data"
+}
 
 # ===========================================================================
-# ARMv7 actual install/uninstall smoke for both roles
+# Cortex (X Cortex) lifecycle, run for ARM64 and ARMv7
 # ===========================================================================
-root7="$tmp/root7"
-boot7="$tmp/boot7"
-run_installer armeabi-v7a armv7l --role primary --primary-root "$root7" --boot-dir "$boot7" >"$tmp/install-p7.log" 2>&1 \
-  || { cat "$tmp/install-p7.log"; fail "primary armv7 install failed"; }
-grep -q 'jarvis-0.1.0-armv7.tar.zst' "$tmp/install-p7.log" || fail "armv7 primary archive not selected"
-[ -x "$root7/current/setup-wizard.sh" ] || fail "armv7 primary wizard not retained"
-run_installer armeabi-v7a armv7l --role primary --action uninstall --primary-root "$root7" --boot-dir "$boot7" >/dev/null 2>&1 \
-  || fail "primary armv7 uninstall failed"
-[ ! -e "$boot7/jarvis.sh" ] || fail "primary armv7 uninstall left the boot service"
+cortex_lifecycle() {
+  c_abi=$1; c_machine=$2; c_arch=$3; c_root=$4; c_boot=$5; c_tag=$6
 
-cprefix7="$tmp/cortex7"
-cboot7="$tmp/cboot7"
-run_installer armeabi-v7a armv7l --role cortex --cortex-prefix "$cprefix7" --boot-dir "$cboot7" >"$tmp/install-c7.log" 2>&1 \
-  || { cat "$tmp/install-c7.log"; fail "cortex armv7 install failed"; }
-grep -q 'jarvis-cortex-0.1.0-armv7.tar.zst' "$tmp/install-c7.log" || fail "armv7 cortex archive not selected"
-[ -x "$cprefix7/setup-wizard.sh" ] || fail "armv7 cortex wizard not retained"
-run_installer armeabi-v7a armv7l --role cortex --action uninstall --cortex-prefix "$cprefix7" --boot-dir "$cboot7" >/dev/null 2>&1 \
-  || fail "cortex armv7 uninstall failed"
-[ ! -e "$cprefix7" ] || fail "cortex armv7 uninstall left the prefix"
+  run_installer "$c_abi" "$c_machine" --role cortex --cortex-prefix "$c_root" --boot-dir "$c_boot" >"$tmp/install-c-$c_tag.log" 2>&1 \
+    || { cat "$tmp/install-c-$c_tag.log"; fail "cortex $c_tag install failed"; }
+  grep -q "jarvis-cortex-0.1.0-$c_arch.tar.zst" "$tmp/install-c-$c_tag.log" || fail "cortex $c_tag archive not selected"
+  [ -x "$c_root/cortexd" ] || fail "cortex $c_tag cortexd not installed"
+  grep -q '0.1.0' "$c_root/cortexd" || fail "cortex $c_tag v1 not installed"
+  [ -f "$c_root/cortex.env" ] || fail "cortex $c_tag cortex.env missing"
+  [ "$(stat -c %a "$c_root/cortex.env")" = "600" ] || fail "cortex $c_tag cortex.env mode is not 600"
+  [ "$(stat -c %a "$c_root")" = "700" ] || fail "cortex $c_tag prefix mode is not 700"
+  [ "$(stat -c %a "$c_root/state")" = "700" ] || fail "cortex $c_tag state mode is not 700"
+  [ -x "$c_root/setup-wizard.sh" ] || fail "cortex $c_tag setup wizard not retained and executable"
+  [ -x "$c_root/start-cortex.sh" ] || fail "cortex $c_tag start script not retained"
+  [ -x "$c_root/scripts/cortex-android-install.sh" ] || fail "cortex $c_tag install script not retained"
+  [ -f "$c_boot/jarvis-cortex.sh" ] || fail "cortex $c_tag boot service missing"
+  [ "$(stat -c %a "$c_boot/jarvis-cortex.sh")" = "700" ] || fail "cortex $c_tag boot service mode is not 700"
+  grep -q "sh $c_root/setup-wizard.sh" "$tmp/install-c-$c_tag.log" || fail "cortex $c_tag install did not print permanent wizard path"
+  ! grep -q "xcore-install" "$tmp/install-c-$c_tag.log" || fail "cortex $c_tag install prints temporary wizard path"
+  sh -n "$c_root/setup-wizard.sh" || fail "cortex $c_tag installed wizard is not valid sh"
+
+  # Configure Cortex through the retained wizard. No cloud credentials requested.
+  # Use non-default values so every propagated setting is checked.
+  printf 'X Cortex\n100.64.0.5:9844\n0.0.0.0:9844\n%s\n%s/identity\n420\n2\n4\ndeterministic\n30\n\n' "$c_root" "$c_root" \
+    | script -qec "env PATH=\"$tmp/bin:$PATH\" STUB_ABI=$c_abi STUB_MACHINE=$c_machine XCORE_ROLE=2 sh '$c_root/setup-wizard.sh'" /dev/null >"$tmp/wizard-c-$c_tag.log" 2>&1 \
+    || { cat "$tmp/wizard-c-$c_tag.log"; fail "cortex $c_tag wizard configuration failed"; }
+  grep -qx "CORTEX_INFERENCE_PEER='100.64.0.5:9844'" "$c_root/cortex.env" || fail "cortex $c_tag wizard did not write primary address"
+  grep -qx "CORTEX_INFERENCE_DIR='$c_root/identity'" "$c_root/cortex.env" || fail "cortex $c_tag wizard did not write inference directory"
+  grep -qx "CORTEX_IDENTITY_DIR='$c_root/identity'" "$c_root/cortex.env" || fail "cortex $c_tag wizard did not write identity directory"
+  grep -qx "CORTEX_DB='$c_root/state/cortex.db'" "$c_root/cortex.env" || fail "cortex $c_tag wizard did not use installed prefix"
+  grep -qx "CORTEX_AGENT_MODE='deterministic'" "$c_root/cortex.env" || fail "cortex $c_tag agent mode missing"
+  grep -qx "CORTEX_GRAPH_DEPTH='4'" "$c_root/cortex.env" || fail "cortex $c_tag graph depth missing"
+  grep -qx "CORTEX_RESERVE_MB='420'" "$c_root/cortex.env" || fail "cortex $c_tag reserve missing"
+  grep -qx "CORTEX_HEAVY_CONCURRENCY='2'" "$c_root/cortex.env" || fail "cortex $c_tag concurrency missing"
+  grep -qx "CORTEX_TICK_SECONDS='30'" "$c_root/cortex.env" || fail "cortex $c_tag tick missing"
+  [ "$(stat -c %a "$c_root/cortex.env")" = "600" ] || fail "cortex $c_tag wizard env mode is not 600"
+  [ -f "$c_root/identity/node.der" ] && [ -f "$c_root/identity/key.der" ] || fail "cortex $c_tag identity not generated"
+  [ "$(stat -c %a "$c_root/identity/key.der")" = "600" ] || fail "cortex $c_tag identity key mode is not 600"
+  [ -x "$c_root/setup-wizard.sh" ] || fail "cortex $c_tag wizard lost during configuration"
+  node_hash=$(sha256sum "$c_root/identity/node.der" | awk '{print $1}')
+  key_hash=$(sha256sum "$c_root/identity/key.der" | awk '{print $1}')
+
+  # Upgrade keeps identity/state, backs up the previous binary and keeps wizard.
+  printf 'derived-state\n' > "$c_root/state/cortex.db"
+  run_installer "$c_abi" "$c_machine" --role cortex --action upgrade --version 0.2.0 --cortex-prefix "$c_root" --boot-dir "$c_boot" >"$tmp/upgrade-c-$c_tag.log" 2>&1 \
+    || { cat "$tmp/upgrade-c-$c_tag.log"; fail "cortex $c_tag upgrade failed"; }
+  [ "$("$c_root/cortexd" version)" = "0.2.0" ] || fail "cortex $c_tag v2 not installed"
+  [ -f "$c_root/cortexd.prev" ] && [ "$("$c_root/cortexd.prev" version)" = "0.1.0" ] || fail "cortex $c_tag previous binary not kept"
+  [ "$(cat "$c_root/state/cortex.db")" = "derived-state" ] || fail "cortex $c_tag state lost on upgrade"
+  [ "$(sha256sum "$c_root/identity/node.der" | awk '{print $1}')" = "$node_hash" ] || fail "cortex $c_tag identity node changed on upgrade"
+  [ "$(sha256sum "$c_root/identity/key.der" | awk '{print $1}')" = "$key_hash" ] || fail "cortex $c_tag identity key changed on upgrade"
+  grep -qx "CORTEX_INFERENCE_PEER='100.64.0.5:9844'" "$c_root/cortex.env" || fail "cortex $c_tag env lost on upgrade"
+  [ -x "$c_root/setup-wizard.sh" ] || fail "cortex $c_tag wizard lost on upgrade"
+
+  # Restart through the generated boot service and check inherited environment.
+  PATH="$tmp/bin:$PATH" STUB_ABI="$c_abi" STUB_MACHINE="$c_machine" sh "$c_boot/jarvis-cortex.sh" >/dev/null 2>&1 || fail "cortex $c_tag boot service script failed"
+  wait_for "cortex $c_tag first start" "[ -s '$c_root/extension.log' ]"
+  grep -q '^0.2.0 ' "$c_root/extension.log" || fail "cortex $c_tag boot service did not start v2"
+  cpid=$(cat "$c_root/extension.pid")
+  assert_cortex_child_env "$c_root/extension.env.$cpid" "$c_root" "$c_tag first start"
+  kill -TERM "$cpid" 2>/dev/null || true
+  /bin/sleep 1.2
+
+  PATH="$tmp/bin:$PATH" STUB_ABI="$c_abi" STUB_MACHINE="$c_machine" sh "$c_boot/jarvis-cortex.sh" >/dev/null 2>&1 || fail "cortex $c_tag boot service script failed on restart"
+  wait_for "cortex $c_tag restart" "[ \"\$(wc -l < '$c_root/extension.log')\" -ge 2 ]"
+  cpid=$(cat "$c_root/extension.pid")
+  assert_cortex_child_env "$c_root/extension.env.$cpid" "$c_root" "$c_tag restart"
+  kill -TERM "$cpid" 2>/dev/null || true
+  /bin/sleep 1.2
+
+  # Tampered configuration must be rejected before cortexd starts.
+  cp "$c_root/cortex.env" "$c_root/cortex.env.good"
+  starts_before=$(wc -l < "$c_root/extension.log")
+  {
+    printf '# tampered\n'
+    printf "CORTEX_INFERENCE_PEER='100.64.0.5:9844'; touch %s/pwned\n" "$c_root"
+  } > "$c_root/cortex.env"
+  PATH="$tmp/bin:$PATH" STUB_ABI="$c_abi" STUB_MACHINE="$c_machine" sh "$c_boot/jarvis-cortex.sh" >"$c_root/tamper.log" 2>&1 || true
+  wait_for "cortex $c_tag env validation" "grep -q 'cortex.env:' '$c_root/tamper.log'"
+  [ "$(wc -l < "$c_root/extension.log")" = "$starts_before" ] || fail "cortex $c_tag started with invalid environment"
+  [ ! -e "$c_root/pwned" ] || fail "cortex $c_tag executed injected command from cortex.env"
+  mv -f "$c_root/cortex.env.good" "$c_root/cortex.env"
+
+  # Rollback restores cortexd.prev and keeps data and identity.
+  run_installer "$c_abi" "$c_machine" --role cortex --action rollback --cortex-prefix "$c_root" --boot-dir "$c_boot" >"$tmp/rollback-c-$c_tag.log" 2>&1 \
+    || { cat "$tmp/rollback-c-$c_tag.log"; fail "cortex $c_tag rollback failed"; }
+  [ "$("$c_root/cortexd" version)" = "0.1.0" ] || fail "cortex $c_tag rollback did not restore v1"
+  [ "$(cat "$c_root/state/cortex.db")" = "derived-state" ] || fail "cortex $c_tag state lost on rollback"
+  [ "$(sha256sum "$c_root/identity/node.der" | awk '{print $1}')" = "$node_hash" ] || fail "cortex $c_tag identity node changed on rollback"
+  [ -x "$c_root/setup-wizard.sh" ] || fail "cortex $c_tag wizard lost on rollback"
+
+  # Uninstall removes the prefix and boot service.
+  run_installer "$c_abi" "$c_machine" --role cortex --action uninstall --cortex-prefix "$c_root" --boot-dir "$c_boot" >"$tmp/uninstall-c-$c_tag.log" 2>&1 \
+    || { cat "$tmp/uninstall-c-$c_tag.log"; fail "cortex $c_tag uninstall failed"; }
+  [ ! -e "$c_root" ] || fail "cortex $c_tag uninstall left the prefix"
+  [ ! -e "$c_boot/jarvis-cortex.sh" ] || fail "cortex $c_tag uninstall left the boot service"
+}
+
+primary_lifecycle arm64-v8a aarch64 aarch64 "$tmp/root" "$tmp/boot" arm64
+primary_lifecycle armeabi-v7a armv7l armv7 "$tmp/root7" "$tmp/boot7" armv7
+cortex_lifecycle arm64-v8a aarch64 aarch64 "$tmp/cortex" "$tmp/cboot" arm64
+cortex_lifecycle armeabi-v7a armv7l armv7 "$tmp/cortex7" "$tmp/cboot7" armv7
 
 # ===========================================================================
 # Negative tests
@@ -377,6 +419,15 @@ if run_installer arm64-v8a aarch64 --role primary --version 9.9.9 --primary-root
 fi
 
 # Non-root installation is refused.
+mkdir -p "$tmp/bin-no-root"
+for t in id uname; do
+  if [ "$t" = id ]; then
+    printf '#!/bin/sh\necho 1000\n' > "$tmp/bin-no-root/id"
+  else
+    cp "$tmp/bin/uname" "$tmp/bin-no-root/uname"
+  fi
+done
+chmod +x "$tmp/bin-no-root/"*
 if env PATH="$tmp/bin-no-root:$PATH" STUB_ABI=arm64-v8a STUB_MACHINE=aarch64 \
   sh "$here/tools/unified-install.sh" --archive-dir "$archives" --role primary --primary-root "$tmp/x" --boot-dir "$tmp/xb" >/dev/null 2>&1; then
   fail "non-root installation was accepted"
