@@ -1,3 +1,18 @@
+## Release Candidate 1 · 2026-12-25
+
+PR #11 (`Fix Android deployment wizard, installer and Cortex environment
+propagation`) merged to `main` as `fa8f98c51fe256cfed5ad1c0f18061518a7b0727`.
+RC1 publication pass on a release branch: rewrote `README.md` for the
+cloud-first architecture; added `docs/INSTALLATION.md`,
+`docs/TESTING_GUIDE.md` (37 realistic assistant tests),
+`docs/RELEASE_NOTES_v1.0.0-rc.1.md` and `tools/package-release.sh`; updated
+the release report with the merged main commit. Rebuilt the Linux x86_64
+package, six Android archives and the complete
+`project-x-v1.0.0-rc.1.tar.gz` distribution from the tagged commit; verified
+checksums; published the `v1.0.0-rc.1` GitHub prerelease with all assets and
+verified the download links. Physical Galaxy A10 and live provider tests were
+not run.
+
 ## Android deployment fix pass · 2026-12-25
 
 Branch `fix/android-deployment-defects` from merged `main` commit

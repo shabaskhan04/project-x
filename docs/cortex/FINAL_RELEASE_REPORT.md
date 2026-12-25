@@ -1,11 +1,14 @@
 # Project X V1 Final Release Report
 
-Date: 2026-12-24
-Branch: `freebuff/5103eafd27f5793fa016af81`
+Date: 2026-12-24 (updated 2026-12-25 for Release Candidate 1)
+Release candidate: `v1.0.0-rc.1` (prerelease, not a stable production release)
+Merged main commit: `fa8f98c51fe256cfed5ad1c0f18061518a7b0727`
+(PR #11 merged the Android deployment fixes into `main`. The RC1 tag points to
+the release documentation merge commit on `main`; the source Git bundle inside
+`project-x-v1.0.0-rc.1.tar.gz` is created from that tagged commit.)
 Release source base commit: `4158761a1df7bb79cb92270e011bf9c618f4a0d2`
-(Release engineering changes are in local checkpoint commits on top of that
-base. Run `git log -1 --format=%H` for the exact final checkpoint hash; the
-source Git bundle in the release archive is created from that commit.)
+(Release engineering changes were made on checkpoint commits on top of that
+base and merged to `main`.)
 
 This report separates host-tested results, simulated/fixture results, live
 provider results (none) and physical-device results (none).
@@ -153,28 +156,31 @@ Remaining policy restrictions:
 
 ## 6. Packages and release artifact
 
-Android archives built from the final source (in `dist/` and in
-`project-x-v1-release.tar.gz`):
+Android archives built from the final source (in `dist/`, in the published
+release assets, and in `project-x-v1.0.0-rc.1.tar.gz`):
 
 - Primary: `jarvis-0.1.0-aarch64.tar.zst`, `jarvis-0.1.0-armv7.tar.zst`
 - Cortex: `jarvis-cortex-0.1.0-aarch64.tar.zst`, `jarvis-cortex-0.1.0-armv7.tar.zst`
 - Optional local inference: `jarvis-local-inference-0.1.0-aarch64.tar.zst`,
   `jarvis-local-inference-0.1.0-armv7.tar.zst`
 
-Exact sizes and SHA-256 values are in `SHA256SUMS` at the root of
-`project-x-v1-release.tar.gz` (and in `dist/SHA256SUMS` on the build host).
+Final release SHA-256 values are published in the `SHA256SUMS` release asset
+for `v1.0.0-rc.1` and at the root of `project-x-v1.0.0-rc.1.tar.gz`.
 
-Release archive layout:
+Release bundle layout:
 
 ```
-project-x-v1-release/
+project-x-v1.0.0-rc.1/
   README.md
+  INSTALLATION.md
+  TESTING_GUIDE.md
   unified-install.sh
   setup-wizard.sh
   android/                    six archives
+  linux/                      Linux x86_64 Primary archive + SHA256SUMS
   docs/cortex/                setup, dashboard, provider, pairing, device, report docs
   deploy/cortex/              env examples
-  source/project-x-v1-source.bundle
+  source/project-x-v1.0.0-rc.1-source.bundle
   SHA256SUMS
 ```
 
@@ -277,7 +283,8 @@ relay mode remains available without a public gateway URL. See
 ## 11. Android deployment fix pass (2026-12-25, fix branch)
 
 Base: merged `main` commit `65ddec5295a1101aa58b8299ae4b9b90ac6975ae`.
-This pass is on a separate fix branch and is not merged.
+This pass was reviewed in PR #11 and merged to `main` as
+`fa8f98c51fe256cfed5ad1c0f18061518a7b0727` on 2026-12-25.
 
 ### Issues fixed
 
@@ -356,7 +363,8 @@ This pass is on a separate fix branch and is not merged.
 - Dashboard: `npm ci` and `npm run build` pass. Playwright was not rerun in
   this pass (no UI change).
 
-Rebuilt archive checksums (`dist/SHA256SUMS`):
+Archive checksums from the fix-pass verification run (`dist/SHA256SUMS` at that
+point; the final published RC1 checksums are in the release `SHA256SUMS` asset):
 
 ```text
 0b1d40c0cd4385db74b28f492dc3ba3c1a878a1c0a5f6b7e196b0fa42faa08bb  jarvis-0.1.0-aarch64.tar.zst
@@ -379,3 +387,33 @@ c717e2de185a3995dbc8741f31c9ae0c95c941deab429d644c14f0286c59395e  jarvis-local-i
   browser check.
 - Real `cortexd`/`jarvis` binaries on Android; the lifecycle tests use stub
   binaries with the real installers, wizard and boot scripts.
+
+## 12. Release Candidate 1 publication pass (2026-12-25)
+
+Merged `main` commit: `fa8f98c51fe256cfed5ad1c0f18061518a7b0727`.
+
+RC1 documentation and packaging changes were made on a separate release
+branch, checked by CI, and merged to `main`. The `v1.0.0-rc.1` prerelease tag
+points to that merged commit. Release binaries were rebuilt from the tagged
+commit tree.
+
+- **Tag and release:** `v1.0.0-rc.1` — "Project X V1 — Release Candidate 1",
+  published as a GitHub prerelease. The earlier `v0.1.0` release was preserved.
+- **Linux x86_64 package:** `jarvis-0.1.0-linux-x86_64.tar.zst` built with
+  `tools/package-linux.sh`; clean package install verified with offline chat
+  (`calculate 24 * 7` -> `168`).
+- **Android packages:** all six ARM64/ARMv7 archives rebuilt and verified with
+  `ci/release.sh`.
+- **Release bundle:** `project-x-v1.0.0-rc.1.tar.gz` contains all packages,
+  installers, wizard, documentation, provider examples, `SHA256SUMS` and a
+  source Git bundle.
+- **Documentation:** rewrote `README.md` for the cloud-first architecture;
+  added `docs/INSTALLATION.md`, `docs/TESTING_GUIDE.md` (37 realistic tests
+  with expected behavior) and `docs/RELEASE_NOTES_v1.0.0-rc.1.md`.
+- **Checks:** release checks passed (format, clippy, workspace tests, probe,
+  setup-all, model integrity, NDK, cargo deny licenses, canary scan, cargo
+  audit review, `ci/release.sh`, `ci/unified-install-test.sh`, and Linux
+  installer test). No live provider, Telegram, Supabase, Google or web-search
+  call was made. No physical Galaxy A10 test was run.
+- **Hardware-dependent limitations remain** as listed in section 10 and in
+  [REMAINING_LIMITATIONS.md](REMAINING_LIMITATIONS.md).

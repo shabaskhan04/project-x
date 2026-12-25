@@ -18,8 +18,13 @@ install -m 755 tools/worker/daemon.py "$root/tools/worker/daemon.py"
 install -m 644 tools/worker/README.md "$root/tools/worker/README.md"
 install -m 644 LICENSE "$root/LICENSE"
 install -m 644 Cargo.lock "$root/Cargo.lock"
-for doc in OPERATIONS.md SECURITY.md LINUX_OWNER_TESTING.md A10_DEPLOYMENT.md LINUX_TO_A10_MIGRATION.md; do
+install -m 644 README.md "$root/README.md"
+for doc in OPERATIONS.md SECURITY.md LINUX_OWNER_TESTING.md A10_DEPLOYMENT.md LINUX_TO_A10_MIGRATION.md INSTALLATION.md TESTING_GUIDE.md QUICK_START.md; do
   [ -f "docs/$doc" ] && install -m 644 "docs/$doc" "$root/docs/$doc"
+done
+mkdir -p "$root/docs/cortex"
+for doc in docs/cortex/*.md; do
+  [ -f "$doc" ] && install -m 644 "$doc" "$root/$doc"
 done
 version=$(python3 - <<'PY'
 import tomllib
