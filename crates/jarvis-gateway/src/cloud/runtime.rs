@@ -1097,6 +1097,62 @@ mod live_tests {
     }
 
     #[test]
+    fn automatic_and_free_only_never_call_an_unauthorized_provider() {
+        for mode in ["automatic", "cost_optimized"] {
+            let (path, conn) = temp_db(&format!("unauthorized-{mode}"));
+            let (url_paid, rx_paid, handle_paid) = server(vec![200]);
+            add_provider(
+                &conn,
+                "paid-one",
+                &url_paid,
+                "paid-model",
+                "key-paid",
+                "paid",
+                true,
+            );
+            providers::set_routing(&conn, &json!({"mode":mode})).unwrap();
+            let db = Store::open(":memory:").unwrap();
+            db.set_cloud(true).unwrap();
+            db.queue_question("work", 1).unwrap();
+            let mut w = worker(&path);
+            w.tick(&db, &Time::new(), &online()).unwrap();
+            // The paid provider is the only available provider but is not
+            // authorized for this mode; it must not be called as a fallback.
+            assert!(rx_paid.try_recv().is_err(), "{mode} called a paid provider");
+            assert_eq!(state(&db, 1), "queued", "{mode}");
+            drop(handle_paid);
+            let _ = std::fs::remove_file(path);
+        }
+        // free_only never authorizes a public paid or unknown-cost provider,
+        // even when it has a stored key and is enabled. (Loopback endpoints are
+        // treated as local by design, so this uses a public endpoint.)
+        let (path, conn) = temp_db("unauthorized-free-only");
+        providers::upsert_provider(
+            &conn,
+            &json!({"name":"paid-public","kind":"openai","model":"paid-model","cost":"paid","api_key":"key-paid","enabled":true}),
+            1,
+        )
+        .unwrap();
+        providers::upsert_provider(
+            &conn,
+            &json!({"name":"unknown-public","kind":"groq","model":"unknown-model","cost":"unknown","api_key":"key-unknown","enabled":true}),
+            1,
+        )
+        .unwrap();
+        providers::set_routing(&conn, &json!({"mode":"free_only"})).unwrap();
+        assert!(providers::cloud_providers(&conn, "conversation")
+            .unwrap()
+            .is_empty());
+        let db = Store::open(":memory:").unwrap();
+        db.set_cloud(true).unwrap();
+        db.queue_question("work", 1).unwrap();
+        let mut w = worker(&path);
+        w.tick(&db, &Time::new(), &online()).unwrap();
+        assert_eq!(state(&db, 1), "queued");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn manual_mode_never_uses_another_provider() {
         let (path, conn) = temp_db("manual");
         let (url_a, rx_a, handle_a) = server(vec![400]);

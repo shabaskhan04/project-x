@@ -10,6 +10,10 @@ for abi in aarch64 armv7; do
   (
     cd "$tmp"
     sha256sum -c SHA256SUMS >/dev/null
+    test -x install.sh
+    test -x setup-wizard.sh
+    test -x unified-install.sh
+    head -n 1 setup-wizard.sh | grep -q '^#!/system/bin/sh'
     for bin in jarvis-cli jarvisd whisper espeak-ng; do
       test -x "$bin"
       readelf -h "$bin" | grep -qi "Machine:.*${abi%v7}"
@@ -41,6 +45,9 @@ PY
       readelf -h "$bin" | grep -qi "Machine:.*${abi%v7}"
     done
     test -x start-cortex.sh
+    test -x setup-wizard.sh
+    test -x unified-install.sh
+    head -n 1 setup-wizard.sh | grep -q '^#!/system/bin/sh'
     test -f deploy/cortex/cortex.env.example
     test -f deploy/cortex/primary.env.example
     test -f scripts/cortex-android-install.sh

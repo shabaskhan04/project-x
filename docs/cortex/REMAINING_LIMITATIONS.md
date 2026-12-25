@@ -58,11 +58,14 @@ Anything listed here is not complete. Nothing here is hidden from
   phones were not available.
 - **Local llama.cpp/Whisper engines on Device B** are not started or managed
   by `cortexd`; the host expects an already-running compatible endpoint.
-- **Web research needs configuration.** `research`/`web.search` require
-  `JARVIS_WEB_SEARCH_URL` (https JSON endpoint, or loopback http for local
-  use). `web.read` refuses private/local hosts, credentials and non-text
-  content and marks fetched text untrusted; redirects are not re-validated
-  against private IPs after the initial DNS check.
+- **Web research needs configuration.** On Device A, `research`/`web.search`
+  require `JARVIS_WEB_SEARCH_URL` (https JSON endpoint, or loopback http for
+  local use). Device B accepts only a loopback http search proxy and `web.read`
+  is not available there; chat research falls back to Device A when Device B
+  errors. Device A `web.read` refuses private/local hosts, credentials and
+  non-text content and marks fetched text untrusted; redirects are not
+  re-validated against private IPs after the initial DNS check. Tool ownership
+  and the production research path are in [TOOL_EXECUTION.md](TOOL_EXECUTION.md).
 - **MCP tools inside agents/workflows** go through the host callback.
   `mcp.call` in the agent registry deliberately returns an honest "not
   exposed" error; MCP tools are not granted to agents.
@@ -217,11 +220,11 @@ limits:
 - **Monthly spending limits are not implemented.** Daily token, daily cost and
   per-call cost limits are optional (`0` = unlimited); usage accounting still
   runs. Monthly limits need a schema migration and budget-table extension.
-- **Android archives not rebuilt in this VM pass.** `dist/` is absent; the
-  Android NDK r26d, Rust Android targets, and native `whisper.cpp`, `espeak-ng`
-  and `llama.cpp` outputs are not present. `tools/package.py`, `ci/release.sh`
-  and the historical checksums in `RELEASE_READINESS.md` are preserved, but
-  the V1 pass produced no new archive binaries or archive checksums.
+- **Android archives not rebuilt in the 2026-12-24 VM pass.** `dist/` was
+  absent; the Android NDK r26d, Rust Android targets, and native `whisper.cpp`,
+  `espeak-ng` and `llama.cpp` outputs were not present. They were restored and
+  all six archives rebuilt in the 2026-12-25 deployment fix pass (section
+  below).
 - **Live provider verification not run.** No owner credentials were available,
   so `verify-cloud --authorize` live conversation/JSON/tool/streaming/embedding
   checks and real 429 handling were not executed. Host tests use fixture
@@ -245,3 +248,21 @@ limits:
   checks could not run in this pass. `cargo fmt`, `cargo clippy -- -D warnings`,
   the full workspace tests and the host CI shell tests passed as recorded in
   [FINAL_RELEASE_REPORT.md](FINAL_RELEASE_REPORT.md).
+
+## Android deployment fix pass (2026-12-25)
+
+- **Android archives rebuilt.** All six archives were rebuilt from the fix
+  branch with NDK r26d and verified by `ci/release.sh`. They were still not
+  installed on a physical Galaxy A10; boot survival, SELinux, mTLS on the
+  phone and vendor toybox behavior remain hardware checks.
+- **Installer and wizard fixes.** The setup wizard and Cortex installer are
+  POSIX `sh` (works with Android `mksh`), the wizard is retained after install
+  for both roles, the Primary packaged wizard configures the installed gateway
+  through the `jarvis` CLI without a source checkout, the installer prints
+  permanent wizard paths, and required Android tools (including `zstd`) are
+  checked with clear errors. Actual installation lifecycle tests run in
+  isolated temporary roots; see [FINAL_RELEASE_REPORT.md](FINAL_RELEASE_REPORT.md).
+- **Device B web search is loopback-only by design.** `web.read` remains
+  unavailable on Device B; the research production path and tool ownership are
+  in [TOOL_EXECUTION.md](TOOL_EXECUTION.md). Live third-party search and phone
+  networking were not exercised here.

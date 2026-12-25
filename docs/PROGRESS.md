@@ -1,3 +1,25 @@
+## Android deployment fix pass · 2026-12-25
+
+Branch `fix/android-deployment-defects` from merged `main` commit
+`65ddec5` (PR open, not merged). Source review defects fixed: POSIX `sh` setup
+wizard and Cortex installer; permanent setup-wizard retention for both roles;
+Primary packaged wizard configures the installed gateway through the `jarvis`
+CLI without `xcore.sh`; unified installer prints permanent wizard paths and
+checks required Android tools including `zstd`; actual install/configure/upgrade/
+rollback/restart/uninstall tests in isolated temp roots (`ci/unified-install-test.sh`);
+negative tests for invalid role overrides and unauthorized provider fallback;
+research web-search host verification and `docs/cortex/TOOL_EXECUTION.md`.
+All six Android archives rebuilt and verified with `ci/release.sh`; host checks
+rerun on this branch. Follow-up on the same branch: the generated Cortex boot
+script now allowlists, validates and exports `CORTEX_*` values before
+`exec cortexd` (no `eval`); the secondary wizard validates inputs and writes
+every value single-quoted; `ci/unified-install-test.sh` covers the full
+lifecycle for both roles and both ARM64 and ARMv7, asserts inherited Cortex
+environment on first start and restart, and rejects a tampered environment
+file. `scripts/check.sh` passed (`ALL CHECKS PASSED`, 240 tests passed, 4
+ignored) and all six archives were rebuilt and verified. Physical A10
+validation remains hardware-dependent.
+
 ## V1 release engineering pass · 2026-12-24
 
 Restored the local build environment and completed release engineering only:

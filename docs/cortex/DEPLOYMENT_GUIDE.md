@@ -253,11 +253,15 @@ These host commands are not a substitute for phone validation.
   Device A without a model. To use model-driven agent steps, set
   `JARVIS_CORTEX_AGENT_MODE=model` and `JARVIS_CORTEX_AGENT_CONFIRM=1`; no
   provider is called without the opt-in.
-- **Research tool.** Set `JARVIS_WEB_SEARCH_URL` to an https JSON endpoint
-  (returning a list or `{results:[...]}` with `title`, `url`, `content`/
-  `snippet`). Without it, research/web.search return an honest configuration
-  error. `web.read` refuses private/local/credentialed URLs and marks fetched
-  text untrusted.
+- **Research tool.** On Device A set `JARVIS_WEB_SEARCH_URL` to an https JSON
+  endpoint (returning a list or `{results:[...]}` with `title`, `url`,
+  `content`/`snippet`); loopback http is also accepted. Device A `web.search`
+  and `web.read` run there (`web.read` refuses private/local/credentialed URLs
+  and marks text untrusted). Device B only accepts a loopback http search
+  proxy (`http://127.0.0.1:<port>`) and `web.read` is not available there.
+  Without configuration, research/web.search return an honest configuration
+  error. Chat research tries Device B first and falls back to the same agent
+  on Device A. Exact tool ownership is in [TOOL_EXECUTION.md](TOOL_EXECUTION.md).
 - **Owner-gated peer inference/embedding.** On Device A set
   `JARVIS_CORTEX_LISTEN=<bind-addr>` to expose the peer endpoint, then enable
   inference/embedding through `POST /v1/cortex/peer` (default off, daily token

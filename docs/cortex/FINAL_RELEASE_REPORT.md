@@ -273,3 +273,109 @@ relay mode remains available without a public gateway URL. See
    sanitized logs on the physical devices.
 10. Run the dashboard on a real phone browser over the private network and
     check the new mobile stacked layout on device.
+
+## 11. Android deployment fix pass (2026-12-25, fix branch)
+
+Base: merged `main` commit `65ddec5295a1101aa58b8299ae4b9b90ac6975ae`.
+This pass is on a separate fix branch and is not merged.
+
+### Issues fixed
+
+1. `tools/setup-wizard.sh` and `scripts/cortex-android-install.sh` were Bash
+   scripts invoked with `sh` on Android. Both are now POSIX `sh`, so they run
+   with Android `/system/bin/sh` (`mksh`), dash and bash. The wizard no longer
+   uses `[[`, arrays, `%q`, `read -p`, `read -s`, process substitution or
+   `${var^^}`.
+2. `tools/unified-install.sh` printed a wizard path inside a temporary
+   directory removed on exit. It now prints permanent paths:
+   `/data/adb/jarvis/current/setup-wizard.sh` and
+   `/data/adb/jarvis-cortex/setup-wizard.sh`.
+3. The Cortex installer did not copy the wizard into the prefix. Both roles
+   now keep the wizard after install, upgrade and rollback (Primary in every
+   `release-*` directory; Cortex copied into `$CORTEX_PREFIX` with
+   `start-cortex.sh` and `scripts/cortex-android-install.sh`).
+4. The Primary packaged wizard required a repository-relative `xcore.sh`. In
+   an installed package it now configures the installed gateway through the
+   installed `jarvis` CLI (`providers add`, `routing set`, `cloud on`,
+   `doctor`, `verify-cloud`) and writes the owner profile; no source checkout
+   is needed. A source checkout still hands off to `xcore.sh setup`.
+5. Android tool and path checks: `unified-install.sh` checks required commands
+   (`sh`, `zstd`/`tar --zstd`, `tar`, `sha256sum`, `awk`, `sed`, `mktemp`, `cp`,
+   `mv`, `chmod`, `ln`, `cat`, `rm`, `id`, `timeout`, `cut`, `stat`), extracts
+   zstd archives with a clear error when `zstd` is missing, and supports
+   `--primary-root`, `--cortex-prefix` and `--boot-dir`. Scripts no longer use
+   `install(1)` or `mv -T`; symlink switches use `rm -f` plus `ln -s`.
+6. `ci/unified-install-test.sh` now runs actual install/config/upgrade/
+   rollback/restart/uninstall tests for both roles in isolated temporary
+   roots (both ABIs), with checksum mismatch, invalid role, missing archive
+   and non-root fail-closed cases. No dry-run is used for the lifecycle tests.
+7. Research production web search is verified by host tests and documented in
+   `TOOL_EXECUTION.md`: Device A runs `web.search` (`https` or loopback) and
+   `web.read`; Device B runs `web.search` through a loopback proxy only and
+   has no `web.read`; chat research falls back from Device B to Device A.
+8. Negative tests added: `invalid_role_overrides_are_rejected`,
+   `unauthorized_provider_fallbacks_are_never_selected` and
+   `automatic_and_free_only_never_call_an_unauthorized_provider`.
+9. Cortex environment values were not propagated to the child process: the
+   generated boot script sourced `cortex.env` without exporting the values.
+   It now reads an allowlisted set of `CORTEX_*` keys, validates each value
+   (address, numbers, mode, paths, endpoints, model names), and runs
+   `export "$key=$unq"` before `exec cortexd` (no `eval`).
+   `tools/setup-wizard.sh` rejects single quotes and newlines in Cortex
+   values, validates each input, and writes every value single-quoted.
+   `ci/unified-install-test.sh` asserts that the stub child records inherited
+   `CORTEX_INFERENCE_PEER`, `CORTEX_IDENTITY_DIR`, `CORTEX_AGENT_MODE`,
+   `CORTEX_GRAPH_DEPTH`, `CORTEX_RESERVE_MB` and `CORTEX_HEAVY_CONCURRENCY`
+   after first start and after restart. A tampered injection line must be
+   rejected and must not create a marker file or start the stub.
+10. `ci/unified-install-test.sh` now runs the full lifecycle (install,
+    configure, upgrade, rollback, restart, environment propagation, data
+    preservation and uninstall) for both Primary and Cortex in isolated
+    temporary roots for both ARM64 (`arm64-v8a`/`aarch64`) and ARMv7
+    (`armeabi-v7a`/`armv7l`), with ARMv7 v2 fixture packages.
+
+### Verification on this pass
+
+- `cargo fmt --all -- --check`: pass.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: pass.
+- `cargo test --workspace --locked --no-fail-fast`: 240 passed, 0 failed,
+  4 ignored.
+- `bash scripts/check.sh`: `ALL CHECKS PASSED` (format, clippy, workspace
+  tests, probe, setup-all, models, NDK, `cargo deny check licenses`, canary
+  grep: no leaks). `cargo audit` reported only the existing 9 allowed
+  warnings in `heapless 0.8.0` (pulled by a dependency); no new advisory.
+- `sh -n` and `bash -n`: pass for all changed shell scripts.
+- `sh ci/unified-install-test.sh`: `unified install tests passed` (actual
+  lifecycle for both roles and both ABIs in isolated temp roots, including
+  Cortex inherited-environment assertions on first start and restart and a
+  rejected tampered environment file).
+- `bash ci/xcore-setup-test.sh`: `xcore setup tests passed`.
+- `bash ci/release.sh`: pass on all six rebuilt archives; the release check
+  now also requires `setup-wizard.sh` and `unified-install.sh` in each
+  archive and a `#!/system/bin/sh` wizard header.
+- Dashboard: `npm ci` and `npm run build` pass. Playwright was not rerun in
+  this pass (no UI change).
+
+Rebuilt archive checksums (`dist/SHA256SUMS`):
+
+```text
+0b1d40c0cd4385db74b28f492dc3ba3c1a878a1c0a5f6b7e196b0fa42faa08bb  jarvis-0.1.0-aarch64.tar.zst
+e5030d4fbe7615693d3cad13795a9029710ac6cf84c3383d5a1502cf3efcb5a2  jarvis-0.1.0-armv7.tar.zst
+659fd36b6db62fd1c4ed84d45e9a41fe55d7788b0e9ee5cae6f70dd60f4b7831  jarvis-cortex-0.1.0-aarch64.tar.zst
+ba200ecda29be73fc11937f869a2787b7a2e3405a1b4a00b43cd08762e0eb472  jarvis-cortex-0.1.0-armv7.tar.zst
+27a2563b65fa44d0456c3001b2fe9596102015b3b1a91900baa49ed73654bfe2  jarvis-local-inference-0.1.0-aarch64.tar.zst
+c717e2de185a3995dbc8741f31c9ae0c95c941deab429d644c14f0286c59395e  jarvis-local-inference-0.1.0-armv7.tar.zst
+```
+
+### Remaining hardware-dependent checks
+
+- Physical Galaxy A10 install, first boot, Magisk `service.d` execution,
+  SELinux policy, vendor toybox behavior and `zstd` availability on the target
+  ROM.
+- Two-device mTLS pairing, telemetry, streaming latency and battery/thermal
+  behavior on hardware.
+- Live third-party `JARVIS_WEB_SEARCH_URL` endpoint and phone networking;
+  live cloud providers and authorized `verify-cloud`; a physical dashboard
+  browser check.
+- Real `cortexd`/`jarvis` binaries on Android; the lifecycle tests use stub
+  binaries with the real installers, wizard and boot scripts.

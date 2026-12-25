@@ -144,6 +144,17 @@ fn safe_text(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
 }
 
+/// Model IDs are bounded and limited to characters used by provider model
+/// names (`provider/model`, tags with `:` or `@`). Whitespace and control
+/// characters are rejected so an override can never be split into extra CLI
+/// arguments or saved as a multi-line value.
+fn safe_model(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-/:@".contains(&b))
+}
+
 /// A role assignment is a provider name, an installed model name, or
 /// `provider:model` / `local:model`.
 fn safe_role_value(v: &str) -> bool {
@@ -151,7 +162,7 @@ fn safe_role_value(v: &str) -> bool {
         return true;
     }
     match v.split_once(':') {
-        Some((provider, model)) => safe_name(provider) && safe_text(model, 256),
+        Some((provider, model)) => safe_name(provider) && safe_model(model),
         None => false,
     }
 }
@@ -463,7 +474,7 @@ fn role_target(picked: &str, local: Option<&Target>, cloud: &[&ProviderRow]) -> 
         return Some(as_target(p));
     }
     let (provider, model) = picked.split_once(':')?;
-    if !safe_text(model, 256) {
+    if !safe_model(model) {
         return None;
     }
     if provider == "local" {
@@ -1898,6 +1909,195 @@ mod tests {
             assert_eq!(sel[0].0.model, "unknown-model");
         }
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn invalid_role_overrides_are_rejected() {
+        let state = Connection::open_in_memory().unwrap();
+        state.execute_batch(include_str!("state.sql")).unwrap();
+        // Invalid role values are refused before they are persisted.
+        let mut bad_values = vec![
+            "".to_string(),
+            " ".to_string(),
+            "groq:".to_string(),
+            ":model".to_string(),
+            "groq:bad model".to_string(),
+            "groq:bad\nmodel".to_string(),
+            "bad provider:model".to_string(),
+            "../x:model".to_string(),
+            "groq:model;rm".to_string(),
+            "groq:model?x=1".to_string(),
+            "groq".repeat(20),
+        ];
+        bad_values.push(format!("groq:{}", "m".repeat(257)));
+        for bad in &bad_values {
+            assert!(
+                set_routing(
+                    &state,
+                    &json!({"mode":"automatic","roles":{"conversation":bad}}),
+                )
+                .is_err(),
+                "invalid role override was accepted: {bad:?}"
+            );
+        }
+        // Unknown role names, wrong JSON shapes and unknown modes are refused.
+        for body in [
+            json!({"mode":"automatic","roles":{"unknown_role":"groq"}}),
+            json!({"mode":"automatic","roles":{"conversation":123}}),
+            json!({"mode":"automatic","roles":["groq"]}),
+            json!({"mode":"not_a_mode","roles":{"conversation":"groq"}}),
+            json!({"roles":{"conversation":"groq"}}),
+        ] {
+            assert!(set_routing(&state, &body).is_err(), "accepted {body}");
+        }
+        // Valid overrides keep working, including provider/model and tags.
+        set_routing(
+            &state,
+            &json!({"mode":"manual","roles":{"conversation":"groq:llama-3.3-70b-versatile","coding":"local:qwen2.5-coder","tools":"openrouter:meta-llama/llama-3.3-70b-instruct:free","reasoning":"groq"}}),
+        )
+        .unwrap();
+        let (mode, roles) = load_routing(&state).unwrap();
+        assert_eq!(mode, "manual");
+        assert_eq!(
+            roles.get("conversation").unwrap(),
+            "groq:llama-3.3-70b-versatile"
+        );
+        assert_eq!(roles.get("coding").unwrap(), "local:qwen2.5-coder");
+        assert_eq!(
+            roles.get("tools").unwrap(),
+            "openrouter:meta-llama/llama-3.3-70b-instruct:free"
+        );
+        // A tampered database value fails validation on load.
+        state
+            .execute(
+                "update routing set roles=? where id=1",
+                [r#"{"conversation":"bad role!"}"#],
+            )
+            .unwrap();
+        assert!(load_routing(&state).is_err());
+        state
+            .execute(
+                "update routing set roles=? where id=1",
+                [r#"{"unknown_role":"groq"}"#],
+            )
+            .unwrap();
+        assert!(load_routing(&state).is_err());
+    }
+
+    #[test]
+    fn unauthorized_provider_fallbacks_are_never_selected() {
+        let paid = row("paid", "openai", "paid");
+        let free = row("free", "groq", "free");
+        let unknown = row("unknown", "openai", "unknown");
+        let mut disabled = row("disabled-free", "groq", "free");
+        disabled.enabled = false;
+        let providers = vec![paid.clone(), free.clone(), unknown.clone(), disabled];
+        let mut role_paid = BTreeMap::new();
+        role_paid.insert("conversation".to_string(), "paid".to_string());
+        role_paid.insert("reasoning".to_string(), "paid:paid-model".to_string());
+        // automatic never selects an explicitly paid provider, even when a
+        // role override names it; only free and unknown fallbacks remain.
+        for role in ["conversation", "reasoning"] {
+            let chain = choose_chain("automatic", role, &role_paid, &providers, &[], true, false);
+            assert_eq!(
+                chain
+                    .iter()
+                    .map(|t| t.provider.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["free", "unknown"],
+                "{role}"
+            );
+        }
+        // A paid provider is not a fallback when it is the only provider.
+        assert!(choose_chain(
+            "automatic",
+            "conversation",
+            &BTreeMap::new(),
+            std::slice::from_ref(&paid),
+            &[],
+            true,
+            false
+        )
+        .is_empty());
+        assert!(choose_chain(
+            "cost_optimized",
+            "conversation",
+            &BTreeMap::new(),
+            std::slice::from_ref(&paid),
+            &[],
+            true,
+            false
+        )
+        .is_empty());
+        // free_only skips paid and unknown even as fallbacks or role targets.
+        let chain = choose_chain(
+            "free_only",
+            "conversation",
+            &role_paid,
+            &providers,
+            &[],
+            true,
+            false,
+        );
+        assert_eq!(
+            chain
+                .iter()
+                .map(|t| t.provider.as_str())
+                .collect::<Vec<_>>(),
+            vec!["free"]
+        );
+        assert!(choose_chain(
+            "free_only",
+            "conversation",
+            &BTreeMap::new(),
+            std::slice::from_ref(&unknown),
+            &[],
+            true,
+            false
+        )
+        .is_empty());
+        // Disabled providers and missing explicit targets never fall back in
+        // manual mode.
+        for target in ["disabled-free", "missing", "free"] {
+            let mut manual = BTreeMap::new();
+            manual.insert("conversation".to_string(), target.to_string());
+            let chain = choose_chain(
+                "manual",
+                "conversation",
+                &manual,
+                &providers,
+                &[],
+                true,
+                false,
+            );
+            if target == "free" {
+                assert_eq!(chain.len(), 1);
+                assert_eq!(chain[0].provider, "free");
+            } else {
+                assert!(chain.is_empty(), "{target} was selected as fallback");
+            }
+        }
+        // Sensitive requests and offline operation never fall back to cloud.
+        assert!(choose_chain(
+            "automatic",
+            "conversation",
+            &role_paid,
+            &providers,
+            &[],
+            true,
+            true
+        )
+        .is_empty());
+        assert!(choose_chain(
+            "automatic",
+            "conversation",
+            &BTreeMap::new(),
+            &providers,
+            &[],
+            false,
+            false
+        )
+        .is_empty());
     }
 
     #[test]

@@ -212,8 +212,10 @@ for fully offline agents. Full details:
 
 ## 9. V1 final pass (2026-12-24)
 
-- Start first-time setup with the role-first wizard:
-  `sh setup-wizard.sh` (in the installed package or repository). It offers
+- Start first-time setup with the role-first wizard. It is POSIX `sh` (no
+  Bash needed) and is retained at `/data/adb/jarvis/current/setup-wizard.sh`
+  (Primary) and `/data/adb/jarvis-cortex/setup-wizard.sh` (Cortex). In the
+  repository run `sh tools/setup-wizard.sh`. It offers
   `1) X Core - Primary` and `2) X Cortex - Secondary`. The unified installer
   `sh unified-install.sh` asks the same role question when `--role` is absent,
   selects the ARM64 (`aarch64`) or ARMv7 (`armv7`) archive from the device ABI,
@@ -227,7 +229,24 @@ for fully offline agents. Full details:
   and [UNIFIED_DASHBOARD.md](UNIFIED_DASHBOARD.md).
 - Cloud verification: `xcore verify-cloud` (non-billable checks) and
   `xcore verify-cloud --authorize` (explicit synthetic inference checks).
-- Android archives were **not** rebuilt in the final VM pass because the
-  Android NDK, Rust Android targets and native engine outputs were absent.
-  No new package hashes are claimed for that pass; see
-  [FINAL_RELEASE_REPORT.md](FINAL_RELEASE_REPORT.md).
+- Android archives were **not** rebuilt in that 2026-12-24 VM pass because
+  the Android NDK, Rust Android targets and native engine outputs were absent.
+  They were rebuilt in the 2026-12-25 deployment fix pass; see section 10.
+
+## 10. Android deployment fix pass (2026-12-25)
+
+- Both Android archives per ABI (Primary, Cortex, optional local inference)
+  were rebuilt with NDK r26d. Required on-device tools are checked by the
+  installer: `sh`, `zstd` (or `tar --zstd`/`-I zstd`), `tar`, `sha256sum`,
+  `awk`, `sed`, `mktemp`, `cp`, `mv`, `chmod`, `ln`, `cat`, `rm`, `id`,
+  `timeout`, `cut`, `stat`; `getprop` is optional (fallback `uname`).
+- The setup wizard and Cortex installer are POSIX `sh`. The Primary wizard
+  configures an installed package through the installed `jarvis` CLI and no
+  longer needs `xcore.sh`; no source checkout is required.
+- The unified installer prints permanent wizard paths and keeps the wizard in
+  both roles across install, upgrade and rollback. `ci/unified-install-test.sh`
+  runs actual install/configure/upgrade/rollback/restart/uninstall tests in
+  isolated temporary roots for both roles. Physical A10 checks remain in
+  section 4 and [HARDWARE_CHECKLIST.md](HARDWARE_CHECKLIST.md).
+- Tool execution boundaries and the research web-search path are documented in
+  [TOOL_EXECUTION.md](TOOL_EXECUTION.md).

@@ -1,9 +1,13 @@
 #!/system/bin/sh
 set -eu
 umask 077
-root=/data/adb/jarvis
-boot=/data/adb/service.d
+root="${XCORE_ROOT:-/data/adb/jarvis}"
+fallback_root=/data/local/jarvis
+boot="${XCORE_BOOT_DIR:-/data/adb/service.d}"
 [ "$(id -u)" = 0 ] || { echo 'Run via su from adb or Termux'; exit 1; }
+for tool in sha256sum getprop mkdir chmod mktemp cp mv rm ln sed stat sleep kill awk cut timeout; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "Required command not found: $tool"; exit 1; }
+done
 sha256sum -c SHA256SUMS >/dev/null
 abis=$(getprop ro.product.cpu.abilist)
 case ",$abis," in
@@ -12,9 +16,16 @@ case ",$abis," in
     *) exit 1 ;;
 esac
 [ "$abi" = "$(cat ABI)" ] || { echo "Extract the $abi package"; exit 1; }
-mkdir -p "$root" 2>/dev/null || root=/data/local/jarvis
-mkdir -p "$root" "$boot"
-[ ! -L "$root" ] && [ "$(stat -c %u "$root")" = 0 ] || exit 1
+if ! mkdir -p "$root" 2>/dev/null; then
+    [ "$root" = "/data/adb/jarvis" ] || { echo "Cannot create root: $root"; exit 1; }
+    root="$fallback_root"
+    mkdir -p "$root"
+fi
+mkdir -p "$boot"
+check_owned() {
+    [ ! -L "$1" ] && { [ "$(stat -c %u "$1")" = 0 ] || [ "${XCORE_ALLOW_TEST_ROOT:-0}" = 1 ]; }
+}
+check_owned "$root" || exit 1
 chmod 700 "$root"
 mkdir "$root/install.lock"
 trap 'rmdir "$root/install.lock"' EXIT
@@ -49,8 +60,10 @@ rm -f test-heartbeat
     "$dest/jarvis" selftest
     "$dest/jarvis" doctor
 )
-ln -s "$dest" next
-mv -Tf next current
+# Install the new release as current. Remove the old symlink first so this
+# works with Android toybox mv (which does not reliably support -T).
+rm -f "$root/current"
+ln -s "$dest" "$root/current"
 sed "s|/data/adb/jarvis|$root|" current/boot.sh > "$boot/jarvis.sh.new"
 chmod 700 "$boot/jarvis.sh.new"
 mv -f "$boot/jarvis.sh.new" "$boot/jarvis.sh"
