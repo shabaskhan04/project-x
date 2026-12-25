@@ -16,7 +16,10 @@ pushed or deployed.
 
 All cloud requests go through Device A's existing authorized provider gateway.
 Peer inference on Device A is owner-gated (`/v1/cortex/peer`), daily-token
-limited, vault-refusing, and never forwards back to Cortex.
+limited, vault-refusing, and never forwards back to Cortex. Which agent tools
+run on Device A (including production https `web.search`/`web.read`) and which
+run on Device B (loopback-only `web.search`, no `web.read`) is documented in
+[TOOL_EXECUTION.md](TOOL_EXECUTION.md).
 
 ## Cloud-first routing and providers
 

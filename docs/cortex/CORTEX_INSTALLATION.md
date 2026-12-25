@@ -27,12 +27,26 @@ with a Magisk `service.d` boot script.
 
 The Cortex package contains `cortexd`, `cortex-bench`, `start-cortex.sh`,
 `setup-wizard.sh`, `unified-install.sh`, Cortex docs and config examples.
+The installer copies `setup-wizard.sh`, `start-cortex.sh` and
+`scripts/cortex-android-install.sh` into the prefix, so they stay accessible
+after installation, upgrade and rollback at `/data/adb/jarvis-cortex/`.
+
+### Rooted Android requirements
+
+- Root (`su`) and `/data/adb/service.d` for the boot script.
+- `sh` (Android `mksh`; no Bash needed), `zstd` (or a `tar` that supports
+  `--zstd`/`-I zstd`), `tar`, `sha256sum`, `awk`, `sed`, `mktemp`, `cp`, `mv`,
+  `chmod`, `ln`, `cat`, `rm`, `id`, `timeout`, `cut`, `stat`, `getprop`.
+- Prefix `/data/adb/jarvis-cortex` (fallback `/data/local/jarvis-cortex`) is
+  mode 700, `state/` is mode 700, `cortex.env` and identity files are mode 600.
 
 ## 2. Role-first wizard (secondary path)
 
 ```sh
 su -c 'sh /data/adb/jarvis-cortex/setup-wizard.sh'
 ```
+
+The wizard is POSIX `sh` and runs with Android `/system/bin/sh` (mksh).
 
 Choose `2) X Cortex - Secondary`. The wizard:
 
@@ -138,9 +152,10 @@ su -c 'sh unified-install.sh --role cortex --action rollback'
 su -c 'sh unified-install.sh --role cortex --action uninstall'
 ```
 
-Upgrade keeps `cortex.env`, identity files and derived state. Rollback restores
-`cortexd.prev`. Uninstall removes the boot service and prefix as the existing
-Cortex installer documents.
+Upgrade keeps `cortex.env`, identity files, derived state and the retained
+setup wizard. Rollback restores `cortexd.prev` and also keeps the wizard.
+Uninstall removes the boot service and prefix as the existing Cortex installer
+documents.
 
 ## 6. Boundaries
 

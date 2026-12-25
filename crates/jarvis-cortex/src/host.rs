@@ -1467,6 +1467,102 @@ mod tests {
     }
 
     #[test]
+    fn device_b_web_research_is_loopback_only_and_documented() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                let n = std::io::Read::read(&mut s, &mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let head = String::from_utf8_lossy(&raw);
+            assert!(head.starts_with("GET /search?q=rust HTTP/1.1"), "{head}");
+            let body = json!({
+                "results": [{"title": "Rust", "url": "https://example.com/rust", "content": "Memory safety"}]
+            })
+            .to_string();
+            let _ = std::io::Write::write_all(
+                &mut s,
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            );
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-cortex-web-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let graph = dir.join("graph.db");
+        let db = dir.join("cortex.db");
+        let _ = Graph::open(graph.to_str().unwrap()).unwrap();
+        let _ = CortexDb::open(db.to_str().unwrap()).unwrap();
+        let host = RuntimeHost {
+            now: 1000,
+            graph_path: graph.to_string_lossy().to_string(),
+            main_path: None,
+            cortex_db_path: db.to_string_lossy().to_string(),
+            local_model: None,
+            local_embed: None,
+            peer: None,
+            notifications: vec![],
+        };
+        let tools = tool_registry(&host);
+        // web.read is not available on Device B: it returns an honest error.
+        let read_err = tools
+            .get("web.read")
+            .unwrap()
+            .call(&json!({"url": "https://example.com/"}))
+            .unwrap_err();
+        assert!(read_err.to_string().contains("not configured on Device B"));
+        // A public https search endpoint is not accepted on Device B.
+        std::env::set_var("JARVIS_WEB_SEARCH_URL", "https://example.com/search");
+        let err = tools
+            .get("web.search")
+            .unwrap()
+            .call(&json!({"query": "rust"}))
+            .unwrap_err();
+        assert!(err.to_string().contains("loopback"));
+        // A loopback search proxy is the supported Device B integration.
+        std::env::set_var(
+            "JARVIS_WEB_SEARCH_URL",
+            format!("http://127.0.0.1:{}/search", addr.port()),
+        );
+        std::env::set_var("CORTEX_AGENT_MODE", "deterministic");
+        let mut host = host;
+        let done = host.run_agent("research", "research rust").unwrap();
+        std::env::remove_var("JARVIS_WEB_SEARCH_URL");
+        std::env::remove_var("CORTEX_AGENT_MODE");
+        server.join().unwrap();
+        assert_eq!(done["mode"], "deterministic", "{done}");
+        assert_eq!(done["details"]["untrusted"], true);
+        assert_eq!(done["details"]["persisted"], false);
+        let snippets = done["details"]["snippets"].as_array().unwrap();
+        assert_eq!(snippets.len(), 1);
+        assert_eq!(snippets[0]["url"], "https://example.com/rust");
+        let called = done["tools_called"].as_array().unwrap();
+        assert!(called.iter().any(|t| t == "web.search"), "{done}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reply_parser_accepts_actions_finals_and_clarifications() {
         let a = parse_model_reply(r#" {"action":"graph.query","args":{"query":"x"}} "#).unwrap();
         assert!(matches!(a.kind, jarvis_agents::ReplyKind::Action { .. }));

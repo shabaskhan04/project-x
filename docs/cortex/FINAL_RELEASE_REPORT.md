@@ -273,3 +273,90 @@ relay mode remains available without a public gateway URL. See
    sanitized logs on the physical devices.
 10. Run the dashboard on a real phone browser over the private network and
     check the new mobile stacked layout on device.
+
+## 11. Android deployment fix pass (2026-12-25, fix branch)
+
+Base: merged `main` commit `65ddec5295a1101aa58b8299ae4b9b90ac6975ae`.
+This pass is on a separate fix branch and is not merged.
+
+### Issues fixed
+
+1. `tools/setup-wizard.sh` and `scripts/cortex-android-install.sh` were Bash
+   scripts invoked with `sh` on Android. Both are now POSIX `sh`, so they run
+   with Android `/system/bin/sh` (`mksh`), dash and bash. The wizard no longer
+   uses `[[`, arrays, `%q`, `read -p`, `read -s`, process substitution or
+   `${var^^}`.
+2. `tools/unified-install.sh` printed a wizard path inside a temporary
+   directory removed on exit. It now prints permanent paths:
+   `/data/adb/jarvis/current/setup-wizard.sh` and
+   `/data/adb/jarvis-cortex/setup-wizard.sh`.
+3. The Cortex installer did not copy the wizard into the prefix. Both roles
+   now keep the wizard after install, upgrade and rollback (Primary in every
+   `release-*` directory; Cortex copied into `$CORTEX_PREFIX` with
+   `start-cortex.sh` and `scripts/cortex-android-install.sh`).
+4. The Primary packaged wizard required a repository-relative `xcore.sh`. In
+   an installed package it now configures the installed gateway through the
+   installed `jarvis` CLI (`providers add`, `routing set`, `cloud on`,
+   `doctor`, `verify-cloud`) and writes the owner profile; no source checkout
+   is needed. A source checkout still hands off to `xcore.sh setup`.
+5. Android tool and path checks: `unified-install.sh` checks required commands
+   (`sh`, `zstd`/`tar --zstd`, `tar`, `sha256sum`, `awk`, `sed`, `mktemp`, `cp`,
+   `mv`, `chmod`, `ln`, `cat`, `rm`, `id`, `timeout`, `cut`, `stat`), extracts
+   zstd archives with a clear error when `zstd` is missing, and supports
+   `--primary-root`, `--cortex-prefix` and `--boot-dir`. Scripts no longer use
+   `install(1)` or `mv -T`; symlink switches use `rm -f` plus `ln -s`.
+6. `ci/unified-install-test.sh` now runs actual install/config/upgrade/
+   rollback/restart/uninstall tests for both roles in isolated temporary
+   roots (both ABIs), with checksum mismatch, invalid role, missing archive
+   and non-root fail-closed cases. No dry-run is used for the lifecycle tests.
+7. Research production web search is verified by host tests and documented in
+   `TOOL_EXECUTION.md`: Device A runs `web.search` (`https` or loopback) and
+   `web.read`; Device B runs `web.search` through a loopback proxy only and
+   has no `web.read`; chat research falls back from Device B to Device A.
+8. Negative tests added: `invalid_role_overrides_are_rejected`,
+   `unauthorized_provider_fallbacks_are_never_selected` and
+   `automatic_and_free_only_never_call_an_unauthorized_provider`.
+
+### Verification on this pass
+
+- `cargo fmt --all -- --check`: pass.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: pass.
+- `cargo test --workspace --locked --no-fail-fast`: 240 passed, 0 failed,
+  4 ignored.
+- `bash scripts/check.sh`: `ALL CHECKS PASSED` (format, clippy, workspace
+  tests, probe, setup-all, models, NDK, `cargo deny check licenses`, canary
+  grep: no leaks). `cargo audit` reported only the existing 9 allowed
+  warnings in `heapless 0.8.0` (pulled by a dependency); no new advisory.
+- `sh -n` and `bash -n`: pass for all changed shell scripts.
+- `bash ci/unified-install-test.sh`: `unified install tests passed` (actual
+  lifecycle for both roles and both ABIs in isolated temp roots).
+- `bash ci/xcore-setup-test.sh`: `xcore setup tests passed`.
+- `bash ci/release.sh`: pass on all six rebuilt archives; the release check
+  now also requires `setup-wizard.sh` and `unified-install.sh` in each
+  archive and a `#!/system/bin/sh` wizard header.
+- Dashboard: `npm ci` and `npm run build` pass. Playwright was not rerun in
+  this pass (no UI change).
+
+Rebuilt archive checksums (`dist/SHA256SUMS`):
+
+```text
+0cf2005cafda5d42effc20a03bbd09039f2a99590510ab5d78c4678c15f16248  jarvis-0.1.0-aarch64.tar.zst
+1b05f1e90923f28f75494c7ff67854705324d415231408951a08a7c6da4dc824  jarvis-0.1.0-armv7.tar.zst
+d708078805fff9d14726f358e4a76774034fc3df388bf6c8ca378e6c9c88bd5e  jarvis-cortex-0.1.0-aarch64.tar.zst
+fc2d4f7f0e87583ce87c214173526e75664142fd47d9686e0c9c80984b819f82  jarvis-cortex-0.1.0-armv7.tar.zst
+25d08f17abcc92f307557454b7d5131e232c794726eb846d4dbf05bd2770c9c0  jarvis-local-inference-0.1.0-aarch64.tar.zst
+c310af12837790a6eeffa7290ced3ca22cef720fb2162ddf827e57d166ecbd24  jarvis-local-inference-0.1.0-armv7.tar.zst
+```
+
+### Remaining hardware-dependent checks
+
+- Physical Galaxy A10 install, first boot, Magisk `service.d` execution,
+  SELinux policy, vendor toybox behavior and `zstd` availability on the target
+  ROM.
+- Two-device mTLS pairing, telemetry, streaming latency and battery/thermal
+  behavior on hardware.
+- Live third-party `JARVIS_WEB_SEARCH_URL` endpoint and phone networking;
+  live cloud providers and authorized `verify-cloud`; a physical dashboard
+  browser check.
+- Real `cortexd`/`jarvis` binaries on Android; the lifecycle tests use stub
+  binaries with the real installers, wizard and boot scripts.

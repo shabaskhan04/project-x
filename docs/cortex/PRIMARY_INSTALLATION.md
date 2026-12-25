@@ -9,7 +9,7 @@ Cortex communication and final replies. It works without X Cortex.
 
 | Device | Path | Command |
 | --- | --- | --- |
-| Linux host (development, dashboard, gateway) | source checkout | `bash tools/setup-wizard.sh` |
+| Linux host (development, dashboard, gateway) | source checkout | `sh tools/setup-wizard.sh` |
 | Rooted Android (Galaxy A10, ARM64 or ARMv7) | release archive | `sh unified-install.sh --role primary` |
 | Existing package directory | release archive | `sh install.sh` (as root) |
 
@@ -43,7 +43,10 @@ Choose `1` for this device. The same role-first flow is built into
    coding are written as `JARVIS_CLOUD_MODEL_<ROLE>` in the private env file.
 5. **Integrations** (Telegram, Google, MCP, Supabase backup, voice, Tailscale,
    dashboard, Cortex pairing) are collected by the existing guided
-   `xcore.sh setup` that the wizard calls.
+   `xcore.sh setup` in a source checkout. In an installed Android package the
+   wizard configures the installed gateway directly through the `jarvis` CLI
+   (provider, routing, cloud switch, doctor, `verify-cloud`); no source
+   checkout or `xcore.sh` is needed.
 6. **Startup** uses the existing launcher and Magisk boot service on Android.
    On a Linux host the wizard can optionally write and enable a systemd user
    service (`~/.config/systemd/user/xcore.service`).
@@ -69,6 +72,25 @@ After installation, run the wizard from the installed package:
 ```sh
 su -c 'sh /data/adb/jarvis/current/setup-wizard.sh'
 ```
+
+The wizard is POSIX `sh`, not Bash. It stays in every installed release, and
+upgrade and rollback keep it accessible at
+`/data/adb/jarvis/current/setup-wizard.sh`.
+
+### Rooted Android requirements
+
+- Root (`su`), `/data/adb/service.d` for the boot script (or pass `--boot-dir`).
+- `sh` (Android `mksh`), `zstd` (or a `tar` that supports `--zstd`/`-I zstd`),
+  `tar`, `sha256sum`, `awk`, `sed`, `mktemp`, `cp`, `mv`, `chmod`, `ln`, `cat`,
+  `rm`, `id`, `timeout`, `cut`, `stat`. `getprop` is used when present; `uname`
+  is the fallback. The installer checks required tools and stops with a clear
+  message when one is missing.
+- The installer uses `cp`/`chmod` and `rm`/`ln` instead of `install` or
+  `mv -T`, so it does not depend on those toybox extensions.
+- Paths: Primary root `/data/adb/jarvis` (`--primary-root`), Cortex prefix
+  `/data/adb/jarvis-cortex` (`--cortex-prefix`), boot scripts
+  `/data/adb/service.d` (`--boot-dir`). Root directories are mode 700 and
+  private files mode 600.
 
 ## 4. CLI diagnostics
 
@@ -97,7 +119,7 @@ streaming and (when configured) embeddings.
 ## 5. Upgrade, rollback and uninstall
 
 ```sh
-# Upgrade Primary (keeps data, provider keys and earlier releases)
+# Upgrade Primary (keeps data, provider keys, wizard and earlier releases)
 su -c 'sh unified-install.sh --role primary --action upgrade'
 
 # Roll back to the previous Primary release

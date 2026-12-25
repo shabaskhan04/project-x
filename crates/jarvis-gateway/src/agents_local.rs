@@ -999,6 +999,10 @@ impl crate::cortex::CortexBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // Serializes tests that read or write JARVIS_WEB_SEARCH_URL.
+    static WEB_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn temp_db(tag: &str) -> String {
         let p = std::env::temp_dir().join(format!(
@@ -1058,6 +1062,80 @@ mod tests {
     }
 
     #[test]
+    fn research_agent_uses_configured_production_web_search() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let body = json!({
+                "results": [
+                    {"title": "Rust ownership", "url": "https://example.com/rust", "content": "Memory safety without a garbage collector."},
+                    {"title": "Bad scheme", "url": "javascript:alert(1)", "content": "ignored"},
+                    {"title": "Credentials", "url": "https://user:pass@example.com/", "content": "ignored"}
+                ]
+            })
+            .to_string();
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 1024];
+                loop {
+                    let n = s.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&raw);
+                assert!(
+                    head.starts_with("GET /search?q=rust%20ownership HTTP/1.1"),
+                    "{head}"
+                );
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let guard = WEB_ENV_LOCK.lock().unwrap();
+        std::env::set_var(
+            "JARVIS_WEB_SEARCH_URL",
+            format!("http://127.0.0.1:{}/search", addr.port()),
+        );
+        let db = temp_db("research-web");
+        let bridge = crate::cortex::CortexBridge::disabled_for_test();
+        let out = run_deterministic(&db, &bridge, "research", "research rust ownership").unwrap();
+        let direct = web_search("rust ownership").unwrap();
+        std::env::remove_var("JARVIS_WEB_SEARCH_URL");
+        drop(guard);
+        server.join().unwrap();
+        // Results from the configured endpoint are returned as untrusted data,
+        // and unsafe URLs are dropped.
+        assert_eq!(out.details["untrusted"], true);
+        assert_eq!(out.details["persisted"], false);
+        let sources = out.details["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1, "{sources:?}");
+        assert_eq!(sources[0]["url"], "https://example.com/rust");
+        assert_eq!(direct["untrusted"], true);
+        assert_eq!(direct["results"].as_array().unwrap().len(), 1);
+        assert!(out.summary.contains("Collected 1 public sources"));
+        // Empty and oversized queries fail without a request.
+        assert!(web_search("  ").is_err());
+        assert!(web_search(&"x".repeat(513)).is_err());
+        // Without configuration the agent returns an honest error.
+        let err = run_deterministic(&db, &bridge, "research", "research rust").unwrap_err();
+        assert!(err.contains("not configured"), "{err}");
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
     fn unavailable_sources_fail_honestly() {
         let db = temp_db("unavailable");
         let bridge = crate::cortex::CortexBridge::disabled_for_test();
@@ -1065,10 +1143,12 @@ mod tests {
         assert!(run_deterministic(&db, &bridge, "workflow", "run").is_err());
         assert!(run_deterministic(&db, &bridge, "unknown", "x").is_err());
         assert!(run_deterministic(&db, &bridge, "planning", "  ").is_err());
+        let guard = WEB_ENV_LOCK.lock().unwrap();
         if std::env::var("JARVIS_WEB_SEARCH_URL").is_err() {
             let err = run_deterministic(&db, &bridge, "research", "research rust").unwrap_err();
             assert!(err.contains("not configured"), "{err}");
         }
+        drop(guard);
         // SSRF guards: local and credentialed URLs are refused before any request.
         for url in [
             "http://127.0.0.1:8080/admin",
