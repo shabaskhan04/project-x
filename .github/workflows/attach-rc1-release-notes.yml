@@ -1,0 +1,26 @@
+name: attach RC1 release notes asset
+# Attaches RELEASE_NOTES.md from the v1.0.0-rc.1 tag so the published
+# SHA256SUMS asset verifies completely. Runs when this workflow file changes
+# on main or on manual dispatch. It does not create a tag or release.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/attach-rc1-release-notes.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v1.0.0-rc.1
+      - name: Upload RELEASE_NOTES.md to the existing prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp docs/RELEASE_NOTES_v1.0.0-rc.1.md RELEASE_NOTES.md
+          sha256sum RELEASE_NOTES.md
+          gh release upload v1.0.0-rc.1 RELEASE_NOTES.md --clobber
